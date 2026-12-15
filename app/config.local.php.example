@@ -1,0 +1,67 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Katunggan Accounting Management System
+ * Local / Production Application & Database Configuration Template
+ *
+ * DUAL-ENVIRONMENT ARCHITECTURE (Local XAMPP vs. Hostinger Production):
+ *
+ * 1. LOCAL DEVELOPMENT (XAMPP):
+ *    - You do NOT need this file on local XAMPP.
+ *    - The application automatically defaults to local MySQL (root@localhost) and standard HTTP.
+ *    - Local development does not force HTTPS, and session cookies are sent with 'secure' = false.
+ *    - If you do create "config.local.php" locally, leave 'force_https' => false and 'trusted_proxies' => [].
+ *
+ * 2. HOSTINGER PRODUCTION DEPLOYMENT:
+ *    - Copy this file to "app/config.local.php" on your Hostinger server.
+ *    - Set your Hostinger database credentials below.
+ *    - Environment Switching: No authentication code changes are required when switching environments!
+ *      Switching between local XAMPP and Hostinger is controlled strictly through this configuration file.
+ *    - Configure the 'security' block based on verified Hostinger server architecture:
+ *
+ *      Scenario A: Direct SSL / Direct HTTPS
+ *        If Hostinger serves requests directly over SSL/TLS (mod_ssl), PHP automatically detects
+ *        $_SERVER['HTTPS'] === 'on' or port 443. Set 'force_https' => true or leave false.
+ *
+ *      Scenario B: Production HTTPS Override ('force_https' => true)
+ *        If the entire production application is delivered strictly over HTTPS (recommended for Hostinger),
+ *        set 'force_https' => true. This guarantees session cookies are always marked 'Secure' without
+ *        needing to identify upstream proxy IP addresses.
+ *
+ *      Scenario C: Reverse Proxy / CDN (Hostinger Cloudflare / Nginx proxy terminating SSL)
+ *        If Hostinger terminates SSL at a reverse proxy and communicates with Apache over HTTP,
+ *        DO NOT guess or invent proxy IP addresses. Verify the actual proxy IP (REMOTE_ADDR) via server logs
+ *        or phpinfo() in that specific deployment, then list it in 'trusted_proxies'.
+ *        Only requests from listed IPs will have X-Forwarded-Proto honored.
+ *        WARNING: Never assume localhost (127.0.0.1 or ::1) is trusted.
+ *
+ * 3. SECURITY NOTICE:
+ *    - Never commit "config.local.php" to Git or public repositories.
+ */
+
+return [
+    'database' => [
+        'host'     => 'localhost',
+        'port'     => 3306,
+        'name'     => 'u123456789_katunggan_test', // Replace with your production DB name
+        'username' => 'u123456789_admin_user',     // Replace with your production DB user
+        'password' => 'YourStrongProductionPasswordHere', // Replace with your production DB password
+        'charset'  => 'utf8mb4',
+    ],
+    'security' => [
+        // List of trusted reverse proxy IP addresses (exact IPs or CIDRs, e.g. ['192.168.1.10', '10.0.0.0/8']).
+        // Forwarded HTTPS headers (X-Forwarded-Proto, X-Forwarded-Ssl) will ONLY be honored when received
+        // from an IP in this list. Default is empty (no proxies trusted).
+        // Leave empty until verified on the actual production deployment.
+        'trusted_proxies' => [],
+
+        // Force HTTPS: Set to true in production if the entire site is served over HTTPS.
+        // Default is false to allow local HTTP development without requiring SSL certificates.
+        'force_https' => false,
+    ],
+];
+
+
+

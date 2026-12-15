@@ -1,0 +1,462 @@
+.expenses-page {
+    min-width: 0;
+}
+
+.expenses-summary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.expense-void-card {
+    border-left-color: #b91c1c;
+}
+
+.expenses-filters {
+    display: flex;
+    align-items: end;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 14px;
+    margin-bottom: 18px;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.expenses-filters label {
+    display: grid;
+    gap: 5px;
+    color: #334155;
+    font-weight: 600;
+    font-size: 13px;
+    flex: 1 1 145px;
+    min-width: 0;
+}
+
+.expenses-form-grid label,
+.modal-body label {
+    display: grid;
+    gap: 6px;
+    color: #1e293b;
+    font-weight: 600;
+    font-size: 14px;
+    margin-bottom: 2px;
+}
+
+.expenses-filters input,
+.expenses-filters select,
+.expenses-form-grid input,
+.expenses-form-grid select,
+.expenses-form-grid textarea,
+.modal-body textarea,
+.expenses-pin-label input {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    padding: 9px 13px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    font: inherit;
+    font-size: 14.5px;
+    font-weight: 400;
+}
+
+.modal-header h2 {
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif !important;
+    font-size: 21px !important;
+    font-weight: 700 !important;
+    color: var(--primary) !important;
+}
+
+.modal-header p {
+    font-size: 13.5px !important;
+    color: var(--muted) !important;
+}
+
+.modal-body {
+    padding: 22px 24px !important;
+}
+
+.modal-footer {
+    padding: 16px 24px !important;
+}
+
+.modal-footer button,
+.modal-footer .btn {
+    min-height: 42px !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+}
+
+.expenses-search {
+    flex: 2 1 220px !important;
+}
+
+.expenses-filter-actions {
+    display: flex;
+    gap: 7px;
+    flex: 0 0 auto;
+}
+
+.expenses-table-panel {
+    min-width: 0;
+    padding: 0;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+}
+
+.expenses-table-panel .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 14px 20px;
+    margin-bottom: 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.expenses-table-panel .panel-title,
+.expenses-table-panel h2 {
+    margin: 0 0 3px 0;
+    color: var(--primary);
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+}
+
+.expenses-table-panel .panel-subtitle,
+.expenses-table-panel .muted-text {
+    margin: 0;
+    color: var(--muted, #64748b);
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    font-size: 13.5px;
+    font-weight: 400;
+    line-height: 1.4;
+}
+
+.expenses-table-panel .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.expenses-table-panel .data-table {
+    min-width: 980px;
+}
+
+.expense-void-reason {
+    display: block;
+    margin-top: 4px;
+    color: #b91c1c;
+}
+
+.expenses-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.expenses-form-grid small {
+    color: var(--muted);
+    font-weight: 400;
+    line-height: 1.4;
+}
+.expenses-form-grid .expense-amount-validation:not([hidden]) {
+    color: #b91c1c;
+    font-weight: 500;
+}
+
+.expenses-wide {
+    grid-column: 1 / -1;
+}
+
+.expenses-form-grid textarea,
+.modal-body textarea {
+    resize: vertical;
+}
+
+.expenses-pin-label {
+    margin-top: 14px;
+}
+
+.expenses-page .notice {
+    margin-bottom: 14px;
+}
+
+@media (max-width: 1050px) {
+    .expenses-summary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 768px) {
+    .expenses-page .page-header {
+        align-items: stretch;
+    }
+
+    .expenses-page .header-actions {
+        width: 100%;
+    }
+
+    .expenses-page .header-actions .btn {
+        flex: 1 1 150px;
+    }
+
+    .expenses-filters label {
+        flex: 1 1 calc(50% - 10px);
+    }
+
+    .expenses-search {
+        flex-basis: 100% !important;
+    }
+}
+
+@media (max-width: 640px) {
+    .expenses-summary {
+        grid-template-columns: 1fr;
+    }
+
+    .expenses-filters {
+        align-items: stretch;
+        padding: 12px;
+    }
+
+    .expenses-filters label,
+    .expenses-search {
+        flex: 1 1 100% !important;
+    }
+
+    .expenses-filter-actions {
+        width: 100%;
+    }
+
+    .expenses-filter-actions .btn {
+        flex: 1 1 0;
+    }
+
+    .expenses-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .expenses-wide {
+        grid-column: auto;
+    }
+
+    #recordExpenseModal .modal-dialog,
+    #voidExpenseModal .modal-dialog,
+    #expenseReportsModal .modal-dialog {
+        width: 100%;
+        max-width: 100%;
+        max-height: calc(100dvh - 20px);
+        margin: 0;
+    }
+
+    .expenses-page .page-description {
+        max-width: 100%;
+    }
+}
+
+/* ========================================================================= */
+/* EXPENSES & COS REPORTS MODAL STYLING & FORMATTING                         */
+/* ========================================================================= */
+#expenseReportsModal .report-summary {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+    padding: 14px 18px;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+}
+
+#expenseReportsModal .report-summary > div {
+    flex: 1 1 180px;
+}
+
+#expenseReportsModal .report-summary .muted-text {
+    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    color: var(--muted, #64748b) !important;
+    margin-bottom: 4px;
+    letter-spacing: 0.01em;
+}
+
+#expenseReportsModal .report-summary strong {
+    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif !important;
+    font-size: 16.5px !important;
+    font-weight: 600 !important; /* Small bold per user request */
+    color: var(--text, #1e293b) !important;
+}
+
+.expense-report-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.expense-report-period {
+    margin: 0;
+    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;
+    font-size: 13.5px;
+    color: #475569;
+    font-weight: 500;
+}
+
+.expense-report-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.btn-report-blue {
+    background: #08306b !important;
+    color: #ffffff !important;
+    border: 1px solid #08306b !important;
+    font-weight: 600 !important;
+    font-size: 13.5px !important;
+    padding: 8px 16px !important;
+    border-radius: 6px !important;
+    box-shadow: 0 1px 2px rgba(8, 48, 107, 0.15) !important;
+    transition: background-color 0.15s ease, transform 0.1s ease !important;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.btn-report-blue:hover {
+    background: #0a3d87 !important;
+    border-color: #0a3d87 !important;
+    color: #ffffff !important;
+}
+
+/* Ensure the table fits within modal without horizontal overflow */
+#expenseReportsModal .expenses-report-preview {
+    max-height: 460px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+#expenseReportsModal .expenses-report-preview table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+}
+
+#expenseReportsModal .expenses-report-preview th,
+#expenseReportsModal .expenses-report-preview td {
+    padding: 8px 10px;
+    font-size: 13px;
+    word-break: break-word;
+    overflow-wrap: break-word;
+}
+
+#expenseReportsModal .expenses-report-preview th:nth-child(1),
+#expenseReportsModal .expenses-report-preview td:nth-child(1) { width: 12%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(2),
+#expenseReportsModal .expenses-report-preview td:nth-child(2) { width: 12%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(3),
+#expenseReportsModal .expenses-report-preview td:nth-child(3) { width: 19%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(4),
+#expenseReportsModal .expenses-report-preview td:nth-child(4) { width: 16%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(5),
+#expenseReportsModal .expenses-report-preview td:nth-child(5) { width: 21%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(6),
+#expenseReportsModal .expenses-report-preview td:nth-child(6) { width: 9%; }
+#expenseReportsModal .expenses-report-preview th:nth-child(7),
+#expenseReportsModal .expenses-report-preview td:nth-child(7) { width: 11%; text-align: right; }
+
+/* Uniform size for record expense date and input fields */
+.expenses-form-grid {
+    align-items: start !important;
+}
+
+.expenses-form-grid input[type="date"],
+.expenses-form-grid input[type="text"],
+.expenses-form-grid input[type="number"],
+.expenses-form-grid select {
+    height: 42px !important;
+    min-height: 42px !important;
+    max-height: 42px !important;
+    box-sizing: border-box !important;
+}
+
+#expenseCustomCategoryWrap {
+    grid-column: 1 / -1;
+    margin-top: -2px;
+    margin-bottom: 4px;
+}
+
+@media print {
+    @page { size: landscape; margin: 8mm; }
+    *, *::before, *::after { box-shadow: none !important; text-shadow: none !important; }
+    body { background: white !important; color: #0f172a !important; font-size: 8pt !important; margin: 0 !important; padding: 0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .sidebar, .shared-app-header, .page-header, .header-actions, .expenses-filters, .pagination, .table-footer, .btn, button, .modal:not(.show), .modal-backdrop, .modal-close, .modal-footer, .action-column, th.action-column, td.action-column { display: none !important; }
+    .page-layout, .main-content { display: block !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+    
+    /* Clean Compact Resort Print Header */
+    .print-header {
+        display: flex !important;
+        justify-content: space-between !important;
+        align-items: flex-start !important;
+        border-bottom: 2pt solid #08306b !important;
+        padding-bottom: 5pt !important;
+        margin-bottom: 7pt !important;
+    }
+    .print-header .print-brand h2 {
+        margin: 0 0 1pt !important;
+        font-size: 12pt !important;
+        font-weight: 800 !important;
+        color: #08306b !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.5px !important;
+    }
+    .print-header .print-brand h1 {
+        margin: 0 0 2pt !important;
+        font-size: 10pt !important;
+        font-weight: 700 !important;
+        color: #1e293b !important;
+        text-transform: uppercase !important;
+    }
+    .print-header .print-brand p {
+        margin: 0 !important;
+        font-size: 7.5pt !important;
+        color: #475569 !important;
+    }
+    .print-header .print-meta {
+        text-align: right !important;
+        font-size: 7.5pt !important;
+        color: #475569 !important;
+        line-height: 1.4 !important;
+    }
+    .print-header .print-meta strong {
+        color: #0f172a !important;
+    }
+
+    .modal.show { display: block !important; position: static !important; width: 100% !important; padding: 0 !important; background: white !important; }
+    .modal.show .modal-dialog { width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; box-shadow: none !important; border: none !important; }
+    .modal.show .modal-body { padding: 0 !important; }
+    .report-summary { display: flex !important; flex-wrap: wrap !important; gap: 6pt 14pt !important; background: #f8fafc !important; border: 1pt solid #cbd5e1 !important; padding: 5pt 8pt !important; margin-bottom: 8pt !important; font-size: 7.5pt !important; }
+    table, .data-table { width: 100% !important; max-width: 100% !important; border-collapse: collapse !important; table-layout: auto !important; margin: 0 !important; font-size: 7.5pt !important; word-break: break-word !important; border: 1pt solid #94a3b8 !important; }
+    th, td { padding: 3.5pt 5pt !important; border: 1pt solid #cbd5e1 !important; text-align: left !important; font-size: 7.5pt !important; word-break: break-word !important; }
+    th { background: #f1f5f9 !important; color: #08306b !important; font-weight: 700 !important; font-size: 7pt !important; text-transform: uppercase !important; border-bottom: 1.5pt solid #08306b !important; }
+    .numeric { text-align: right !important; white-space: nowrap !important; font-variant-numeric: tabular-nums !important; }
+    tfoot tr, .excel-total-row { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; }
+    tfoot td, .excel-total-row td { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; border-top: 1.5pt solid #08306b !important; border-bottom: 3.5pt double #08306b !important; }
+    thead { display: table-header-group !important; }
+    tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+}

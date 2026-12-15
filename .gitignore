@@ -1,0 +1,39 @@
+# Temporary & scratch directories
+scratch/
+tmp/
+*.tmp
+
+# User uploads in storage (keep .htaccess and structure)
+storage/profile_photos/*
+!storage/profile_photos/.htaccess
+!storage/profile_photos/.gitkeep
+storage/backups/*
+!storage/backups/.htaccess
+!storage/backups/index.html
+!storage/backups/.gitkeep
+storage/invoices/*
+!storage/invoices/.htaccess
+!storage/invoices/.gitkeep
+
+# Environment & local overrides
+.env
+*.local
+config.local.php
+app/config.local.php
+*.local.php
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE & Editor files
+.vscode/
+.idea/
+
+# Database backups & local archives
+database/backup_*.sql
+database/_backup*/
+database/backups/*
+!database/backups/.gitkeep
+

@@ -1,0 +1,1981 @@
+document.addEventListener('DOMContentLoaded', function () {
+    const addModal = document.getElementById('addCollectionModal');
+    const reportsModal = document.getElementById('reportsModal');
+    const addModalButton = document.getElementById('openAddCollectionModal');
+    const form = document.getElementById('addCollectionForm');
+    const selectedReportId = document.getElementById('selectedReportId');
+    const businessDate = document.getElementById('business_date');
+    const shiftSelect = document.getElementById('shift');
+    const reportRows = Array.from(document.querySelectorAll('[data-report-row]'));
+    const saveReportButton = form?.querySelector('button[type="submit"]');
+
+    // Single Control Number elements
+    const controlNumberInput = document.getElementById('control_number_input');
+    const controlModePill = document.getElementById('controlModePill');
+    const paperControlError = document.getElementById('paperControlError');
+
+    // Cards Container & Templates
+    const receiptCardsContainer = document.getElementById('receiptCardsContainer');
+    const receiptCardTemplate = document.getElementById('receiptCardTemplate');
+    const receiptCategoryRowTemplate = document.getElementById('receiptCategoryRowTemplate');
+
+    // Summary elements
+    const summaryCashTotal = document.getElementById('summaryCashTotal');
+    const summaryCardTotal = document.getElementById('summaryCardTotal');
+    const summaryOnlineTotal = document.getElementById('summaryOnlineTotal');
+    const summaryGrandTotal = document.getElementById('summaryGrandTotal');
+
+    let validationToastTimer = null;
+    function showValidationToast(message) {
+        let toast = document.getElementById('revenueValidationToast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'revenueValidationToast';
+            toast.setAttribute('role', 'alert');
+            toast.style.cssText = 'position:fixed;right:22px;bottom:22px;z-index:100000;max-width:min(420px,calc(100vw - 32px));padding:12px 16px;border-radius:9px;background:#b91c1c;color:#fff;box-shadow:0 10px 25px rgba(15,23,42,.2);font:600 13px/1.45 Poppins,Segoe UI,sans-serif;display:none;';
+            document.body.appendChild(toast);
+        }
+        toast.textContent = message;
+        toast.style.display = 'block';
+        clearTimeout(validationToastTimer);
+        validationToastTimer = setTimeout(function () { toast.style.display = 'none'; }, 2800);
+    }
+
+    function openModal(modal) {
+        if (!modal) return;
+        modal.classList.add('show');
+        modal.setAttribute('aria-hidden', 'false');
+        modal.style.display = 'flex';
+    }
+
+    function closeModal(modal) {
+        if (!modal) return;
+        modal.classList.remove('show');
+        modal.setAttribute('aria-hidden', 'true');
+        modal.style.display = 'none';
+        if (modal.id === 'feedbackSuccessModal' || modal.id === 'feedbackErrorModal') {
+            try {
+                const url = new URL(window.location.href);
+                let changed = false;
+                ['saved', 'created', 'submitted', 'checked', 'confirmed', 'returned', 'action_error', 'action_failed'].forEach(function (param) {
+                    if (url.searchParams.has(param)) {
+                        url.searchParams.delete(param);
+                        changed = true;
+                    }
+                });
+                if (changed) {
+                    window.history.replaceState({}, document.title, url.toString());
+                }
+            } catch (e) {}
+        }
+    }
+
+    document.querySelectorAll('[data-open-modal]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            const modal = document.getElementById(button.dataset.openModal);
+            openModal(modal);
+            if (modal === reportsModal) generateRevenueReport();
+        });
+    });
+
+    document.querySelectorAll('[data-close-modal]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            const modal = button.closest('.modal');
+            if (modal?.id !== 'feedbackSuccessModal') closeModal(modal);
+        });
+    });
+
+    document.querySelectorAll('.modal').forEach(function (modal) {
+        modal.addEventListener('click', function (event) {
+            if (event.target === modal) closeModal(modal);
+        });
+    });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') {
+            document.querySelectorAll('.modal.show').forEach(closeModal);
+        }
+    });
+
+    function money(valueInCents) {
+        const val = Number(valueInCents) || 0;
+        return '\u20B1' + (val / 100).toLocaleString('en-PH', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+    }
+
+    function parseAmount(val) {
+        if (typeof val === 'number') return isNaN(val) ? 0 : Math.max(0, val);
+        const clean = String(val || '').replace(/[^0-9.]/g, '');
+        const num = parseFloat(clean);
+        return isNaN(num) ? 0 : Math.max(0, num);
+    }
+
+    function parseControlNumberInput(inputStr) {
+        const trimmed = (inputStr || '').trim();
+        if (!trimmed) {
+            return { isValid: false, numbers: [], isRange: false, count: 0, error: null };
+        }
+
+        if (trimmed.includes(',')) {
+            return {
+                isValid: false,
+                numbers: [],
+                isRange: false,
+                count: 0,
+                error: 'Enter only one control number for one receipt.'
+            };
+        }
+        if (/^\d+\s*-\s*\d+$/.test(trimmed)) {
+            return {
+                isValid: false,
+                numbers: [],
+                isRange: true,
+                count: 0,
+                error: 'Receipt ranges are not accepted. Enter one receipt control number.'
+            };
+        }
+        if (trimmed.length > 50) {
+            return {
+                isValid: false,
+                numbers: [],
+                isRange: false,
+                count: 0,
+                error: 'Control number cannot exceed 50 characters.'
+            };
+        }
+
+        return { isValid: true, numbers: [trimmed], isRange: false, count: 1, error: null };
+    }
+
+    function setupAmountInput(input, onChange) {
+        if (!input) return;
+        input.addEventListener('keydown', function (e) {
+            if (['Backspace', 'Delete', 'Tab', 'Enter', 'Escape', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+            if (e.ctrlKey || e.metaKey) return;
+            if (e.key === '-' || e.key === 'Subtract') {
+                e.preventDefault();
+                showValidationToast('Payment amounts accept non-negative numbers with up to two decimal places.');
+                return;
+            }
+            if (e.key === '.') {
+                if (this.value.includes('.')) {
+                    e.preventDefault();
+                    showValidationToast('Invalid input: Only one decimal point is allowed.');
+                }
+                return;
+            }
+            if (!/[0-9]/.test(e.key)) {
+                e.preventDefault();
+                showValidationToast('Invalid character rejected: Only numbers and decimal points are allowed.');
+            }
+        });
+
+        input.addEventListener('beforeinput', function (e) {
+            if (!e.data) return;
+            if (e.data === '-' || /[^0-9.]/.test(e.data)) {
+                e.preventDefault();
+                showValidationToast('Invalid character rejected: Only numbers and decimal points are allowed.');
+                return;
+            }
+            if (e.data === '.' && this.value.includes('.')) {
+                e.preventDefault();
+                showValidationToast('Invalid input: Only one decimal point is allowed.');
+            }
+        });
+
+        input.addEventListener('input', function () {
+            let cleaned = this.value.replace(/[^0-9.]/g, '');
+            const parts = cleaned.split('.');
+            if (parts.length > 2) {
+                cleaned = parts[0] + '.' + parts.slice(1).join('');
+            }
+            const decimalParts = cleaned.split('.');
+            if (decimalParts[1]?.length > 2) cleaned = decimalParts[0] + '.' + decimalParts[1].slice(0, 2);
+            if (cleaned.startsWith('.')) cleaned = '0' + cleaned;
+            if (this.value !== cleaned) {
+                this.value = cleaned;
+            }
+            if (typeof onChange === 'function') onChange();
+        });
+
+        input.addEventListener('blur', function () {
+            if (this.value.endsWith('.')) this.value = this.value.slice(0, -1);
+            if (this.value !== '' && !isNaN(parseFloat(this.value))) {
+                this.value = parseFloat(this.value).toFixed(2);
+            }
+            if (typeof onChange === 'function') onChange();
+        });
+    }
+
+    function calculateCardSubtotal(card) {
+        let sum = 0;
+        card.querySelectorAll('.category-amount-input').forEach(function (inp) {
+            sum += parseAmount(inp.value);
+        });
+        return Math.round(sum * 100) / 100;
+    }
+
+    function updateReceiptCard(card) {
+        if (!card) return;
+        const subtotal = calculateCardSubtotal(card);
+        const subtotalEl = card.querySelector('.receipt-subtotal-amount');
+        if (subtotalEl) {
+            subtotalEl.textContent = money(Math.round(subtotal * 100));
+        }
+
+        const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
+        const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
+        const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
+        const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
+
+        const diff = Math.round((subtotal - payTotal) * 100) / 100;
+        const isBalanced = (subtotal > 0 && Math.abs(diff) < 0.009);
+
+        const pill = card.querySelector('.receipt-balance-pill');
+        const reconcile = card.querySelector('.receipt-payment-reconciliation');
+
+        if (pill) {
+            pill.className = 'receipt-balance-pill';
+            if (subtotal <= 0) {
+                pill.classList.add('badge-unbalanced');
+                pill.textContent = 'Unpaid';
+            } else if (isBalanced) {
+                pill.classList.add('badge-balanced');
+                pill.textContent = '\u2713 Balanced';
+            } else if (diff > 0) {
+                pill.classList.add('badge-unbalanced');
+                pill.textContent = 'Short: \u20B1' + diff.toFixed(2);
+            } else {
+                pill.classList.add('badge-unbalanced');
+                pill.textContent = 'Over: \u20B1' + Math.abs(diff).toFixed(2);
+            }
+        }
+
+        if (reconcile) {
+            if (subtotal <= 0) {
+                reconcile.innerHTML = '<span style="color:#64748b; font-size:12px;">Enter amounts</span>';
+            } else if (isBalanced) {
+                reconcile.innerHTML = '<span style="color:#059669; font-weight:600; font-size:12px;">\u2713 Balanced (\u20B1' + subtotal.toFixed(2) + ')</span>';
+            } else if (diff > 0) {
+                reconcile.innerHTML = '<span style="color:#dc2626; font-weight:600; font-size:12px;">Short: \u20B1' + diff.toFixed(2) + '</span>';
+            } else {
+                reconcile.innerHTML = '<span style="color:#dc2626; font-weight:600; font-size:12px;">Over: \u20B1' + Math.abs(diff).toFixed(2) + '</span>';
+            }
+        }
+    }
+
+    function createCategoryRow(recIndex, itemIndex, itemData) {
+        itemData = itemData || {};
+        if (!receiptCategoryRowTemplate) return null;
+        const clone = receiptCategoryRowTemplate.content.firstElementChild.cloneNode(true);
+        clone.dataset.itemIndex = String(itemIndex);
+
+        // Update name attributes
+        clone.querySelectorAll('[name*="__REC_INDEX__"]').forEach(function (el) {
+            el.name = el.name.replace(/__REC_INDEX__/g, String(recIndex))
+                             .replace(/__ITEM_INDEX__/g, String(itemIndex));
+        });
+
+        const catSelect = clone.querySelector('.category-select');
+        const othersWrap = clone.querySelector('.others-extra-wrap');
+        const otherSelect = clone.querySelector('.item-other-select');
+        const otherDesc = clone.querySelector('.item-other-description');
+        const amountInput = clone.querySelector('.category-amount-input');
+        const removeBtn = clone.querySelector('.btn-remove-category');
+
+        if (itemData.category && catSelect) {
+            catSelect.value = itemData.category;
+        }
+        if (itemData.amount !== undefined && amountInput) {
+            const parsedAmt = parseFloat(itemData.amount);
+            amountInput.value = (parsedAmt > 0) ? parsedAmt.toFixed(2) : '';
+        }
+
+        function syncOthersState() {
+            const isOthers = catSelect?.value === 'Others';
+            if (othersWrap) othersWrap.style.display = isOthers ? 'flex' : 'none';
+            if (isOthers) {
+                if (otherSelect && otherDesc) {
+                    if (otherSelect.value === 'Custom') {
+                        otherDesc.style.display = 'block';
+                        otherDesc.hidden = false;
+                        otherDesc.required = true;
+                    } else {
+                        otherDesc.style.display = 'none';
+                        otherDesc.hidden = true;
+                        otherDesc.required = false;
+                        if (otherSelect.value) {
+                            otherDesc.value = otherSelect.value;
+                        }
+                    }
+                }
+            } else {
+                if (otherDesc) {
+                    otherDesc.style.display = 'none';
+                    otherDesc.hidden = true;
+                    otherDesc.required = false;
+                    otherDesc.value = '';
+                }
+            }
+        }
+
+        if (itemData.category === 'Others' && itemData.other_revenue_description) {
+            const knownSub = ['Corkage', 'Event Rental', 'Photoshoot', 'Day Pass'];
+            if (knownSub.includes(itemData.other_revenue_description)) {
+                if (otherSelect) otherSelect.value = itemData.other_revenue_description;
+                if (otherDesc) otherDesc.value = itemData.other_revenue_description;
+            } else {
+                if (otherSelect) otherSelect.value = 'Custom';
+                if (otherDesc) {
+                    otherDesc.value = itemData.other_revenue_description;
+                    otherDesc.hidden = false;
+                    otherDesc.style.display = 'block';
+                    otherDesc.required = true;
+                }
+            }
+        }
+
+        syncOthersState();
+
+        catSelect?.addEventListener('change', function () {
+            syncOthersState();
+            const card = clone.closest('.receipt-card');
+            if (card) updateReceiptCard(card);
+            updateSaveReportButton();
+        });
+
+        otherSelect?.addEventListener('change', function () {
+            if (otherSelect.value === 'Custom') {
+                if (otherDesc) {
+                    otherDesc.style.display = 'block';
+                    otherDesc.hidden = false;
+                    otherDesc.required = true;
+                    otherDesc.value = '';
+                    otherDesc.focus();
+                }
+            } else {
+                if (otherDesc) {
+                    otherDesc.style.display = 'none';
+                    otherDesc.hidden = true;
+                    otherDesc.required = false;
+                    otherDesc.value = otherSelect.value;
+                }
+            }
+            updateSaveReportButton();
+        });
+
+        otherDesc?.addEventListener('input', function () {
+            updateSaveReportButton();
+        });
+
+        setupAmountInput(amountInput, function () {
+            const card = clone.closest('.receipt-card');
+            if (card) {
+                // Auto-sync Cash: if payment wasn't manually edited by user, set cash to new subtotal
+                if (!card.dataset.userEditedPayment || card.dataset.userEditedPayment !== 'true') {
+                    const newSub = calculateCardSubtotal(card);
+                    const cashInp = card.querySelector('[data-pay-type="cash"]');
+                    if (cashInp) cashInp.value = newSub > 0 ? newSub.toFixed(2) : '0.00';
+                }
+                updateReceiptCard(card);
+            }
+            updateBatchTotals();
+            updateSaveReportButton();
+        });
+
+        removeBtn?.addEventListener('click', function () {
+            const card = clone.closest('.receipt-card');
+            if (!card) return;
+            const itemsList = card.querySelector('.receipt-items-list');
+            const totalRows = itemsList.querySelectorAll('.receipt-item-row').length;
+            if (totalRows <= 1) {
+                // Reset this single row
+                if (catSelect) catSelect.value = '';
+                if (otherSelect) otherSelect.value = '';
+                if (otherDesc) { otherDesc.value = ''; otherDesc.style.display = 'none'; }
+                if (amountInput) amountInput.value = '';
+                syncOthersState();
+                showValidationToast('At least one category is required. Row cleared.');
+            } else {
+                clone.remove();
+                reindexCardItems(card);
+            }
+            updateReceiptCard(card);
+            updateBatchTotals();
+            updateSaveReportButton();
+        });
+
+        return clone;
+    }
+
+    function reindexCardItems(card) {
+        const recIndex = card.dataset.receiptIndex || '0';
+        const rows = card.querySelectorAll('.receipt-item-row');
+        rows.forEach(function (row, itemIdx) {
+            row.dataset.itemIndex = String(itemIdx);
+            row.querySelectorAll('input, select').forEach(function (input) {
+                if (input.name) {
+                    input.name = input.name.replace(/receipts\[\d+\]\[items\]\[\d+\]/, 'receipts[' + recIndex + '][items][' + itemIdx + ']');
+                }
+            });
+        });
+    }
+
+    function reindexAllCards() {
+        if (!receiptCardsContainer) return;
+        const cards = receiptCardsContainer.querySelectorAll('.receipt-card');
+        cards.forEach(function (card, recIdx) {
+            card.dataset.receiptIndex = String(recIdx);
+            const ctrlNum = card.dataset.controlNumber || '';
+            const ctrlHidden = card.querySelector('.receipt-ctrl-hidden');
+            if (ctrlHidden) ctrlHidden.name = 'receipts[' + recIdx + '][control_number]';
+            const addCatBtn = card.querySelector('.btn-add-category');
+            if (addCatBtn) addCatBtn.dataset.addCategoryFor = String(recIdx);
+            const itemsList = card.querySelector('.receipt-items-list');
+            if (itemsList) itemsList.dataset.itemsFor = String(recIdx);
+            const cashInput = card.querySelector('[data-pay-type="cash"]');
+            if (cashInput) cashInput.name = 'receipts[' + recIdx + '][cash_amount]';
+            const cardInput = card.querySelector('[data-pay-type="card"]');
+            if (cardInput) cardInput.name = 'receipts[' + recIdx + '][card_amount]';
+            const onlineInput = card.querySelector('[data-pay-type="online"]');
+            if (onlineInput) onlineInput.name = 'receipts[' + recIdx + '][online_amount]';
+            const remarksInput = card.querySelector('.receipt-remarks-input');
+            if (remarksInput) remarksInput.name = 'receipts[' + recIdx + '][remarks]';
+            reindexCardItems(card);
+        });
+    }
+
+    function createReceiptCard(recIndex, controlNumber, initialItems, paymentData) {
+        initialItems = initialItems || [];
+        paymentData = paymentData || {};
+        if (!receiptCardTemplate) return null;
+        const cardClone = receiptCardTemplate.content.firstElementChild.cloneNode(true);
+        cardClone.dataset.receiptIndex = String(recIndex);
+        cardClone.dataset.controlNumber = controlNumber;
+
+        // Header
+        const numLabel = cardClone.querySelector('.receipt-number');
+        if (numLabel) numLabel.textContent = controlNumber ? ('#' + controlNumber) : '';
+        const ctrlHidden = cardClone.querySelector('.receipt-ctrl-hidden');
+        if (ctrlHidden) {
+            ctrlHidden.name = 'receipts[' + recIndex + '][control_number]';
+            ctrlHidden.value = controlNumber;
+        }
+
+        // Add Category button
+        const addCatBtn = cardClone.querySelector('.btn-add-category');
+        if (addCatBtn) {
+            addCatBtn.dataset.addCategoryFor = String(recIndex);
+            addCatBtn.addEventListener('click', function () {
+                const itemsList = cardClone.querySelector('.receipt-items-list');
+                const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
+                const newRow = createCategoryRow(recIndex, nextItemIdx);
+                if (newRow) {
+                    itemsList.appendChild(newRow);
+                    newRow.querySelector('.category-select')?.focus();
+                    updateReceiptCard(cardClone);
+                    updateBatchTotals();
+                    updateSaveReportButton();
+                }
+            });
+        }
+
+        // Populate items
+        const itemsList = cardClone.querySelector('.receipt-items-list');
+        if (itemsList) {
+            itemsList.dataset.itemsFor = String(recIndex);
+            if (initialItems.length > 0) {
+                initialItems.forEach(function (it, idx) {
+                    const row = createCategoryRow(recIndex, idx, it);
+                    if (row) itemsList.appendChild(row);
+                });
+            } else {
+                // Add 1 default empty item row
+                const row = createCategoryRow(recIndex, 0);
+                if (row) itemsList.appendChild(row);
+            }
+        }
+
+        // Payment fields
+        const payHeaderTitle = cardClone.querySelector('.receipt-payment-title');
+        if (payHeaderTitle) {
+            payHeaderTitle.textContent = controlNumber ? ('Payment Breakdown \u00B7 Receipt #' + controlNumber) : 'Payment Breakdown';
+        }
+
+        const cashInput = cardClone.querySelector('[data-pay-type="cash"]');
+        const cardInput = cardClone.querySelector('[data-pay-type="card"]');
+        const onlineInput = cardClone.querySelector('[data-pay-type="online"]');
+        const remarksInput = cardClone.querySelector('.receipt-remarks-input');
+
+        if (cashInput) {
+            cashInput.name = 'receipts[' + recIndex + '][cash_amount]';
+            if (paymentData.cash_amount !== undefined) cashInput.value = parseFloat(paymentData.cash_amount || 0).toFixed(2);
+            setupAmountInput(cashInput, function () {
+                cardClone.dataset.userEditedPayment = 'true';
+                updateReceiptCard(cardClone);
+                updateBatchTotals();
+                updateSaveReportButton();
+            });
+        }
+        if (cardInput) {
+            cardInput.name = 'receipts[' + recIndex + '][card_amount]';
+            if (paymentData.card_amount !== undefined) cardInput.value = parseFloat(paymentData.card_amount || 0).toFixed(2);
+            setupAmountInput(cardInput, function () {
+                cardClone.dataset.userEditedPayment = 'true';
+                updateReceiptCard(cardClone);
+                updateBatchTotals();
+                updateSaveReportButton();
+            });
+        }
+        if (onlineInput) {
+            onlineInput.name = 'receipts[' + recIndex + '][online_amount]';
+            if (paymentData.online_amount !== undefined) onlineInput.value = parseFloat(paymentData.online_amount || 0).toFixed(2);
+            setupAmountInput(onlineInput, function () {
+                cardClone.dataset.userEditedPayment = 'true';
+                updateReceiptCard(cardClone);
+                updateBatchTotals();
+                updateSaveReportButton();
+            });
+        }
+        if (remarksInput) {
+            remarksInput.name = 'receipts[' + recIndex + '][remarks]';
+            if (paymentData.remarks) remarksInput.value = paymentData.remarks;
+        }
+
+        updateReceiptCard(cardClone);
+        return cardClone;
+    }
+
+    function updateBatchTotals() {
+        if (!receiptCardsContainer) return;
+        const cards = receiptCardsContainer.querySelectorAll('.receipt-card');
+        const summaryBar = document.getElementById('batchSummaryBar');
+        let totalCash = 0;
+        let totalCard = 0;
+        let totalOnline = 0;
+        let grandTotal = 0;
+
+        cards.forEach(function (card) {
+            const sub = calculateCardSubtotal(card);
+            grandTotal += sub;
+            totalCash += parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
+            totalCard += parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
+            totalOnline += parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
+        });
+
+        if (summaryCashTotal) summaryCashTotal.textContent = money(Math.round(totalCash * 100));
+        if (summaryCardTotal) summaryCardTotal.textContent = money(Math.round(totalCard * 100));
+        if (summaryOnlineTotal) summaryOnlineTotal.textContent = money(Math.round(totalOnline * 100));
+        if (summaryGrandTotal) summaryGrandTotal.textContent = money(Math.round(grandTotal * 100));
+        if (summaryBar) summaryBar.hidden = receiptCardsContainer.hidden || cards.length === 0;
+    }
+
+    let serverCheckDebounce = null;
+
+    function checkServerDuplicates(numbers) {
+        if (!numbers || numbers.length === 0) return;
+        const reportId = selectedReportId?.value || '';
+        const params = new URLSearchParams();
+        params.set('action', 'check_control_number');
+        params.set('control_numbers', numbers.join(','));
+        if (reportId) params.set('report_id', reportId);
+
+        fetch('collections.php?' + params.toString())
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+                if (data && data.exists) {
+                    controlNumberInput.dataset.serverDuplicate = 'true';
+                    controlNumberInput.dataset.serverDuplicateMessage = data.message;
+                    controlNumberInput.classList.add('input-error');
+                    if (paperControlError) {
+                        paperControlError.textContent = '\u26A0 ' + data.message;
+                        paperControlError.style.display = 'block';
+                    }
+                    // Highlight duplicate card
+                    const dupCard = receiptCardsContainer.querySelector('[data-control-number="' + data.duplicate_number + '"]');
+                    if (dupCard) dupCard.classList.add('card-error');
+                    if (saveReportButton) saveReportButton.disabled = true;
+                } else {
+                    delete controlNumberInput.dataset.serverDuplicate;
+                    delete controlNumberInput.dataset.serverDuplicateMessage;
+                    controlNumberInput.classList.remove('input-error');
+                    receiptCardsContainer.querySelectorAll('.receipt-card.card-error').forEach(function (c) {
+                        c.classList.remove('card-error');
+                    });
+                    if (paperControlError) {
+                        paperControlError.textContent = '';
+                        paperControlError.style.display = 'none';
+                    }
+                    updateSaveReportButton();
+                }
+            })
+            .catch(function () {});
+    }
+
+    function syncReceiptCards() {
+        if (!controlNumberInput || !receiptCardsContainer) return;
+        const rawValue = controlNumberInput.value.trim();
+        const parsed = parseControlNumberInput(rawValue);
+
+        if (!rawValue) {
+            if (paperControlError) {
+                paperControlError.textContent = '';
+                paperControlError.style.display = 'none';
+            }
+            controlNumberInput.classList.remove('input-error');
+            delete controlNumberInput.dataset.serverDuplicate;
+            delete controlNumberInput.dataset.serverDuplicateMessage;
+            receiptCardsContainer.hidden = true;
+            if (controlModePill) {
+                controlModePill.textContent = 'Individual Receipt';
+                controlModePill.className = 'control-mode-pill';
+            }
+            updateBatchTotals();
+            updateSaveReportButton();
+            return;
+        }
+
+        if (parsed.error) {
+            if (paperControlError) {
+                paperControlError.textContent = '\u26A0 ' + parsed.error;
+                paperControlError.style.display = 'block';
+            }
+            controlNumberInput.classList.add('input-error');
+            if (controlModePill) {
+                controlModePill.textContent = 'Invalid Control Number';
+                controlModePill.className = 'control-mode-pill pill-error';
+            }
+            receiptCardsContainer.hidden = true;
+            updateBatchTotals();
+            if (saveReportButton) saveReportButton.disabled = true;
+            return;
+        }
+
+        if (paperControlError && !controlNumberInput.dataset.serverDuplicate) {
+            paperControlError.textContent = '';
+            paperControlError.style.display = 'none';
+        }
+        controlNumberInput.classList.remove('input-error');
+        receiptCardsContainer.hidden = false;
+
+        if (controlModePill) {
+            controlModePill.textContent = 'Individual Receipt';
+            controlModePill.className = 'control-mode-pill pill-single';
+        }
+
+        const existingCards = Array.from(receiptCardsContainer.querySelectorAll('.receipt-card'));
+        const controlNumber = parsed.numbers[0];
+        let receiptCard = existingCards.find(function (card) {
+            return card.dataset.controlNumber === controlNumber;
+        });
+        if (!receiptCard) {
+            receiptCard = createReceiptCard(0, controlNumber);
+        }
+        receiptCardsContainer.replaceChildren();
+        if (receiptCard) receiptCardsContainer.appendChild(receiptCard);
+
+        reindexAllCards();
+        updateBatchTotals();
+        updateSaveReportButton();
+
+        // Trigger server duplicate check
+        clearTimeout(serverCheckDebounce);
+        serverCheckDebounce = setTimeout(function () {
+            checkServerDuplicates([controlNumber]);
+        }, 300);
+    }
+
+    function updateSaveReportButton() {
+        if (!form || !saveReportButton) return;
+        const rawValue = controlNumberInput?.value.trim() || '';
+        const parsed = parseControlNumberInput(rawValue);
+        let invalid = false;
+
+        if (!rawValue || parsed.error || parsed.numbers.length !== 1 || controlNumberInput?.dataset.serverDuplicate === 'true') {
+            invalid = true;
+        }
+
+        const cards = receiptCardsContainer?.querySelectorAll('.receipt-card') || [];
+        if (cards.length !== 1) invalid = true;
+
+        for (const card of cards) {
+            const subtotal = calculateCardSubtotal(card);
+            const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
+            const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
+            const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
+            const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
+
+            if (subtotal <= 0) {
+                invalid = true;
+                break;
+            }
+            if (Math.abs(subtotal - payTotal) >= 0.009) {
+                invalid = true;
+                break;
+            }
+
+            const itemRows = card.querySelectorAll('.receipt-item-row');
+            if (itemRows.length === 0) {
+                invalid = true;
+                break;
+            }
+            for (const row of itemRows) {
+                const cat = row.querySelector('.category-select')?.value || '';
+                const amt = parseAmount(row.querySelector('.category-amount-input')?.value);
+                if (!cat || amt <= 0) {
+                    invalid = true;
+                    break;
+                }
+                if (cat === 'Others') {
+                    const desc = row.querySelector('.item-other-description')?.value.trim() || '';
+                    if (!desc) {
+                        invalid = true;
+                        break;
+                    }
+                }
+            }
+            if (invalid) break;
+        }
+
+        saveReportButton.disabled = invalid;
+    }
+
+    form?.addEventListener('submit', function (event) {
+        const rawValue = controlNumberInput?.value.trim() || '';
+        const parsed = parseControlNumberInput(rawValue);
+
+        if (!rawValue || parsed.error) {
+            event.preventDefault();
+            if (paperControlError) {
+                paperControlError.textContent = '\u26A0 ' + (parsed.error || 'Please enter a valid individual control number.');
+                paperControlError.style.display = 'block';
+                paperControlError.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            controlNumberInput?.focus();
+            return;
+        }
+
+        if (controlNumberInput?.dataset.serverDuplicate === 'true') {
+            event.preventDefault();
+            if (paperControlError) {
+                paperControlError.textContent = '\u26A0 ' + (controlNumberInput.dataset.serverDuplicateMessage || 'Duplicate control number detected.');
+                paperControlError.style.display = 'block';
+                paperControlError.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            controlNumberInput.focus();
+            return;
+        }
+
+        const cards = receiptCardsContainer?.querySelectorAll('.receipt-card') || [];
+        if (cards.length !== 1) {
+            event.preventDefault();
+            alert('Enter exactly one receipt per save.');
+            return;
+        }
+
+        for (const card of cards) {
+            const ctrlNum = card.dataset.controlNumber || '';
+            const subtotal = calculateCardSubtotal(card);
+            const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
+            const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
+            const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
+            const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
+
+            const itemRows = card.querySelectorAll('.receipt-item-row');
+            if (itemRows.length === 0) {
+                event.preventDefault();
+                alert('Receipt #' + ctrlNum + ' has no revenue categories.');
+                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+            }
+
+            for (const row of itemRows) {
+                const cat = row.querySelector('.category-select')?.value || '';
+                const amt = parseAmount(row.querySelector('.category-amount-input')?.value);
+                if (!cat) {
+                    event.preventDefault();
+                    showValidationToast('Choose a revenue category for Receipt #' + ctrlNum + '.');
+                    row.querySelector('.category-select')?.focus();
+                    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
+                if (amt <= 0) {
+                    event.preventDefault();
+                    showValidationToast('Enter an amount for category ' + cat + ' in Receipt #' + ctrlNum + '.');
+                    row.querySelector('.category-amount-input')?.focus();
+                    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
+                if (cat === 'Others') {
+                    const desc = row.querySelector('.item-other-description')?.value.trim() || '';
+                    if (!desc) {
+                        event.preventDefault();
+                        showValidationToast('Enter a description for the Others category in Receipt #' + ctrlNum + '.');
+                        row.querySelector('.item-other-description')?.focus();
+                        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        return;
+                    }
+                }
+            }
+
+            if (Math.abs(subtotal - payTotal) >= 0.009) {
+                event.preventDefault();
+                showValidationToast('Receipt #' + ctrlNum + ' payment total (\u20B1' + payTotal.toFixed(2) + ') must match receipt total (\u20B1' + subtotal.toFixed(2) + ').');
+                card.querySelector('[data-pay-type="cash"]')?.focus();
+                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+            }
+        }
+    });
+
+    addModalButton?.addEventListener('click', function () {
+        if (form) form.reset();
+        if (selectedReportId) selectedReportId.value = '';
+        if (businessDate) {
+            businessDate.readOnly = false;
+            const now = new Date();
+            businessDate.value = [
+                now.getFullYear(),
+                String(now.getMonth() + 1).padStart(2, '0'),
+                String(now.getDate()).padStart(2, '0')
+            ].join('-');
+        }
+        if (shiftSelect) {
+            shiftSelect.disabled = false;
+            shiftSelect.value = '';
+        }
+        if (controlNumberInput) {
+            controlNumberInput.value = '';
+            controlNumberInput.classList.remove('input-error');
+            delete controlNumberInput.dataset.serverDuplicate;
+            delete controlNumberInput.dataset.serverDuplicateMessage;
+        }
+        if (controlModePill) {
+            controlModePill.textContent = 'Individual Receipt';
+            controlModePill.className = 'control-mode-pill';
+        }
+        if (paperControlError) {
+            paperControlError.textContent = '';
+            paperControlError.style.display = 'none';
+        }
+        if (receiptCardsContainer) {
+            receiptCardsContainer.replaceChildren();
+            receiptCardsContainer.hidden = true;
+        }
+        updateBatchTotals();
+        updateSaveReportButton();
+        openModal(addModal);
+    });
+
+    function initExistingCards() {
+        if (!receiptCardsContainer) return;
+        const cards = receiptCardsContainer.querySelectorAll('.receipt-card');
+        receiptCardsContainer.hidden = cards.length === 0;
+        if (cards.length > 0) {
+            cards.forEach(function (card, recIdx) {
+                const addCatBtn = card.querySelector('.btn-add-category');
+                addCatBtn?.addEventListener('click', function () {
+                    const itemsList = card.querySelector('.receipt-items-list');
+                    const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
+                    const newRow = createCategoryRow(recIdx, nextItemIdx);
+                    if (newRow) {
+                        itemsList.appendChild(newRow);
+                        newRow.querySelector('.category-select')?.focus();
+                        updateReceiptCard(card);
+                        updateBatchTotals();
+                        updateSaveReportButton();
+                    }
+                });
+
+                card.querySelectorAll('.receipt-item-row').forEach(function (row) {
+                    const catSelect = row.querySelector('.category-select');
+                    const othersWrap = row.querySelector('.others-extra-wrap');
+                    const otherSelect = row.querySelector('.item-other-select');
+                    const otherDesc = row.querySelector('.item-other-description');
+                    const amountInput = row.querySelector('.category-amount-input');
+                    const removeBtn = row.querySelector('.btn-remove-category');
+
+                    function syncOthersState() {
+                        const isOthers = catSelect?.value === 'Others';
+                        if (othersWrap) othersWrap.style.display = isOthers ? 'flex' : 'none';
+                        if (isOthers) {
+                            if (otherSelect && otherDesc) {
+                                if (otherSelect.value === 'Custom') {
+                                    otherDesc.style.display = 'block';
+                                    otherDesc.hidden = false;
+                                    otherDesc.required = true;
+                                } else {
+                                    otherDesc.style.display = 'none';
+                                    otherDesc.hidden = true;
+                                    otherDesc.required = false;
+                                    if (otherSelect.value) otherDesc.value = otherSelect.value;
+                                }
+                            }
+                        } else {
+                            if (otherDesc) {
+                                otherDesc.style.display = 'none';
+                                otherDesc.hidden = true;
+                                otherDesc.required = false;
+                                otherDesc.value = '';
+                            }
+                        }
+                    }
+
+                    catSelect?.addEventListener('change', function () {
+                        syncOthersState();
+                        updateReceiptCard(card);
+                        updateSaveReportButton();
+                    });
+
+                    otherSelect?.addEventListener('change', function () {
+                        if (otherSelect.value === 'Custom') {
+                            if (otherDesc) {
+                                otherDesc.style.display = 'block';
+                                otherDesc.hidden = false;
+                                otherDesc.required = true;
+                                otherDesc.value = '';
+                                otherDesc.focus();
+                            }
+                        } else {
+                            if (otherDesc) {
+                                otherDesc.style.display = 'none';
+                                otherDesc.hidden = true;
+                                otherDesc.required = false;
+                                otherDesc.value = otherSelect.value;
+                            }
+                        }
+                        updateSaveReportButton();
+                    });
+
+                    setupAmountInput(amountInput, function () {
+                        if (!card.dataset.userEditedPayment || card.dataset.userEditedPayment !== 'true') {
+                            const newSub = calculateCardSubtotal(card);
+                            const cashInp = card.querySelector('[data-pay-type="cash"]');
+                            if (cashInp) cashInp.value = newSub > 0 ? newSub.toFixed(2) : '0.00';
+                        }
+                        updateReceiptCard(card);
+                        updateBatchTotals();
+                        updateSaveReportButton();
+                    });
+
+                    removeBtn?.addEventListener('click', function () {
+                        const itemsList = card.querySelector('.receipt-items-list');
+                        const totalRows = itemsList.querySelectorAll('.receipt-item-row').length;
+                        if (totalRows <= 1) {
+                            if (catSelect) catSelect.value = '';
+                            if (otherSelect) otherSelect.value = '';
+                            if (otherDesc) { otherDesc.value = ''; otherDesc.style.display = 'none'; }
+                            if (amountInput) amountInput.value = '';
+                            syncOthersState();
+                            showValidationToast('At least one category is required. Row cleared.');
+                        } else {
+                            row.remove();
+                            reindexCardItems(card);
+                        }
+                        updateReceiptCard(card);
+                        updateBatchTotals();
+                        updateSaveReportButton();
+                    });
+                });
+
+                ['cash', 'card', 'online'].forEach(function (payType) {
+                    const payInp = card.querySelector('[data-pay-type="' + payType + '"]');
+                    setupAmountInput(payInp, function () {
+                        card.dataset.userEditedPayment = 'true';
+                        updateReceiptCard(card);
+                        updateBatchTotals();
+                        updateSaveReportButton();
+                    });
+                });
+
+                updateReceiptCard(card);
+            });
+        }
+    }
+
+    initExistingCards();
+    updateBatchTotals();
+    updateSaveReportButton();
+
+    controlNumberInput?.addEventListener('input', function () {
+        syncReceiptCards();
+    });
+    controlNumberInput?.addEventListener('blur', function () {
+        syncReceiptCards();
+    });
+    syncReceiptCards();
+
+    // Clickable shift rows and shift modal triggers
+    document.querySelectorAll('.clickable-shift-row').forEach(function (row) {
+        row.addEventListener('click', function (event) {
+            if (event.target.closest('button, a, input, select, textarea, form')) return;
+            const reportId = row.dataset.reportId;
+            const modal = document.getElementById('shiftModal_' + reportId);
+            if (modal) openModal(modal);
+        });
+        row.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter' || event.key === ' ') {
+                if (event.target.closest('button, a, input, select, textarea, form')) return;
+                event.preventDefault();
+                const reportId = row.dataset.reportId;
+                const modal = document.getElementById('shiftModal_' + reportId);
+                if (modal) openModal(modal);
+            }
+        });
+    });
+
+    document.querySelectorAll('[data-open-shift-modal]').forEach(function (button) {
+        button.addEventListener('click', function (event) {
+            event.stopPropagation();
+            const modal = document.getElementById('shiftModal_' + button.dataset.openShiftModal);
+            if (modal) openModal(modal);
+        });
+    });
+
+    const successModal = document.getElementById('feedbackSuccessModal');
+
+    const dateFilter = document.getElementById('reportDateFilter');
+    const shiftFilter = document.getElementById('reportShiftFilter');
+    const statusFilter = document.getElementById('reportStatusFilter');
+    const clearFiltersButton = document.getElementById('clearReportFilters');
+    const reportCount = document.getElementById('reportCount');
+    const reportsBody = document.getElementById('shiftReportsBody');
+    const reportPagination = document.getElementById('reportPagination');
+    const shiftPerPageSelect = document.getElementById('shiftPerPageSelect');
+    let currentShiftPage = 1;
+    let shiftPageSize = 25;
+
+    if (shiftPerPageSelect) {
+        shiftPageSize = parseInt(shiftPerPageSelect.value, 10) || 25;
+        shiftPerPageSelect.addEventListener('change', function () {
+            shiftPageSize = parseInt(this.value, 10) || 25;
+            currentShiftPage = 1;
+            applyReportFilters();
+        });
+    }
+
+    function renderShiftPagination(totalItems, totalPages) {
+        if (!reportPagination) return;
+        reportPagination.style.display = 'flex';
+
+        if (totalItems === 0) {
+            reportPagination.innerHTML = '<span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">&lsaquo; Previous</span><span class="btn btn-primary btn-sm" aria-current="page">1</span><span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Next &rsaquo;</span>';
+            return;
+        }
+
+        let html = '';
+        const hasPrev = currentShiftPage > 1;
+        const hasNext = currentShiftPage < totalPages;
+
+        if (hasPrev) {
+            html += '<button type="button" class="btn btn-secondary btn-sm" id="prevShiftPage" aria-label="Previous page">&lsaquo; Previous</button>';
+        } else {
+            html += '<span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">&lsaquo; Previous</span>';
+        }
+
+        if (totalPages > 1) {
+            const visibleStart = Math.max(1, Math.min(currentShiftPage - 2, totalPages - 4));
+            const visibleEnd = Math.min(totalPages, visibleStart + 4);
+
+            if (visibleStart > 1) {
+                html += '<button type="button" class="btn btn-secondary btn-sm" data-shift-page="1" aria-label="Page 1">1</button>';
+                if (visibleStart > 2) {
+                    html += '<span class="pagination-ellipsis" aria-hidden="true">&hellip;</span>';
+                }
+            }
+
+            for (let i = visibleStart; i <= visibleEnd; i++) {
+                if (i === currentShiftPage) {
+                    html += '<span class="btn btn-primary btn-sm" aria-current="page">' + i + '</span>';
+                } else {
+                    html += '<button type="button" class="btn btn-secondary btn-sm" data-shift-page="' + i + '" aria-label="Page ' + i + '">' + i + '</button>';
+                }
+            }
+
+            if (visibleEnd < totalPages) {
+                if (visibleEnd < totalPages - 1) {
+                    html += '<span class="pagination-ellipsis" aria-hidden="true">&hellip;</span>';
+                }
+                html += '<button type="button" class="btn btn-secondary btn-sm" data-shift-page="' + totalPages + '" aria-label="Page ' + totalPages + '">' + totalPages + '</button>';
+            }
+        } else {
+            html += '<span class="btn btn-primary btn-sm" aria-current="page">1</span>';
+        }
+
+        if (hasNext) {
+            html += '<button type="button" class="btn btn-secondary btn-sm" id="nextShiftPage" aria-label="Next page">Next &rsaquo;</button>';
+        } else {
+            html += '<span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Next &rsaquo;</span>';
+        }
+
+        reportPagination.innerHTML = html;
+
+        document.getElementById('prevShiftPage')?.addEventListener('click', function () {
+            if (currentShiftPage > 1) {
+                currentShiftPage--;
+                applyReportFilters();
+            }
+        });
+
+        document.getElementById('nextShiftPage')?.addEventListener('click', function () {
+            if (currentShiftPage < totalPages) {
+                currentShiftPage++;
+                applyReportFilters();
+            }
+        });
+
+        reportPagination.querySelectorAll('[data-shift-page]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                const targetP = parseInt(this.dataset.shiftPage, 10);
+                if (targetP && targetP !== currentShiftPage) {
+                    currentShiftPage = targetP;
+                    applyReportFilters();
+                }
+            });
+        });
+    }
+
+    function applyReportFilters() {
+        const date = dateFilter?.value || '';
+        const shift = shiftFilter?.value || '';
+        const status = statusFilter?.value || '';
+        const matchingRows = [];
+
+        reportRows.forEach(function (row) {
+            const matches =
+                (!date || row.dataset.date === date) &&
+                (!shift || row.dataset.shift === shift) &&
+                (!status || row.dataset.status === status);
+            if (matches) {
+                matchingRows.push(row);
+            } else {
+                row.hidden = true;
+            }
+        });
+
+        const totalMatching = matchingRows.length;
+        const totalPages = Math.max(1, Math.ceil(totalMatching / shiftPageSize));
+        if (currentShiftPage > totalPages) currentShiftPage = totalPages;
+        if (currentShiftPage < 1) currentShiftPage = 1;
+
+        const startIndex = (currentShiftPage - 1) * shiftPageSize;
+        const endIndex = startIndex + shiftPageSize;
+
+        matchingRows.forEach(function (row, idx) {
+            row.hidden = !(idx >= startIndex && idx < endIndex);
+        });
+
+        let emptyRow = reportsBody?.querySelector('.filter-empty-row');
+        if (reportsBody && reportRows.length > 0 && !emptyRow) {
+            emptyRow = document.createElement('tr');
+            emptyRow.className = 'filter-empty-row';
+            const cell = document.createElement('td');
+            cell.colSpan = 9;
+            cell.className = 'empty-state';
+            cell.textContent = 'No shift reports match these filters.';
+            emptyRow.appendChild(cell);
+            reportsBody.appendChild(emptyRow);
+        }
+        if (emptyRow) emptyRow.hidden = reportRows.length === 0 || totalMatching > 0;
+
+        if (reportCount) {
+            if (totalMatching > 0) {
+                const displayStart = startIndex + 1;
+                const displayEnd = Math.min(endIndex, totalMatching);
+                reportCount.innerHTML = 'Showing <strong>' + displayStart + '</strong>&ndash;<strong>' + displayEnd + '</strong> of <strong>' + totalMatching + '</strong> shift reports';
+            } else {
+                reportCount.textContent = 'Showing 0 shift reports';
+            }
+        }
+
+        renderShiftPagination(totalMatching, totalPages);
+    }
+
+    [dateFilter, shiftFilter, statusFilter].forEach(function (filter) {
+        filter?.addEventListener('input', function () {
+            currentShiftPage = 1;
+            applyReportFilters();
+        });
+        filter?.addEventListener('change', function () {
+            currentShiftPage = 1;
+            applyReportFilters();
+        });
+    });
+
+    function clearReportFilters() {
+        if (dateFilter) dateFilter.value = '';
+        if (shiftFilter) shiftFilter.value = '';
+        if (statusFilter) statusFilter.value = '';
+        currentShiftPage = 1;
+        applyReportFilters();
+    }
+
+    clearFiltersButton?.addEventListener('click', clearReportFilters);
+    applyReportFilters();
+
+    const reportMode = document.getElementById('reportPeriodMode');
+    const rangeFields = document.getElementById('reportDateRangeFields');
+    const monthField = document.getElementById('reportMonthField');
+    const reportFrom = document.getElementById('reportDateFrom');
+    const reportTo = document.getElementById('reportDateTo');
+    const reportMonth = document.getElementById('reportMonth');
+    const generateButton = document.getElementById('generateReport');
+    const exportButton = document.getElementById('exportReport');
+    const printButton = document.getElementById('printReport');
+    const reportBody = document.getElementById('reportTableBody');
+    const reportPeriod = document.getElementById('reportPeriod');
+    const reportTotal = document.getElementById('reportTotal');
+    const reportTransactions = document.getElementById('reportTransactions');
+    let generatedRows = [];
+    let hasGeneratedReport = false;
+
+    function updateReportMode() {
+        const useMonth = reportMode?.value === 'month';
+        if (rangeFields) rangeFields.hidden = useMonth;
+        if (monthField) monthField.hidden = !useMonth;
+    }
+
+    reportMode?.addEventListener('change', updateReportMode);
+    updateReportMode();
+
+    function getReportRange() {
+        let start = reportFrom?.value || '';
+        let end = reportTo?.value || '';
+        let label = (start ? formatReportDate(start) : 'Earliest date') + ' to ' + (end ? formatReportDate(end) : 'Latest date');
+
+        if (reportMode?.value === 'month') {
+            const selected = reportMonth?.value || '';
+            const match = /^(\d{4})-(\d{2})$/.exec(selected);
+            if (!match) return null;
+            const year = Number(match[1]);
+            const month = Number(match[2]);
+            start = selected + '-01';
+            end = selected + '-' + String(new Date(year, month, 0).getDate()).padStart(2, '0');
+            label = match[2] + '-' + match[1];
+        }
+        return { start: start, end: end, label: label };
+    }
+
+    function formatReportCurrency(value) {
+        const amount = Number(String(value ?? '0').replace(/[^0-9.-]+/g, '')) || 0;
+        return '\u20B1' + amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function formatReportDate(value) {
+        const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+        return match ? match[2] + '-' + match[3] + '-' + match[1] : String(value || '');
+    }
+
+    function formatReportTimestamp(date) {
+        const pad = function (value) { return String(value).padStart(2, '0'); };
+        const time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + '-' + date.getFullYear() + ', ' + time;
+    }
+
+    function generateRevenueReport() {
+        if (!reportBody) return;
+        const range = getReportRange();
+        if (!range) {
+            return;
+        }
+        if (range.start && range.end && range.start > range.end) {
+            return;
+        }
+
+        const sourceRows = Array.from(document.querySelectorAll('[data-transaction-row], [data-unlinked-row]'));
+        const filteredSourceRows = sourceRows.filter(function (row) {
+            const rowDate = row.dataset.date || '';
+            return (!range.start || rowDate >= range.start) &&
+                (!range.end || rowDate <= range.end);
+        });
+
+        generatedRows = filteredSourceRows.map(function (row) {
+            const cells = Array.from(row.cells).map(function (cell) {
+                return cell.innerText.trim().replace(/\s+/g, ' ');
+            });
+            if (row.hasAttribute('data-unlinked-row')) {
+                // Unlinked rows omit Bank Transfer: [Date, Ctrl, Cat, Cash, Card, Online, Total, Remarks, Status]
+                return [
+                    formatReportDate(row.dataset.date || cells[0] || ''),
+                    cells[1] || '',
+                    cells[2] || '',
+                    formatReportCurrency(cells[3]),
+                    formatReportCurrency(cells[4]),
+                    formatReportCurrency(cells[5]),
+                    formatReportCurrency(cells[6]),
+                    cells[7] || '',
+                    cells[8] || ''
+                ];
+            }
+            // data-transaction-row: [Ctrl, Cat, Cash, Card, Online, (Bank?), Total, Remarks, Status]
+            let totalVal = '0.00';
+            let remarksVal = '';
+            let statusVal = '';
+            if (cells.length >= 9) {
+                // Has bank transfer cell
+                totalVal = cells[6] || '0.00';
+                remarksVal = cells[7] || '';
+                statusVal = cells[8] || '';
+            } else {
+                // Opening shift without bank transfer
+                totalVal = cells[5] || '0.00';
+                remarksVal = cells[6] || '';
+                statusVal = cells[7] || '';
+            }
+            return [
+                formatReportDate(row.dataset.date || ''),
+                cells[0] || '',
+                cells[1] || '',
+                formatReportCurrency(cells[2]),
+                formatReportCurrency(cells[3]),
+                formatReportCurrency(cells[4]),
+                formatReportCurrency(totalVal),
+                remarksVal,
+                statusVal
+            ];
+        });
+        hasGeneratedReport = true;
+        reportBody.replaceChildren();
+
+        let postedSum = 0;
+        let postedCount = 0;
+        let sumCash = 0;
+        let sumCard = 0;
+        let sumOnline = 0;
+
+        generatedRows.forEach(function (values, index) {
+            const tr = document.createElement('tr');
+            values.forEach(function (value, cellIndex) {
+                const td = document.createElement('td');
+                td.textContent = value;
+                if (cellIndex >= 3 && cellIndex <= 6) td.className = 'numeric';
+                tr.appendChild(td);
+            });
+            reportBody.appendChild(tr);
+
+            if (filteredSourceRows[index]?.dataset.status === 'Posted') {
+                sumCash += Number(String(values[3] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                sumCard += Number(String(values[4] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                sumOnline += Number(String(values[5] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                postedSum += Number(String(values[6] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                postedCount++;
+            }
+        });
+
+        // Ensure clean tfoot with bold totals
+        let reportFoot = document.getElementById('reportTableFoot');
+        if (!reportFoot) {
+            reportFoot = document.createElement('tfoot');
+            reportFoot.id = 'reportTableFoot';
+            document.getElementById('reportTable')?.appendChild(reportFoot);
+        }
+        reportFoot.replaceChildren();
+
+        if (generatedRows.length) {
+            const trFoot = document.createElement('tr');
+            trFoot.className = 'excel-total-row';
+            trFoot.innerHTML = `
+                <td><strong>TOTALS</strong></td>
+                <td><strong>${postedCount} posted</strong></td>
+                <td></td>
+                <td class="numeric"><strong>${formatReportCurrency(sumCash)}</strong></td>
+                <td class="numeric"><strong>${formatReportCurrency(sumCard)}</strong></td>
+                <td class="numeric"><strong>${formatReportCurrency(sumOnline)}</strong></td>
+                <td class="numeric"><strong>${formatReportCurrency(postedSum)}</strong></td>
+                <td colspan="2"></td>
+            `;
+            reportFoot.appendChild(trFoot);
+        }
+
+        if (!generatedRows.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 9;
+            td.className = 'empty-state';
+            td.textContent = 'No records found for the selected period.';
+            tr.appendChild(td);
+            reportBody.appendChild(tr);
+        }
+        if (reportPeriod) reportPeriod.textContent = range.label;
+        if (reportTotal) reportTotal.textContent = formatReportCurrency(postedSum);
+        if (reportTransactions) reportTransactions.textContent = String(postedCount);
+    }
+
+    // Automatic real-time date filtering
+    [reportMonth, reportFrom, reportTo, reportMode].forEach(function (filterEl) {
+        filterEl?.addEventListener('change', function () {
+            generateRevenueReport();
+        });
+        filterEl?.addEventListener('input', function () {
+            generateRevenueReport();
+        });
+    });
+
+    generateButton?.addEventListener('click', generateRevenueReport);
+
+    exportButton?.addEventListener('click', function () {
+        if (!hasGeneratedReport || !generatedRows.length) {
+            alert('Generate a report containing records before exporting.');
+            return;
+        }
+        const headers = ['Date', 'Control Number', 'Description', 'Cash', 'Card', 'Online', 'Total', 'Remarks', 'Status'];
+        function escapeCsv(value, isNumeric) {
+            if (isNumeric) {
+                const num = Number(String(value || '0').replace(/[^0-9.-]+/g, ''));
+                return isNaN(num) ? '0.00' : num.toFixed(2);
+            }
+            let text = String(value || '');
+            if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+            return '"' + text.replace(/"/g, '""') + '"';
+        }
+
+        const period = reportPeriod?.textContent || 'All dates';
+        const safePeriod = period.replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+        const csvLines = [];
+        csvLines.push(['Katunggan Cove Resort - Collections & Revenue Report'].map(v => '"' + v + '"').join(','));
+        csvLines.push(['Reporting Period: ' + period].map(v => '"' + v + '"').join(','));
+        csvLines.push(['Generated: ' + formatReportTimestamp(new Date())].map(v => '"' + v + '"').join(','));
+        csvLines.push([]);
+        csvLines.push(headers.map(h => '"' + h + '"').join(','));
+
+        generatedRows.forEach(function (row) {
+            const formatted = row.map(function (val, idx) {
+                const isNum = (idx >= 3 && idx <= 6);
+                return escapeCsv(val, isNum);
+            });
+            csvLines.push(formatted.join(','));
+        });
+
+        const content = '\uFEFF' + csvLines.join('\r\n');
+        const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `Katunggan_Collections_${safePeriod}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    printButton?.addEventListener('click', function () {
+        if (!hasGeneratedReport || !generatedRows.length) {
+            alert('Generate a report containing records first.');
+            return;
+        }
+        const table = document.getElementById('reportTable');
+        const period = reportPeriod?.textContent || 'All dates';
+        const total = reportTotal?.textContent || '₱0.00';
+        const count = reportTransactions?.textContent || '0';
+        const selectedOrientation = document.getElementById('reportOrientation')?.value || 'landscape';
+
+        // Clone table and ensure clean tfoot total row
+        const tableClone = table.cloneNode(true);
+        tableClone.classList.add('report-print-table');
+        if (!tableClone.querySelector('tfoot')) {
+            const tfoot = document.createElement('tfoot');
+            tfoot.innerHTML = `
+                <tr class="total-row">
+                    <td colspan="6"><strong>TOTAL POSTED REVENUE (${count} transactions)</strong></td>
+                    <td class="numeric"><strong>${escapeHtml(total)}</strong></td>
+                    <td colspan="2"></td>
+                </tr>
+            `;
+            tableClone.appendChild(tfoot);
+        }
+
+        if (window.KatungganPlainPrint) {
+            window.KatungganPlainPrint({
+                title: 'COLLECTIONS & REVENUE REPORT',
+                subtitle: '',
+                period: period,
+                orientation: selectedOrientation,
+                showSystem: false,
+                tableHtml: tableClone.outerHTML
+            });
+        }
+    });
+
+    const receiptSelectionPanel = document.getElementById('receiptSelectionPanel');
+    if (receiptSelectionPanel) {
+        const receiptSelectionDate = document.getElementById('receiptSelectionDate');
+        const receiptSelectionShift = document.getElementById('receiptSelectionShift');
+        const receiptSelectionSearch = document.getElementById('receiptSelectionSearch');
+        const receiptSelectionRows = document.getElementById('receiptSelectionRows');
+        const selectAllMatchingReceipts = document.getElementById('selectAllMatchingReceipts');
+        const clearReceiptSelection = document.getElementById('clearReceiptSelection');
+        const selectionError = document.getElementById('receiptSelectionError');
+        const matchingReceiptCount = document.getElementById('matchingReceiptCount');
+        const matchingReceiptTotal = document.getElementById('matchingReceiptTotal');
+        const selectedReceiptCount = document.getElementById('selectedReceiptCount');
+        const selectedReceiptTotal = document.getElementById('selectedReceiptTotal');
+        const selectedReceiptIds = new Set();
+        const selectedReceiptAmounts = new Map();
+        let receiptLoadSequence = 0;
+        let selectedTotalSequence = 0;
+        let searchDebounce = null;
+
+        function receiptAmountToCents(amount) {
+            const value = Number(amount);
+            return Number.isFinite(value) ? Math.round(value * 100) : 0;
+        }
+
+        function showSelectionError(message) {
+            if (!selectionError) return;
+            selectionError.textContent = message;
+            selectionError.hidden = !message;
+        }
+
+        function updateSelectAllState() {
+            if (!selectAllMatchingReceipts || !receiptSelectionRows) return;
+            const checkboxes = Array.from(receiptSelectionRows.querySelectorAll('.receipt-selection-checkbox'));
+            const selectedCount = checkboxes.filter(function (checkbox) { return checkbox.checked; }).length;
+            selectAllMatchingReceipts.disabled = checkboxes.length === 0;
+            selectAllMatchingReceipts.checked = checkboxes.length > 0 && selectedCount === checkboxes.length;
+            selectAllMatchingReceipts.indeterminate = selectedCount > 0 && selectedCount < checkboxes.length;
+        }
+
+        function updateSelectedSummaryOptimistically() {
+            let totalCents = 0;
+            selectedReceiptIds.forEach(function (id) {
+                totalCents += selectedReceiptAmounts.get(id) || 0;
+            });
+            if (selectedReceiptCount) selectedReceiptCount.textContent = String(selectedReceiptIds.size);
+            if (selectedReceiptTotal) selectedReceiptTotal.textContent = money(totalCents);
+        }
+
+        function syncSelectedReceiptTotal() {
+            const requestSequence = ++selectedTotalSequence;
+            const ids = Array.from(selectedReceiptIds);
+            updateSelectedSummaryOptimistically();
+
+            if (ids.length === 0) return;
+
+            const body = new URLSearchParams();
+            body.set('action', 'receipt_selection_totals');
+            body.set('_auth_csrf', receiptSelectionPanel.dataset.csrfToken || '');
+            body.set('receipt_ids', JSON.stringify(ids));
+
+            fetch('collections.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+                body: body.toString()
+            })
+                .then(function (response) {
+                    return response.json().then(function (data) {
+                        if (!response.ok) throw new Error(data.error || 'Unable to calculate selected receipts.');
+                        return data;
+                    });
+                })
+                .then(function (data) {
+                    if (requestSequence !== selectedTotalSequence) return;
+                    const validIds = new Set((data.valid_ids || []).map(String));
+                    selectedReceiptIds.forEach(function (id) {
+                        if (!validIds.has(id)) {
+                            selectedReceiptIds.delete(id);
+                            selectedReceiptAmounts.delete(id);
+                        }
+                    });
+                    if (selectedReceiptCount) selectedReceiptCount.textContent = String(data.selected_count || 0);
+                    if (selectedReceiptTotal) {
+                        selectedReceiptTotal.textContent = money(receiptAmountToCents(data.selected_total));
+                    }
+                    receiptSelectionRows?.querySelectorAll('.receipt-selection-checkbox').forEach(function (checkbox) {
+                        checkbox.checked = selectedReceiptIds.has(String(checkbox.dataset.receiptId || ''));
+                    });
+                    updateSelectAllState();
+                    showSelectionError('');
+                })
+                .catch(function (error) {
+                    if (requestSequence === selectedTotalSequence) {
+                        showSelectionError(error.message || 'Unable to calculate selected receipts.');
+                    }
+                });
+        }
+
+        function renderReceiptSelectionRows(receipts) {
+            if (!receiptSelectionRows) return;
+            receiptSelectionRows.replaceChildren();
+
+            if (!receipts.length) {
+                const emptyRow = document.createElement('tr');
+                const emptyCell = document.createElement('td');
+                emptyCell.colSpan = 6;
+                emptyCell.className = 'empty-state';
+                emptyCell.textContent = 'No posted receipts match these filters.';
+                emptyRow.appendChild(emptyCell);
+                receiptSelectionRows.appendChild(emptyRow);
+                updateSelectAllState();
+                return;
+            }
+
+            receipts.forEach(function (receipt) {
+                const id = String(receipt.id);
+                const amountCents = receiptAmountToCents(receipt.amount);
+                selectedReceiptAmounts.set(id, amountCents);
+
+                const row = document.createElement('tr');
+                const selectCell = document.createElement('td');
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.className = 'receipt-selection-checkbox';
+                checkbox.checked = selectedReceiptIds.has(id);
+                checkbox.dataset.receiptId = id;
+                checkbox.setAttribute('aria-label', 'Select receipt ' + receipt.control_number);
+                checkbox.addEventListener('change', function () {
+                    if (checkbox.checked) {
+                        selectedReceiptIds.add(id);
+                        selectedReceiptAmounts.set(id, amountCents);
+                    } else {
+                        selectedReceiptIds.delete(id);
+                        selectedReceiptAmounts.delete(id);
+                    }
+                    updateSelectAllState();
+                    syncSelectedReceiptTotal();
+                });
+                selectCell.appendChild(checkbox);
+                row.appendChild(selectCell);
+
+                [
+                    receipt.control_number,
+                    receipt.date,
+                    receipt.department || 'Not recorded',
+                    receipt.revenue_categories || '—'
+                ].forEach(function (value) {
+                    const cell = document.createElement('td');
+                    cell.textContent = String(value);
+                    row.appendChild(cell);
+                });
+
+                const amountCell = document.createElement('td');
+                amountCell.className = 'numeric';
+                amountCell.textContent = money(amountCents);
+                row.appendChild(amountCell);
+                receiptSelectionRows.appendChild(row);
+            });
+            updateSelectAllState();
+        }
+
+        function loadReceiptSelectionData() {
+            const requestSequence = ++receiptLoadSequence;
+            const params = new URLSearchParams();
+            params.set('action', 'receipt_selection_data');
+            if (receiptSelectionDate?.value) params.set('date', receiptSelectionDate.value);
+            if (receiptSelectionShift?.value) params.set('shift', receiptSelectionShift.value);
+            if (receiptSelectionSearch?.value.trim()) params.set('control_number', receiptSelectionSearch.value.trim());
+            if (matchingReceiptCount) matchingReceiptCount.textContent = '…';
+            if (matchingReceiptTotal) matchingReceiptTotal.textContent = '…';
+
+            if (receiptSelectionRows) {
+                const loadingRow = document.createElement('tr');
+                const loadingCell = document.createElement('td');
+                loadingCell.colSpan = 6;
+                loadingCell.className = 'empty-state';
+                loadingCell.textContent = 'Loading posted receipts...';
+                loadingRow.appendChild(loadingCell);
+                receiptSelectionRows.replaceChildren(loadingRow);
+                updateSelectAllState();
+            }
+
+            fetch('collections.php?' + params.toString())
+                .then(function (response) {
+                    return response.json().then(function (data) {
+                        if (!response.ok) throw new Error(data.error || 'Unable to load receipt selection data.');
+                        return data;
+                    });
+                })
+                .then(function (data) {
+                    if (requestSequence !== receiptLoadSequence) return;
+                    if (matchingReceiptCount) matchingReceiptCount.textContent = String(data.matching_count || 0);
+                    if (matchingReceiptTotal) {
+                        matchingReceiptTotal.textContent = money(receiptAmountToCents(data.matching_total));
+                    }
+                    renderReceiptSelectionRows(data.receipts || []);
+                    showSelectionError('');
+                    if (selectedReceiptIds.size > 0) syncSelectedReceiptTotal();
+                })
+                .catch(function (error) {
+                    if (requestSequence !== receiptLoadSequence) return;
+                    if (matchingReceiptCount) matchingReceiptCount.textContent = '—';
+                    if (matchingReceiptTotal) matchingReceiptTotal.textContent = '—';
+                    showSelectionError(error.message || 'Unable to load receipt selection data.');
+                    if (receiptSelectionRows) {
+                        const errorRow = document.createElement('tr');
+                        const errorCell = document.createElement('td');
+                        errorCell.colSpan = 6;
+                        errorCell.className = 'empty-state';
+                        errorCell.textContent = 'Receipt data could not be loaded.';
+                        errorRow.appendChild(errorCell);
+                        receiptSelectionRows.replaceChildren(errorRow);
+                    }
+                });
+        }
+
+        receiptSelectionDate?.addEventListener('change', loadReceiptSelectionData);
+        receiptSelectionShift?.addEventListener('change', loadReceiptSelectionData);
+        receiptSelectionSearch?.addEventListener('input', function () {
+            clearTimeout(searchDebounce);
+            searchDebounce = setTimeout(loadReceiptSelectionData, 250);
+        });
+
+        selectAllMatchingReceipts?.addEventListener('change', function () {
+            receiptSelectionRows?.querySelectorAll('.receipt-selection-checkbox').forEach(function (checkbox) {
+                const row = checkbox.closest('tr');
+                const id = String(checkbox.dataset.receiptId || '');
+                if (!id) return;
+                if (selectAllMatchingReceipts.checked) {
+                    selectedReceiptIds.add(id);
+                } else {
+                    selectedReceiptIds.delete(id);
+                    selectedReceiptAmounts.delete(id);
+                }
+                checkbox.checked = selectAllMatchingReceipts.checked;
+            });
+            updateSelectAllState();
+            syncSelectedReceiptTotal();
+        });
+
+        clearReceiptSelection?.addEventListener('click', function () {
+            selectedReceiptIds.clear();
+            selectedReceiptAmounts.clear();
+            receiptSelectionRows?.querySelectorAll('.receipt-selection-checkbox').forEach(function (checkbox) {
+                checkbox.checked = false;
+            });
+            updateSelectAllState();
+            syncSelectedReceiptTotal();
+            showSelectionError('');
+        });
+
+        loadReceiptSelectionData();
+    }
+
+    // Success modal timing: comfortable 5s duration with gentle fade-out
+    if (successModal && successModal.classList.contains('show')) {
+        let dismissed = false;
+        function dismissFeedbackModal() {
+            if (dismissed) return;
+            dismissed = true;
+            successModal.classList.add('is-dismissing');
+            setTimeout(function () {
+                closeModal(successModal);
+            }, 600);
+        }
+        const autoDismissTimer = setTimeout(dismissFeedbackModal, 7000);
+        successModal.querySelector('[data-close-modal], .btn-primary')?.addEventListener('click', function () {
+            clearTimeout(autoDismissTimer);
+            dismissFeedbackModal();
+        });
+    }
+
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, function (character) {
+            return {
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            }[character];
+        });
+    }
+
+    if (addModal?.classList.contains('show')) {
+        openModal(addModal);
+    }
+
+    try {
+        const currentUrl = new URL(window.location.href);
+        const paramsToClean = ['saved', 'created', 'submitted', 'checked', 'confirmed', 'returned', 'action_failed'];
+        let hasParam = false;
+        paramsToClean.forEach(function (p) {
+            if (currentUrl.searchParams.has(p)) {
+                currentUrl.searchParams.delete(p);
+                hasParam = true;
+            }
+        });
+        if (hasParam) {
+            window.history.replaceState(null, '', currentUrl.toString());
+        }
+    } catch (e) {}
+});
+
+window.openDepositDetailsModal = function (dep, reportId) {
+    if (!dep) return;
+    const modal = document.getElementById('collectionDepositDetailModal');
+    if (!modal) return;
+
+    function formatPeso(val) {
+        const num = parseFloat(val) || 0;
+        return '₱' + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    const depId = dep.id || '';
+    const depNum = dep.deposit_number || '';
+    const amtReceived = parseFloat(dep.amount_received) || 0;
+    const amtRefunded = parseFloat(dep.refund_actual_amount) || 0;
+    const amtRetained = parseFloat(dep.retained_amount) || (amtReceived - amtRefunded);
+
+    const numEl = document.getElementById('gdmDepositNumber');
+    if (numEl) numEl.textContent = depNum || ('#' + depId);
+    const guestEl = document.getElementById('gdmGuestName');
+    if (guestEl) guestEl.textContent = dep.guest_name || 'Resort Guest';
+    const refEl = document.getElementById('gdmBookingRef');
+    if (refEl) refEl.textContent = dep.booking_reference || '—';
+    const accEl = document.getElementById('gdmAccommodation');
+    if (accEl) accEl.textContent = dep.accommodation_details || '—';
+    const datesEl = document.getElementById('gdmDates');
+    if (datesEl) datesEl.textContent = (dep.check_in_date || '—') + ' to ' + (dep.check_out_date || '—');
+    const resTotal = parseFloat(dep.reservation_total) || amtReceived;
+    const resTotEl = document.getElementById('gdmReservationTotal');
+    if (resTotEl) resTotEl.textContent = formatPeso(resTotal);
+    const amtRecEl = document.getElementById('gdmAmountReceived');
+    if (amtRecEl) amtRecEl.textContent = formatPeso(amtReceived);
+    const remBalEl = document.getElementById('gdmRemainingBalance');
+    const remainingBalance = Math.max(0, resTotal - amtReceived);
+    if (remBalEl) remBalEl.textContent = formatPeso(remainingBalance);
+
+    const payStatusBadge = document.getElementById('gdmPaymentStatusBadge');
+    if (payStatusBadge) {
+        payStatusBadge.className = 'status-pill';
+        if (amtReceived <= 0) {
+            payStatusBadge.textContent = 'Unpaid';
+            payStatusBadge.style.background = '#f1f5f9';
+            payStatusBadge.style.color = '#475569';
+            payStatusBadge.style.borderColor = '#cbd5e1';
+        } else if (resTotal > 0 && amtReceived < resTotal) {
+            payStatusBadge.textContent = 'Partially Paid';
+            payStatusBadge.style.background = '#fef3c7';
+            payStatusBadge.style.color = '#92400e';
+            payStatusBadge.style.borderColor = '#fde68a';
+        } else if (resTotal > 0 && amtReceived >= resTotal) {
+            payStatusBadge.textContent = 'Fully Paid';
+            payStatusBadge.style.background = '#dcfce7';
+            payStatusBadge.style.color = '#166534';
+            payStatusBadge.style.borderColor = '#86efac';
+        } else {
+            payStatusBadge.textContent = 'Active Deposit';
+            payStatusBadge.style.background = '#eff6ff';
+            payStatusBadge.style.color = '#1d4ed8';
+            payStatusBadge.style.borderColor = '#bfdbfe';
+        }
+    }
+
+    const seEarnedInput = document.getElementById('gdmSeEarnedAmount');
+    const maxEarnable = Math.max(0, amtReceived - amtRefunded);
+    if (seEarnedInput) {
+        seEarnedInput.max = maxEarnable;
+        seEarnedInput.value = maxEarnable > 0 ? maxEarnable.toFixed(2) : '0.00';
+    }
+
+    const pmEl = document.getElementById('gdmPaymentMethod');
+    if (pmEl) pmEl.textContent = dep.payment_method || 'Cash';
+    const refAmtEl = document.getElementById('gdmRefundedAmount');
+    if (refAmtEl) refAmtEl.textContent = formatPeso(amtRefunded);
+
+    // Badges
+    const statusBadge = document.getElementById('gdmStatusBadge');
+    if (statusBadge) {
+        statusBadge.textContent = dep.status || 'Active Deposit';
+        statusBadge.className = 'status-pill ' + (
+            dep.status === 'Service Earned' ? 'status-report-checked' :
+            dep.status === 'Cancelled' ? 'status-cancelled' :
+            dep.status === 'Refunded' ? 'status-cancelled' : 'status-report-cash-received'
+        );
+    }
+
+    const refundBadge = document.getElementById('gdmRefundBadge');
+    if (refundBadge) {
+        if (dep.refund_status && dep.refund_status !== 'No Refund Requested') {
+            refundBadge.style.display = 'inline-block';
+            refundBadge.textContent = dep.refund_status;
+            refundBadge.className = 'status-pill ' + (
+                dep.refund_status === 'Approved' ? 'status-report-checked' :
+                dep.refund_status === 'Pending Review' ? 'status-report-submitted' :
+                dep.refund_status === 'Rejected' ? 'status-cancelled' : 'status-report-open'
+            );
+        } else {
+            refundBadge.style.display = 'none';
+        }
+    }
+
+    // Set hidden inputs across forms
+    ['gdmSeDepositId', 'gdmCancelDepositId', 'gdmReqDepositId', 'gdmRevDepositId', 'gdmPayDepositId'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.value = depId;
+    });
+    ['gdmSeReportId', 'gdmCancelReportId', 'gdmReqReportId', 'gdmRevReportId', 'gdmPayReportId'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.value = reportId || '';
+    });
+
+    // Panels
+    const panelSE = document.getElementById('gdmPanelServiceEarned');
+    const panelCancel = document.getElementById('gdmPanelCancel');
+    const panelReq = document.getElementById('gdmPanelRequestRefund');
+    const panelRev = document.getElementById('gdmPanelReviewRefund');
+    const panelPay = document.getElementById('gdmPanelDisbursePayout');
+
+    const maxRefundable = amtReceived - amtRefunded;
+    const reqAmountInput = document.getElementById('gdmReqAmountInput');
+    if (reqAmountInput) {
+        reqAmountInput.max = maxRefundable;
+        reqAmountInput.value = maxRefundable > 0 ? maxRefundable.toFixed(2) : '0.00';
+    }
+
+    const isActive = (dep.status === 'Active Deposit');
+    const isPendingReview = (dep.refund_status === 'Pending Review');
+    const isApproved = (dep.refund_status === 'Approved');
+    const isPartiallyRefunded = (dep.refund_status === 'Partially Refunded' && (parseFloat(dep.refund_approved_amount) > amtRefunded));
+
+    if (panelSE) panelSE.style.display = (isActive && !isPendingReview && !isApproved) ? 'block' : 'none';
+    if (panelCancel) panelCancel.style.display = (isActive && !isPendingReview && !isApproved) ? 'block' : 'none';
+    if (panelReq) panelReq.style.display = (isActive && (!dep.refund_status || dep.refund_status === 'No Refund Requested' || dep.refund_status === 'Rejected')) ? 'block' : 'none';
+
+    if (panelRev) {
+        panelRev.style.display = isPendingReview ? 'block' : 'none';
+        if (isPendingReview) {
+            document.getElementById('gdmRevRequester').textContent = dep.refund_requested_by || 'Staff';
+            document.getElementById('gdmRevRequestedAt').textContent = dep.refund_requested_at || '—';
+            document.getElementById('gdmRevCategory').textContent = dep.refund_exception_category || 'Exception';
+            document.getElementById('gdmRevAmount').textContent = formatPeso(dep.refund_requested_amount || 0);
+            document.getElementById('gdmRevReason').textContent = dep.refund_reason || '—';
+            const revAppInput = document.getElementById('gdmRevApprovedAmount');
+            if (revAppInput) {
+                revAppInput.max = maxRefundable;
+                revAppInput.value = (parseFloat(dep.refund_requested_amount) || maxRefundable).toFixed(2);
+            }
+        }
+    }
+
+    if (panelPay) {
+        panelPay.style.display = (isApproved || isPartiallyRefunded) ? 'block' : 'none';
+        if (isApproved || isPartiallyRefunded) {
+            const approvedAmt = parseFloat(dep.refund_approved_amount) || 0;
+            const remainingToDisburse = approvedAmt - amtRefunded;
+            const payAmtInput = document.getElementById('gdmPayAmount');
+            if (payAmtInput) {
+                payAmtInput.max = remainingToDisburse;
+                payAmtInput.value = remainingToDisburse > 0 ? remainingToDisburse.toFixed(2) : '0.00';
+            }
+        }
+    }
+
+    // Audit Trail
+    const auditDiv = document.getElementById('gdmAuditTrailDetails');
+    if (auditDiv) {
+        const trail = [];
+        if (dep.created_at) trail.push('• Deposit recorded on ' + dep.created_at + (dep.recorded_by ? ' by ' + dep.recorded_by : ''));
+        if (dep.service_earned_date) trail.push('• Accommodation service delivered & applied to Room Revenue on ' + dep.service_earned_date + (dep.service_earned_by ? ' by ' + dep.service_earned_by : ''));
+        if (dep.cancellation_date) trail.push('• Reservation cancelled on ' + dep.cancellation_date + (dep.cancelled_by ? ' by ' + dep.cancelled_by : '') + (dep.cancellation_reason ? ' (' + dep.cancellation_reason + ')' : ''));
+        if (dep.refund_requested_at) trail.push('• Refund exception requested for ' + formatPeso(dep.refund_requested_amount) + ' on ' + dep.refund_requested_at + (dep.refund_requested_by ? ' by ' + dep.refund_requested_by : ''));
+        if (dep.refund_reviewed_at) trail.push('• Refund request ' + (dep.refund_status === 'Rejected' ? 'REJECTED' : 'APPROVED for ' + formatPeso(dep.refund_approved_amount)) + ' on ' + dep.refund_reviewed_at + (dep.refund_reviewed_by ? ' by ' + dep.refund_reviewed_by : '') + (dep.refund_review_notes ? ' [Notes: ' + dep.refund_review_notes + ']' : ''));
+        if (dep.refund_paid_at) trail.push('• Refund payout of ' + formatPeso(dep.refund_actual_amount) + ' disbursed on ' + dep.refund_paid_at + (dep.refund_paid_by ? ' by ' + dep.refund_paid_by : '') + (dep.refund_payment_method ? ' via ' + dep.refund_payment_method : '') + (dep.refund_payment_reference ? ' (Ref: ' + dep.refund_payment_reference + ')' : ''));
+        auditDiv.innerHTML = trail.length > 0 ? trail.join('<br>') : 'No extra lifecycle entries recorded.';
+    }
+
+    modal.classList.add('show');
+    modal.style.display = 'flex';
+    modal.setAttribute('aria-hidden', 'false');
+};

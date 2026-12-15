@@ -1,0 +1,252 @@
+<?php
+require_once __DIR__ . '/../app/database.php';
+require_once __DIR__ . '/../app/auth.php';
+require_once __DIR__ . '/../app/permissions.php';
+require_once __DIR__ . '/../app/purchase_inventory.php';
+require_once __DIR__ . '/../app/general_ledger.php';
+require_once __DIR__ . '/../app/pagination.php';
+
+$authUser = auth_require_login($pdo);
+auth_require_permission($pdo, 'Expenses', 'view');
+$user = pi_current_user();
+$success = '';
+$error = '';
+$ledgerNotice = '';
+$opexCategories = ['Payroll','Electricity','Water','Internet and Communications','Fuel and Transportation','Repairs and Maintenance','Marketing and Advertising','Licenses and Taxes','Office and Administrative Supplies','Others'];
+$cosCategories = ['Food Supplies and Ingredients','Room Supplies','Souvenir Costs','Transportation and Tour Costs','Pool and Recreation Supplies','Event Supplies','Tools and Equipment','Others'];
+$categories = ['OPEX' => $opexCategories, 'COS' => $cosCategories];
+$isAdmin = strcasecmp((string)$user['role'], 'Admin') === 0;
+$canAdd = auth_user_can($pdo, 'Expenses', 'add');
+$canVoid = $isAdmin && auth_user_can($pdo, 'Expenses', 'void');
+$csrf = $_SESSION['expenses_csrf'] ??= bin2hex(random_bytes(32));
+$submissionToken = $_SESSION['expenses_submission_token'] ??= bin2hex(random_bytes(32));
+
+function ex_valid_date(string $value): bool {
+    $date = DateTime::createFromFormat('!Y-m-d', $value);
+    return $date !== false && $date->format('Y-m-d') === $value;
+}
+function ex_h($value): string { return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8'); }
+function ex_audit(PDO $pdo, string $action, int $id, array $details, array $user): void {
+    $q=$pdo->prepare('INSERT INTO audit_log(user_id,actor,action,entity,record_id,details,created_at) VALUES(NULL,?,?,?,?,?,NOW())');
+    $q->execute([substr($user['name'].' ['.$user['role'].']',0,100),$action,'expenses',$id,json_encode($details,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)]);
+}
+
+function ex_unique_voucher_reference(PDO $pdo, string $prefix): string
+{
+    $date = date('Ymd');
+    for ($attempt = 0; $attempt < 100; $attempt++) {
+        $candidate = sprintf('%s-%s-%04d', $prefix, $date, random_int(1, 9999));
+        $check = $pdo->prepare("SELECT 1 FROM expenses WHERE reference_number=? LIMIT 1");
+        $check->execute([$candidate]);
+        if ($check->fetchColumn() === false) return $candidate;
+    }
+    throw new RuntimeException('Unable to generate a unique voucher reference. Please try again.');
+}
+
+try {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!hash_equals($csrf, (string)($_POST['_csrf'] ?? ''))) throw new RuntimeException('Your page session expired. Reload and try again.');
+        $action = (string)($_POST['action'] ?? '');
+        if ($action === 'create') {
+            auth_require_permission($pdo, 'Expenses', 'add');
+            if (!hash_equals($submissionToken, (string)($_POST['submission_token'] ?? ''))) throw new RuntimeException('This expense form was already submitted or has expired. Reload the page before trying again.');
+            $selectedPaymentMethod = trim((string)($_POST['payment_method'] ?? ''));
+            $voucherType = match ($selectedPaymentMethod) {
+                'Cash Voucher' => 'Cash Voucher',
+                'Check Voucher' => 'Check Voucher',
+                default => 'Standard',
+            };
+            $date = trim((string)($_POST['expense_date'] ?? ''));
+            $class = (string)($_POST['classification'] ?? '');
+            $category = trim((string)($_POST['category'] ?? ''));
+            $payee = trim((string)($_POST['payee'] ?? ''));
+            $amountRaw = trim((string)($_POST['amount'] ?? ''));
+            $method = $selectedPaymentMethod;
+            $reference = trim((string)($_POST['reference_number'] ?? ''));
+            $bankName = trim((string)($_POST['bank_name'] ?? ''));
+            $bankAccount = trim((string)($_POST['bank_account_number'] ?? ''));
+            $checkNumber = trim((string)($_POST['check_number'] ?? ''));
+            $description = trim((string)($_POST['description'] ?? ''));
+            $remarks = trim((string)($_POST['remarks'] ?? ''));
+            $customCategory = trim((string)($_POST['custom_category'] ?? ''));
+            if ($voucherType === 'Cash Voucher') {
+                $method = 'Cash';
+                $reference = ex_unique_voucher_reference($pdo, 'CV');
+            } elseif ($voucherType === 'Check Voucher') {
+                $method = 'Check';
+                $reference = ex_unique_voucher_reference($pdo, 'CHV');
+                if ($bankName === '' || $bankAccount === '' || $checkNumber === '') {
+                    throw new RuntimeException('Check vouchers require a bank name, bank account number, and check number.');
+                }
+                $duplicateCheck = $pdo->prepare("SELECT id FROM expenses WHERE voucher_type='Check Voucher' AND check_number=? LIMIT 1");
+                $duplicateCheck->execute([$checkNumber]);
+                if ($duplicateCheck->fetchColumn() !== false) {
+                    throw new RuntimeException('This check number has already been used.');
+                }
+            }
+            if (!ex_valid_date($date)) throw new RuntimeException('Choose a valid expense date.');
+            if ($category === 'Tools and Equipment') {
+                $class = 'OPEX';
+            }
+            if ($category === 'Others') {
+                if ($customCategory === '') throw new RuntimeException('Please specify the category description for Others.');
+                $category = 'Others: ' . substr($customCategory, 0, 90);
+            } elseif (!isset($categories[$class]) || !in_array($category, $categories[$class], true)) {
+                throw new RuntimeException('The selected category does not match the classification.');
+            }
+            if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || !is_finite((float)$amountRaw)) throw new RuntimeException('Enter a non-negative amount with up to two decimal places.');
+            if (!in_array($method, ['Cash','Credit Card','Online','Check'], true)) {
+                throw new RuntimeException('Choose a valid payment method.');
+            }
+            $pdo->beginTransaction();
+            $insert = $pdo->prepare("
+                INSERT INTO expenses(
+                    submission_token,expense_date,classification,category,payee,amount,payment_method,
+                    reference_number,voucher_type,bank_name,bank_account_number,check_number,
+                    description,remarks,status,created_by
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Recorded',?)
+            ");
+            $insert->execute([
+                $submissionToken,$date,$class,$category,$payee ?: null,$amountRaw,$method,
+                $reference ?: null,$voucherType,$bankName ?: null,$bankAccount ?: null,$checkNumber ?: null,
+                $description,$remarks ?: null,substr($user['name'].' ['.$user['role'].']',0,100)
+            ]);
+            $id = (int)$pdo->lastInsertId();
+            $entryId = gl_create_source_draft($pdo, 'expenses', $id, $date, 'Expense ' . $category . ' · ' . ($reference ?: ('#' . $id)), $authUser);
+            $postingIssue = gl_try_auto_post_source($pdo, $entryId, $authUser);
+            ex_audit($pdo, 'Record Expense', $id, [
+                'classification'=>$class,
+                'category'=>$category,
+                'amount'=>$amountRaw,
+                'payment_method'=>$method,
+                'voucher_type'=>$voucherType,
+                'reference_number'=>$reference ?: null,
+                'bank_name'=>$bankName ?: null,
+                'bank_account_number'=>$bankAccount ?: null,
+                'check_number'=>$checkNumber ?: null
+            ], $user);
+            $pdo->commit();
+            $_SESSION['expenses_submission_token'] = bin2hex(random_bytes(32));
+            $submissionToken = $_SESSION['expenses_submission_token'];
+            $success = 'Expense recorded.';
+            if ($postingIssue !== null) $ledgerNotice = 'A General Ledger draft was saved but not posted: ' . $postingIssue;
+            elseif (!auth_user_can($pdo, 'General Ledger', 'post')) $ledgerNotice = 'A General Ledger draft was created for an authorized Accounting/Admin user to post.';
+        } elseif ($action === 'void') {
+            auth_require_permission($pdo, 'Expenses', 'void');
+            if (!$isAdmin) throw new RuntimeException('Only an Admin can void an expense.');
+            $reason = trim((string)($_POST['void_reason'] ?? ''));
+            $id = filter_var($_POST['expense_id'] ?? null, FILTER_VALIDATE_INT);
+            if (!$id || $reason === '') throw new RuntimeException('A valid expense and voiding reason are required.');
+            $pinHash = '';
+            try { $q=$pdo->prepare("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'"); $q->execute(); $pinHash=(string)$q->fetchColumn(); } catch (Throwable $ignored) {}
+            if ($pinHash === '' || !password_verify((string)($_POST['admin_pin'] ?? ''), $pinHash)) throw new RuntimeException('Admin verification failed. Configure and enter the Admin PIN before voiding.');
+            $pdo->beginTransaction();
+            $postedEntry = $pdo->prepare("SELECT id FROM journal_entries WHERE source_table='expenses' AND source_id=? AND status='Posted' FOR UPDATE");
+            $postedEntry->execute([(int)$id]);
+            $postedEntryId = $postedEntry->fetchColumn();
+            if ($postedEntryId && !auth_user_can($pdo, 'General Ledger', 'reverse')) throw new RuntimeException('This expense has a posted journal entry. General Ledger reverse permission is required before it can be voided.');
+            $q=$pdo->prepare("UPDATE expenses SET status='Voided',void_reason=?,voided_by=?,voided_at=NOW() WHERE id=? AND status='Recorded'");
+            $q->execute([$reason,substr($user['name'].' [Admin]',0,100),$id]);
+            if ($q->rowCount() !== 1) throw new RuntimeException('This expense is already voided or no longer exists.');
+            if ($postedEntryId) gl_reverse_entry($pdo, (int)$postedEntryId, 'Expense voided: ' . $reason, $authUser);
+            ex_audit($pdo,'Void Expense',(int)$id,['reason'=>$reason],$user);
+            $pdo->commit();
+            $success = $postedEntryId ? 'Expense voided and a reversing journal entry was posted.' : 'Expense marked voided. Its unposted draft remains excluded from financial reports.';
+        } else throw new RuntimeException('Unsupported expense action.');
+    }
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    $error = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to save the expense. Please check the Expenses migration and try again.';
+    if (!($e instanceof RuntimeException)) error_log('Expenses module error: '.$e->getMessage());
+}
+
+$from = trim((string)($_GET['from'] ?? ''));
+$to = trim((string)($_GET['to'] ?? ''));
+$classFilter = (string)($_GET['classification'] ?? 'All');
+$categoryFilter = trim((string)($_GET['category'] ?? 'All'));
+$statusFilter = (string)($_GET['status'] ?? 'All');
+$search = trim((string)($_GET['search'] ?? ''));
+if ($from !== '' && !ex_valid_date($from)) $from = '';
+if ($to !== '' && !ex_valid_date($to)) $to = '';
+if ($from !== '' && $to !== '' && $to < $from) { $to = $from; }
+$where = ['1=1']; $params=[];
+if ($from !== '') { $where[]='expense_date >= ?'; $params[]=$from; }
+if ($to !== '') { $where[]='expense_date <= ?'; $params[]=$to; }
+if (isset($categories[$classFilter])) { $where[]='classification = ?'; $params[]=$classFilter; }
+if ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories,$cosCategories), true)) { $where[]='category = ?'; $params[]=$categoryFilter; }
+if ($statusFilter === 'Valid') $where[]="status='Recorded'";
+elseif ($statusFilter === 'Voided') $where[]="status='Voided'";
+if ($search !== '') { $where[]='(payee LIKE ? OR reference_number LIKE ? OR description LIKE ?)'; $like='%'.$search.'%'; array_push($params,$like,$like,$like); }
+$expenses=[]; $reportExpenses=[]; $summary=['total'=>0,'opex'=>0,'cos'=>0,'voided'=>0]; $schemaReady=false;
+$totalExpensesCount = 0;
+$expensePerPageChoice = (int)($_GET['per_page'] ?? 25);
+$expensePage = (int)($_GET['page'] ?? 1);
+try {
+    $schemaReady=(bool)$pdo->query("SHOW TABLES LIKE 'expenses'")->fetchColumn();
+    if ($schemaReady) {
+        $filterSql=implode(' AND ',$where);
+        $countStmt=$pdo->prepare("SELECT COUNT(*) FROM expenses WHERE $filterSql");
+        $countStmt->execute($params);
+        $totalExpensesCount=(int)$countStmt->fetchColumn();
+
+        $expensePagination = app_paginate($totalExpensesCount, $expensePage, $expensePerPageChoice);
+
+        $q=$pdo->prepare("SELECT * FROM expenses WHERE $filterSql ORDER BY expense_date DESC,id DESC LIMIT {$expensePagination['per_page']} OFFSET {$expensePagination['offset']}");
+        $q->execute($params);
+        $expenses=$q->fetchAll();
+
+        // Matching records for export / print reports preview (up to 1000)
+        $q=$pdo->prepare("SELECT * FROM expenses WHERE $filterSql ORDER BY expense_date DESC,id DESC LIMIT 1000");
+        $q->execute($params);
+        $reportExpenses=$q->fetchAll();
+
+        $q=$pdo->prepare("SELECT COALESCE(SUM(CASE WHEN status='Recorded' THEN amount ELSE 0 END),0) total, COALESCE(SUM(CASE WHEN status='Recorded' AND classification='OPEX' THEN amount ELSE 0 END),0) opex, COALESCE(SUM(CASE WHEN status='Recorded' AND classification='COS' THEN amount ELSE 0 END),0) cos, COALESCE(SUM(CASE WHEN status='Voided' THEN amount ELSE 0 END),0) voided FROM expenses WHERE $filterSql");
+        $q->execute($params);
+        $summary=$q->fetch() ?: $summary;
+    } else {
+        $expensePagination = app_paginate(0, $expensePage, $expensePerPageChoice);
+    }
+} catch (Throwable $e) {
+    error_log('Expense listing failed: '.$e->getMessage());
+    $expensePagination = app_paginate(0, $expensePage, $expensePerPageChoice);
+}
+$allCategories=array_merge($opexCategories,$cosCategories);
+?>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css"><link rel="stylesheet" href="css/collections.css?v=20261111_07"><link rel="stylesheet" href="css/expenses.css?v=20261124_01"></head><body>
+<div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
+<div class="print-header" style="display: none;">
+    <div class="print-brand">
+        <h2>KATUNGGAN COVE RESORT</h2>
+        <h1>Expenses &amp; Cost of Services Report</h1>
+        <p>Operating Expenses (OPEX) &amp; Direct Cost of Services (COS) Disbursements</p>
+    </div>
+    <div class="print-meta">
+        <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
+        <div>System: <strong>Accounting Management System</strong></div>
+    </div>
+</div>
+<header class="page-header"><div><h1 class="page-title">Expenses &amp; Cost of Services</h1><p class="page-description">Manage resort operating expenses, vendor disbursements, and direct service costs.</p></div><div class="header-actions"><?php if($canAdd): ?><button class="btn btn-primary" type="button" data-open-modal="recordExpenseModal">+ Record Expense</button><?php endif ?><button class="btn btn-secondary" type="button" data-open-modal="expenseReportsModal">Reports</button></div></header>
+<?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
+<?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
+<div class="notice notice-info"><strong>New expense records are linked to the General Ledger.</strong> Posted entries require active category and payment mappings. Draft and voided entries do not affect the Profit &amp; Loss report; historical expenses are not imported.</div>
+<section class="summary-grid expenses-summary"><article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong><small>Recorded, excluding voided</small></article><article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong><small>Recorded OPEX</small></article><article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong><small>Recorded COS</small></article><article class="summary-card expense-void-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong><small>Shown separately</small></article></section>
+<form class="expenses-filters" method="get"><input type="hidden" name="per_page" value="<?=(int)$expensePagination['per_page']?>"><input type="hidden" name="page" value="1"><label>Start date<input type="date" name="from" value="<?=ex_h($from)?>"></label><label>End date<input type="date" name="to" value="<?=ex_h($to)?>"></label><label>Classification<select name="classification"><option>All</option><option value="OPEX" <?=$classFilter==='OPEX'?'selected':''?>>Operating Expense (OPEX)</option><option value="COS" <?=$classFilter==='COS'?'selected':''?>>Cost of Services (COS)</option></select></label><label>Category<select name="category"><option>All</option><?php foreach($allCategories as $cat): ?><option value="<?=ex_h($cat)?>" <?=$categoryFilter===$cat?'selected':''?>><?=ex_h($cat)?></option><?php endforeach ?></select></label><label>Status<select name="status"><option>All</option><option <?=$statusFilter==='Valid'?'selected':''?>>Valid</option><option <?=$statusFilter==='Voided'?'selected':''?>>Voided</option></select></label><label class="expenses-search">Search<input name="search" value="<?=ex_h($search)?>" placeholder="Payee, reference, purpose"></label><div class="expenses-filter-actions"><button class="btn btn-primary" type="submit">Apply Filter</button><a class="btn btn-secondary" href="expenses.php">Reset</a></div></form>
+<section class="panel expenses-table-panel"><div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead><tbody><?php if(!$expenses): ?><tr><td colspan="10" class="empty-state">No expense records match these filters.</td></tr><?php else: foreach($expenses as $expense): ?><tr><td><?=pi_date($expense['expense_date'])?></td><td><?=ex_h($expense['classification'])?></td><td><?=ex_h($expense['category'])?></td><td><?=ex_h($expense['payee'] ?: '—')?></td><td><?=ex_h($expense['description'] ?: '—')?><?php if($expense['status']==='Voided' && $expense['void_reason']): ?><small class="expense-void-reason">Void reason: <?=ex_h($expense['void_reason'])?></small><?php endif ?></td><td><?=ex_h($expense['payment_method'])?></td><td><?=ex_h($expense['reference_number'] ?: '—')?></td><td class="numeric">₱<?=number_format((float)$expense['amount'],2)?></td><td><span class="status-pill <?=$expense['status']==='Voided'?'status-cancelled':'status-posted'?>"><?=ex_h($expense['status'])?></span></td><td class="action-column"><?php if($canVoid && $expense['status']==='Recorded'): ?><button type="button" class="btn btn-sm btn-secondary" data-void-expense="<?=$expense['id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']).' · '.$expense['category'].' · ₱'.number_format((float)$expense['amount'],2))?>">Void</button><?php else: ?>—<?php endif ?></td></tr><?php endforeach; endif ?></tbody><?php if($expenses): ?><tfoot><tr class="excel-total-row"><td colspan="7"><strong>TOTAL RECORDED DISBURSEMENTS (<?=number_format($totalExpensesCount)?> matching <?=$totalExpensesCount===1?'record':'records'?>)</strong></td><td class="numeric"><strong>₱<?=number_format((float)$summary['total'],2)?></strong></td><td></td><td class="action-column"></td></tr></tfoot><?php endif; ?></table></div><?=app_render_pagination($expensePagination, 'expenses.php', $_GET, 'expense records')?></section>
+</main></div>
+<div class="modal" id="recordExpenseModal" aria-hidden="true"><div class="modal-dialog modal-wide"><form method="post" id="recordExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="submission_token" value="<?=ex_h($submissionToken)?>"><input type="hidden" name="action" value="create"><div class="modal-header"><div><h2>Record Expense or Voucher</h2><p>Record a standard expense, cash voucher, or check voucher.</p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><?php if(!$canAdd): ?><div class="notice notice-error" role="alert">Your current session role (<?=ex_h($user['role'])?>) does not have permission to save expenses. An Admin must grant the Expenses add permission in Settings.</div><?php endif ?><div class="form-grid expenses-form-grid">
+<label id="expenseDateLabel">Expense Date<input type="date" name="expense_date" id="expenseDate" required value="<?=date('Y-m-d')?>"></label>
+<label>Classification<select name="classification" id="expenseClassification" required><option value="">Choose classification</option><option value="OPEX">Operating Expense (OPEX)</option><option value="COS">Cost of Services (COS)</option></select><small>OPEX covers day-to-day administrative operations. COS covers costs directly delivering resort services.</small></label>
+<label>Category<select name="category" id="expenseCategory" required><option value="">Choose classification first</option></select></label>
+<div id="expenseCustomCategoryWrap" style="display:none;"><label>Specify Category <span style="color:#b91c1c;">*</span><input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
+<label>Payee / Vendor<input name="payee" maxlength="160" placeholder="Supplier, utility, employee, or vendor"></label>
+<label>Amount (₱)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
+<label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
+<label id="referenceNumberLabel">Reference Number<input name="reference_number" maxlength="100" placeholder="Optional reference"></label>
+<label id="bankNameLabel" style="display:none;">Bank Name<span style="color:#b91c1c;"> *</span><input name="bank_name" maxlength="160" placeholder="e.g. Security Bank"></label>
+<label id="bankAccountLabel" style="display:none;">Bank Number / Account Number<span style="color:#b91c1c;"> *</span><input name="bank_account_number" maxlength="80" placeholder="Enter bank account number"></label>
+<label id="checkNumberLabel" style="display:none;">Check Number<span style="color:#b91c1c;"> *</span><input name="check_number" maxlength="80" placeholder="Enter check number"></label>
+<label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
+</div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
+<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal>&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" required autocomplete="current-password" placeholder="Enter Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-danger">Confirm Void</button></div></form></div></div><?php endif ?>
+<div class="modal" id="expenseReportsModal" aria-hidden="true"><div class="modal-dialog modal-wide"><div class="modal-header"><div><h2>Expenses &amp; COS Reports</h2><p>Export or print based on the currently selected date range and table filters.</p></div><button type="button" class="modal-close" data-close-modal>&times;</button></div><div class="modal-body"><div class="report-summary"><div><div class="muted-text">Recorded Disbursements</div><strong>₱<?=number_format((float)$summary['total'],2)?></strong></div><div><div class="muted-text">Operating Expenses (OPEX)</div><strong>₱<?=number_format((float)$summary['opex'],2)?></strong></div><div><div class="muted-text">Cost of Services (COS)</div><strong>₱<?=number_format((float)$summary['cos'],2)?></strong></div><div><div class="muted-text">Voided Expenses</div><strong>₱<?=number_format((float)$summary['voided'],2)?></strong></div></div><div class="expense-report-meta-row"><p class="expense-report-period"><?=($from||$to)?'Period: '.($from ? pi_date($from) : 'Beginning').' to '.($to ? pi_date($to) : 'Today'):'Period: All dates'?> · <?=number_format($totalExpensesCount)?> <?=$totalExpensesCount===1?'record':'records'?></p><div class="expense-report-actions"><button class="btn btn-report-blue" type="button" id="expenseExport">Export CSV</button><button class="btn btn-report-blue" type="button" id="expensePrint">Print</button></div></div><div class="table-wrap expenses-report-preview"><table class="data-table"><thead><tr><th>Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment</th><th class="numeric">Amount</th></tr></thead><tbody><?php if(!$reportExpenses): ?><tr><td colspan="7" class="empty-state">No records to preview.</td></tr><?php else: foreach($reportExpenses as $expense): ?><tr><td><?=pi_date($expense['expense_date'])?></td><td><?=ex_h($expense['classification'])?></td><td><?=ex_h($expense['category'])?></td><td><?=ex_h($expense['payee'] ?: '—')?></td><td><?=ex_h($expense['description'] ?: '—')?></td><td><?=ex_h($expense['payment_method'])?></td><td class="numeric">₱<?=number_format((float)$expense['amount'],2)?></td></tr><?php endforeach; endif ?></tbody></table></div></div><div class="modal-footer"><button class="btn btn-secondary" data-close-modal type="button">Close</button></div></div></div>
+<script>window.expenseCategories=<?=json_encode($categories,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT)?>;</script><script src="js/plain_report_print.js?v=20261124_03"></script><script src="js/expenses.js?v=<?= filemtime(__DIR__ . '/js/expenses.js') ?>" defer></script></body></html>

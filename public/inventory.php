@@ -1,0 +1,1600 @@
+<?php
+/**
+ * Katunggan Cove Resort Management & Accounting System
+ * Module: Inventory Management
+ */
+
+require_once __DIR__ . '/../app/database.php';
+require_once __DIR__ . '/../app/auth.php';
+require_once __DIR__ . '/../app/permissions.php';
+require_once __DIR__ . '/../app/purchase_inventory.php';
+require_once __DIR__ . '/../app/general_ledger.php';
+
+$authUser = auth_require_login($pdo);
+auth_require_permission($pdo, 'Inventory', 'view');
+$currentUser = pi_current_user();
+$userRole = (string)($authUser['role'] ?? '');
+$isAdmin = strcasecmp($userRole, 'Admin') === 0;
+$isManager = strcasecmp($userRole, 'Manager') === 0;
+$isStaff = strcasecmp($userRole, 'Staff') === 0;
+
+$canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
+$canEditInventory = auth_user_can($pdo, 'Inventory', 'edit') || in_array($userRole, ['Admin', 'Manager', 'Staff'], true);
+$canEdit = $canEditInventory;
+$canDeleteInventory = $isAdmin;
+$canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
+$canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
+$successMessage = '';
+$errorMessage = '';
+$deleteModalError = '';
+$editFormOld = [];
+$reopenEditModal = false;
+$deleteFormOld = [];
+$reopenDeleteModal = false;
+
+// Flash message check
+$flash = pi_get_flash();
+if ($flash) {
+    if ($flash['type'] === 'success') {
+        $successMessage = $flash['message'];
+    } else {
+        $errorMessage = $flash['message'];
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| AJAX / JSON API HANDLER
+|--------------------------------------------------------------------------
+*/
+if (isset($_GET['api'])) {
+    header('Content-Type: application/json; charset=UTF-8');
+    $api = trim($_GET['api']);
+
+    try {
+        // Live catalog search: show matching item names/codes after the first character.
+        if ($api === 'search_items') {
+            $term = trim((string)($_GET['q'] ?? ''));
+            if ($term === '') {
+                echo json_encode(['items' => []]);
+                exit;
+            }
+            $liveQuery = 'SELECT item_code, name, category, unit FROM inventory_items WHERE (name LIKE ? OR item_code LIKE ?)';
+            $liveParams = ['%' . $term . '%', '%' . $term . '%'];
+            $activeFilter = trim((string)($_GET['active_filter'] ?? '1'));
+            if ($activeFilter !== 'All' && $activeFilter !== '') {
+                $liveQuery .= ' AND active = ?';
+                $liveParams[] = (int)$activeFilter;
+            }
+            $liveCategory = trim((string)($_GET['category'] ?? 'All'));
+            if ($liveCategory !== '' && $liveCategory !== 'All') {
+                $liveQuery .= ' AND category = ?';
+                $liveParams[] = $liveCategory;
+            }
+            $liveQuery .= ' ORDER BY name ASC LIMIT 10';
+            $liveStatement = $pdo->prepare($liveQuery);
+            $liveStatement->execute($liveParams);
+            echo json_encode(['items' => $liveStatement->fetchAll(PDO::FETCH_ASSOC)], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
+        // 1. Get Item Details for Edit Modal
+        if ($api === 'get_item') {
+            $itemId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+            if (!$itemId) {
+                echo json_encode(['error' => 'Invalid Item ID']);
+                exit;
+            }
+
+            $stmt = $pdo->prepare("SELECT * FROM inventory_items WHERE id = ?");
+            $stmt->execute([$itemId]);
+            $item = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$item) {
+                echo json_encode(['error' => 'Item not found']);
+                exit;
+            }
+
+            // Check if item has historical movements/receipts
+            $movCount = (int)$pdo->query("SELECT COUNT(*) FROM stock_movements WHERE inventory_item_id = {$itemId}")->fetchColumn();
+            $item['movement_count'] = $movCount;
+
+            echo json_encode(['item' => $item]);
+            exit;
+        }
+
+        // 2. Real-time Duplicate & Variant Check (Section 3.1)
+        if ($api === 'check_duplicate') {
+            $name = trim($_GET['name'] ?? '');
+            $code = trim($_GET['code'] ?? '');
+            $excludeId = filter_input(INPUT_GET, 'exclude_id', FILTER_VALIDATE_INT);
+
+            $result = pi_check_item_duplicate($pdo, $name, $code ?: null, $excludeId ?: null);
+            echo json_encode($result);
+            exit;
+        }
+
+        // 3. Get Item Price History (Section 3 & 4)
+        if ($api === 'get_item_history') {
+            $itemId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+            if (!$itemId) {
+                echo json_encode(['error' => 'Invalid Item ID']);
+                exit;
+            }
+
+            $itStmt = $pdo->prepare("SELECT * FROM inventory_items WHERE id = ?");
+            $itStmt->execute([$itemId]);
+            $item = $itStmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$item) {
+                echo json_encode(['error' => 'Item not found']);
+                exit;
+            }
+
+            $item['current_stock'] = pi_get_current_stock($pdo, $itemId);
+
+            // Purchase Price History (Section 9: unpriced costs handled gracefully as null)
+            $purchasesStmt = $pdo->prepare("
+                SELECT 
+                    sr.receipt_date,
+                    COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''), NULLIF(po.supplier_name, ''), 'Store / Market') AS supplier_name,
+                    po.po_number,
+                    sri.quantity_received,
+                    sri.unit_cost,
+                    CASE WHEN sri.unit_cost IS NOT NULL THEN (sri.quantity_received * sri.unit_cost) ELSE NULL END AS line_total,
+                    CASE WHEN sri.unit_cost IS NOT NULL THEN (sri.quantity_received * sri.unit_cost) ELSE NULL END AS total_cost,
+                    sr.received_by
+                FROM stock_receipt_items sri
+                JOIN stock_receipts sr ON sr.id = sri.receipt_id
+                JOIN purchase_orders po ON po.id = sr.purchase_order_id
+                WHERE sri.inventory_item_id = ?
+                ORDER BY sr.receipt_date DESC, sr.id DESC
+            ");
+            $purchasesStmt->execute([$itemId]);
+            $purchases = $purchasesStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            // Movement Logs (Previous Qty -> New Qty)
+            $movStmt = $pdo->prepare("
+                SELECT 
+                    sm.movement_date,
+                    sm.movement_type,
+                    sm.quantity_added,
+                    sm.quantity_removed,
+                    sm.previous_balance,
+                    sm.resulting_balance,
+                    sm.department,
+                    sm.reason,
+                    sm.reference_no,
+                    sm.created_by,
+                    sm.remarks
+                FROM stock_movements sm
+                WHERE sm.inventory_item_id = ?
+                ORDER BY sm.movement_date DESC, sm.id DESC
+            ");
+            $movStmt->execute([$itemId]);
+            $movements = $movStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            echo json_encode([
+                'item' => $item,
+                'purchases' => $purchases,
+                'movements' => $movements
+            ]);
+            exit;
+        }
+
+        // 4. Inventory Report / Stock Sheet
+        if ($api === 'get_report') {
+            $category = trim($_GET['category'] ?? '');
+            $status = trim($_GET['status'] ?? '');
+
+            $query = "
+                SELECT 
+                    ii.id,
+                    ii.item_code,
+                    ii.name,
+                    ii.category,
+                    ii.unit,
+                    ii.reorder_level,
+                    ii.last_purchased_date,
+                    ii.last_purchased_supplier,
+                    ii.last_purchased_cost,
+                    COALESCE(SUM(
+                        CASE 
+                            WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+                            WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
+                            WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
+                            ELSE 0
+                        END
+                    ), 0.000) AS current_stock
+                FROM inventory_items ii
+                LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
+                WHERE ii.active = 1
+            ";
+
+            $p = [];
+            if ($category !== '') {
+                $query .= " AND ii.category = :cat";
+                $p[':cat'] = $category;
+            }
+
+            $query .= " GROUP BY ii.id ORDER BY ii.name ASC";
+            $stmt = $pdo->prepare($query);
+            $stmt->execute($p);
+            $allRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $filtered = [];
+            foreach ($allRows as $r) {
+                $stock = (float) $r['current_stock'];
+                $minStock = (float) $r['reorder_level'];
+
+                $st = 'In Stock';
+                if ($stock <= 0.0001) $st = 'Out of Stock';
+                elseif ($stock <= $minStock) $st = 'Low Stock';
+
+                $r['stock_status'] = $st;
+
+                if ($status !== '' && $st !== $status) continue;
+                $filtered[] = $r;
+            }
+
+            echo json_encode(['rows' => $filtered]);
+            exit;
+        }
+    } catch (Exception $e) {
+        echo json_encode(['error' => $e->getMessage()]);
+        exit;
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| POST ACTIONS HANDLER
+|--------------------------------------------------------------------------
+*/
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+    $isAjax = (!empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest')
+        || (isset($_SERVER['HTTP_ACCEPT']) && strpos($_SERVER['HTTP_ACCEPT'], 'application/json') !== false);
+
+    pi_verify_csrf();
+    $action = trim($_POST['action'] ?? '');
+
+    $requiredPermission = [
+        'add_item' => 'add',
+        'edit_item' => 'edit',
+        'stock_out' => 'stock_out',
+        'classify_stock_out' => 'edit',
+    ][$action] ?? null;
+
+    if ($action === 'delete_item' && !$isAdmin) {
+        if ($isAjax) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Only Admin users may delete inventory items.']);
+            exit;
+        }
+        http_response_code(403);
+        exit('Only Admin users may delete inventory items.');
+    }
+    if ($requiredPermission === null && $action !== 'delete_item') {
+        if ($isAjax) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'Unsupported inventory action.']);
+            exit;
+        }
+        http_response_code(400);
+        exit('Unsupported inventory action.');
+    }
+    if ($action !== 'delete_item') {
+        auth_require_permission($pdo, 'Inventory', $requiredPermission);
+    }
+
+    try {
+        // ==========================================
+        // 1. ADD NEW INVENTORY ITEM
+        // ==========================================
+        if ($action === 'add_item') {
+            $name = trim($_POST['name'] ?? '');
+            $code = trim($_POST['item_code'] ?? '');
+            $category = trim($_POST['category'] ?? 'Food & Kitchen Ingredients');
+            $unitRaw = trim($_POST['unit'] ?? 'kg');
+            $customUnit = trim($_POST['custom_unit'] ?? '');
+            $unit = pi_normalize_unit($unitRaw, $customUnit);
+            $initialQtyRaw = trim((string)($_POST['initial_quantity'] ?? '0'));
+            $reorderLevelRaw = trim((string)($_POST['reorder_level'] ?? '0'));
+            $initialQty = is_numeric($initialQtyRaw) ? (float)$initialQtyRaw : -1;
+            $reorderLevel = is_numeric($reorderLevelRaw) ? (float)$reorderLevelRaw : -1;
+            $remarks = trim($_POST['remarks'] ?? '');
+
+            if ($name === '') {
+                throw new RuntimeException('Product Name is required.');
+            }
+
+            // Uniqueness & Duplicate Prevention (Section 3.1)
+            $dup = pi_check_item_duplicate($pdo, $name, $code ?: null);
+            if ($dup['code_match']) {
+                throw new RuntimeException("Item Code '{$code}' already exists. Please choose a unique SKU/Code.");
+            }
+            if ($dup['exact']) {
+                throw new RuntimeException("An item with the exact name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}, Unit: {$dup['exact']['unit']}). For different sizes, packaging, or grades, please specify the variant in the product name (e.g. '{$name} 1.5 L' or '{$name} Sakto 250 mL').");
+            }
+
+            if (!is_finite($reorderLevel) || $reorderLevel < 0) {
+                throw new RuntimeException('Minimum Stock Level must be a valid non-negative number.');
+            }
+
+            if (!is_finite($initialQty) || $initialQty < 0) {
+                throw new RuntimeException('Initial Quantity must be a valid non-negative number.');
+            }
+            if ($initialQty > 0.0001 && !$canStockIn) {
+                throw new RuntimeException('You need stock-in permission to set an opening stock quantity.');
+            }
+
+            if ($code === '') {
+                $nextNum = (int) $pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
+                $code = sprintf("INV-%04d", $nextNum);
+            }
+
+            $pdo->beginTransaction();
+
+            $ins = $pdo->prepare("
+                INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
+                VALUES (:code, :name, :cat, :unit, :reorder, 1, :remarks, NOW())
+            ");
+            $ins->execute([
+                ':code' => $code,
+                ':name' => $name,
+                ':cat' => $category,
+                ':unit' => $unit,
+                ':reorder' => $reorderLevel,
+                ':remarks' => $remarks !== '' ? $remarks : null
+            ]);
+            $newItemId = (int) $pdo->lastInsertId();
+
+            // Record initial opening stock as an auditable movement
+            if ($initialQty > 0.0001) {
+                pi_record_stock_movement(
+                    $pdo,
+                    $newItemId,
+                    'Opening Stock',
+                    $initialQty,
+                    0.000,
+                    'Beginning Balance Initialization',
+                    $code,
+                    null,
+                    null,
+                    $currentUser['name'],
+                    'Initial catalog entry'
+                );
+            }
+
+            pi_audit($pdo, 'Add Inventory Item', 'inventory_items', $newItemId, ['name' => $name, 'code' => $code, 'initial_qty' => $initialQty]);
+
+            $pdo->commit();
+            pi_set_flash('success', "Item '{$name}' registered successfully in inventory catalog.");
+            header('Location: inventory.php');
+            exit;
+        }
+
+        // ==========================================
+        // 2. EDIT INVENTORY ITEM
+        // ==========================================
+        if ($action === 'edit_item') {
+            $itemId = filter_input(INPUT_POST, 'item_id', FILTER_VALIDATE_INT);
+            if (!$itemId || $itemId < 1) {
+                throw new RuntimeException('Invalid item ID.');
+            }
+
+            $curStmt = $pdo->prepare('SELECT item_code, name, category, unit, active FROM inventory_items WHERE id = ?');
+            $curStmt->execute([$itemId]);
+            $curr = $curStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$curr) {
+                throw new RuntimeException('Item not found.');
+            }
+
+            $nameInput = $_POST['name'] ?? null;
+            $categoryInput = $_POST['category'] ?? null;
+            $unitInput = $_POST['unit'] ?? null;
+            $customUnitInput = $_POST['custom_unit'] ?? null;
+            $activeInput = $_POST['active'] ?? null;
+            if (!$isAdmin) {
+                if (
+                    (array_key_exists('name', $_POST) && (!is_string($nameInput) || trim($nameInput) !== (string)$curr['name']))
+                    || (array_key_exists('category', $_POST) && (!is_string($categoryInput) || trim($categoryInput) !== (string)$curr['category']))
+                    || (
+                        (array_key_exists('unit', $_POST) || array_key_exists('custom_unit', $_POST))
+                        && pi_normalize_unit(
+                            is_string($unitInput) ? trim($unitInput) : '',
+                            is_string($customUnitInput) ? trim($customUnitInput) : ''
+                        ) !== (string)$curr['unit']
+                    )
+                    || (array_key_exists('active', $_POST) && (!is_string($activeInput) || $activeInput !== (string)$curr['active']))
+                ) {
+                    throw new RuntimeException('Only Administrators may change an item name, category, unit, or catalog status.');
+                }
+            }
+
+            $name = $isAdmin && is_string($nameInput) ? trim($nameInput) : (string)$curr['name'];
+            $category = $isAdmin && is_string($categoryInput) ? trim($categoryInput) : (string)$curr['category'];
+            $unitRaw = is_string($unitInput) ? trim($unitInput) : '';
+            $customUnit = is_string($customUnitInput) ? trim($customUnitInput) : '';
+            $unit = $isAdmin ? pi_normalize_unit($unitRaw, $customUnit) : (string)$curr['unit'];
+            $reorderInput = $_POST['reorder_level'] ?? '';
+            $reorderRaw = is_string($reorderInput) ? trim($reorderInput) : '';
+            $reorderLevel = (float)$reorderRaw;
+            $activeRaw = is_string($activeInput) ? $activeInput : '';
+            $active = $isAdmin ? (int)$activeRaw : (int)$curr['active'];
+            $remarksInput = $_POST['remarks'] ?? '';
+            $remarks = is_string($remarksInput) ? trim($remarksInput) : '';
+
+            if ($name === '') {
+                throw new RuntimeException('Product Name is required.');
+            }
+            if ($category === '') {
+                throw new RuntimeException('Category is required.');
+            }
+            if ($reorderRaw === '' || !is_numeric($reorderRaw) || !is_finite($reorderLevel) || $reorderLevel < 0) {
+                throw new RuntimeException('Minimum Stock Level must be a valid non-negative number.');
+            }
+            if ($isAdmin && !in_array($activeRaw, ['0', '1'], true)) {
+                throw new RuntimeException('Please choose a valid catalog status.');
+            }
+
+            if ($isAdmin) {
+                $dup = pi_check_item_duplicate($pdo, $name, null, $itemId);
+                if ($dup['exact']) {
+                    throw new RuntimeException("Another item with the name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}).");
+                }
+            }
+
+            $pdo->beginTransaction();
+
+            if ($isAdmin) {
+                $upd = $pdo->prepare("
+                    UPDATE inventory_items
+                    SET name = :name, category = :cat, unit = :unit, reorder_level = :reorder, active = :active, remarks = :remarks, updated_at = NOW()
+                    WHERE id = :id
+                ");
+                $upd->execute([
+                    ':name' => $name,
+                    ':cat' => $category,
+                    ':unit' => $unit,
+                    ':reorder' => $reorderLevel,
+                    ':active' => $active,
+                    ':remarks' => $remarks !== '' ? $remarks : null,
+                    ':id' => $itemId
+                ]);
+            } else {
+                $upd = $pdo->prepare("
+                    UPDATE inventory_items
+                    SET reorder_level = :reorder, remarks = :remarks, updated_at = NOW()
+                    WHERE id = :id
+                ");
+                $upd->execute([
+                    ':reorder' => $reorderLevel,
+                    ':remarks' => $remarks !== '' ? $remarks : null,
+                    ':id' => $itemId
+                ]);
+            }
+
+            if ($curr['unit'] !== $unit) {
+                pi_audit($pdo, 'Unit of Measure Changed', 'inventory_items', $itemId, [
+                    'old_unit' => $curr['unit'],
+                    'new_unit' => $unit
+                ]);
+            }
+
+            pi_audit($pdo, 'Edit Inventory Item', 'inventory_items', $itemId, ['name' => $name]);
+
+            $pdo->commit();
+            pi_set_flash('success', "Item '{$name}' updated successfully.");
+            header('Location: inventory.php');
+            exit;
+        }
+
+        // ==========================================
+        // DELETE INVENTORY ITEM (ADMIN ONLY)
+        // ==========================================
+        if ($action === 'delete_item') {
+            $rawItemId = $_POST['item_id'] ?? null;
+            $itemId = filter_var($rawItemId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($itemId === false || $itemId === null) {
+                throw new RuntimeException('Invalid inventory item ID. Please select an item and try again.');
+            }
+
+            $pdo->beginTransaction();
+            $itemStmt = $pdo->prepare('SELECT id, item_code, name FROM inventory_items WHERE id = ? FOR UPDATE');
+            $itemStmt->execute([$itemId]);
+            $item = $itemStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$item) {
+                throw new RuntimeException('This inventory item no longer exists. Refresh the list and try again.');
+            }
+
+            // These are the inventory-specific historical references defined by
+            // the purchase inventory schema. Never remove or cascade these records.
+            $dependencies = [
+                ['table' => 'stock_movements', 'label' => 'inventory movement history'],
+                ['table' => 'purchase_order_items', 'label' => 'purchase order records'],
+                ['table' => 'stock_receipt_items', 'label' => 'receiving records'],
+                ['table' => 'inventory_corrections', 'label' => 'inventory correction records'],
+            ];
+            foreach ($dependencies as $dependency) {
+                $dependencyStmt = $pdo->prepare('SELECT 1 FROM `' . $dependency['table'] . '` WHERE inventory_item_id = ? LIMIT 1');
+                $dependencyStmt->execute([$itemId]);
+                if ($dependencyStmt->fetchColumn() !== false) {
+                    throw new RuntimeException('This item cannot be deleted because it has existing inventory or purchase records. Consider marking it inactive instead.');
+                }
+            }
+
+            $deleteStmt = $pdo->prepare('DELETE FROM inventory_items WHERE id = ?');
+            $deleteStmt->execute([$itemId]);
+            if ($deleteStmt->rowCount() !== 1) {
+                throw new RuntimeException('The inventory item was not deleted. Please refresh the list and try again.');
+            }
+
+            pi_audit($pdo, 'Delete Inventory Item', 'inventory_items', (int)$itemId, [
+                'item_code' => $item['item_code'],
+                'name' => $item['name'],
+            ]);
+            $pdo->commit();
+            $successMsg = "Inventory item '{$item['name']}' was permanently deleted.";
+            pi_set_flash('success', $successMsg);
+            if ($isAjax) {
+                echo json_encode([
+                    'success' => true,
+                    'message' => $successMsg,
+                    'item_id' => $itemId,
+                ]);
+                exit;
+            }
+            header('Location: inventory.php');
+            exit;
+        }
+
+        // ==========================================
+        // 3. MANUAL STOCK OUT (Automatic GL Posting)
+        // ==========================================
+        if ($action === 'stock_out') {
+            $itemId = filter_input(INPUT_POST, 'item_id', FILTER_VALIDATE_INT);
+            $qtyRaw = trim((string)($_POST['quantity'] ?? ''));
+            $qty = is_numeric($qtyRaw) ? (float)$qtyRaw : -1;
+            $reason = 'Manual Stock Out';
+            $department = trim($_POST['department'] ?? 'Kitchen');
+            if ($department === 'Others') {
+                $customDept = trim($_POST['custom_department'] ?? '');
+                $department = $customDept !== '' ? 'Others: ' . $customDept : 'Others';
+            }
+            $remarks = trim($_POST['remarks'] ?? '');
+
+            if (!$itemId || $itemId < 1) {
+                throw new RuntimeException('Please select an inventory item.');
+            }
+
+            if (!is_finite($qty) || $qty <= 0) {
+                throw new RuntimeException('Quantity to Deduct must be greater than zero.');
+            }
+
+            $pdo->beginTransaction();
+
+            $itStmt = $pdo->prepare("SELECT name, unit FROM inventory_items WHERE id = ? FOR UPDATE");
+            $itStmt->execute([$itemId]);
+            $item = $itStmt->fetch();
+            if (!$item) throw new RuntimeException('Item not found.');
+
+            $available = pi_get_current_stock($pdo, $itemId);
+            if ($qty > $available) {
+                throw new RuntimeException("Cannot deduct " . pi_qty($qty, $item['unit']) . ". Only " . pi_qty($available, $item['unit']) . " is available in current on-hand stock.");
+            }
+
+            // Valuation: Moving weighted average unit cost
+            $unitCost = pi_get_item_cost($pdo, $itemId);
+            $totalCost = ($unitCost > 0) ? round($qty * $unitCost, 2) : 0.00;
+
+            // Map department to default expense account
+            $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: ' . $department);
+            if (!$expenseAccId) {
+                $expenseAccId = gl_resolve_account_id_by_category($pdo, $department);
+            }
+            if (!$expenseAccId) {
+                $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: General Resort Operations');
+            }
+
+            $glInitialStatus = ($totalCost > 0) ? 'Posted' : 'Not Applicable';
+
+            $movementId = pi_record_stock_movement(
+                $pdo,
+                $itemId,
+                'stock_out',
+                0.000,
+                $qty,
+                $reason,
+                null,
+                null,
+                null,
+                $currentUser['name'] . ' [' . $currentUser['role'] . ']',
+                $remarks !== '' ? $remarks : null,
+                $department,
+                $unitCost,
+                $totalCost,
+                $glInitialStatus,
+                $expenseAccId
+            );
+
+            // Automatically post to General Ledger if totalCost > 0
+            $jeNumber = null;
+            if ($totalCost > 0) {
+                $actorUser = [
+                    'id' => (int)$currentUser['id'],
+                    'username' => (string)$currentUser['username'],
+                    'name' => (string)$currentUser['name'],
+                    'role' => (string)$currentUser['role'],
+                    'role_id' => (int)$currentUser['role_id'],
+                ];
+                $jeId = gl_auto_post_stock_movement($pdo, $movementId, $actorUser);
+                if ($jeId) {
+                    $jeNumStmt = $pdo->prepare("SELECT entry_number FROM journal_entries WHERE id = ?");
+                    $jeNumStmt->execute([$jeId]);
+                    $jeNumber = $jeNumStmt->fetchColumn() ?: sprintf('JE-%06d', $jeId);
+                }
+            }
+
+            $pdo->commit();
+
+            $qtyFormatted = pi_qty($qty, $item['unit']);
+            $costFormatted = pi_money($totalCost);
+            $glMsg = $jeNumber 
+                ? "• Accounting: Automatically Posted to General Ledger ({$jeNumber})" 
+                : ($totalCost <= 0 ? "• Accounting: Zero Cost Item (GL Not Applicable)" : "• Accounting: Automatically Posted to General Ledger");
+
+            $msg = "Stock Out Successfully Recorded\n"
+                 . "• Item: {$item['name']}\n"
+                 . "• Quantity Deducted: {$qtyFormatted}\n"
+                 . "• Department: {$department}\n"
+                 . "• Total Stock-out Cost: {$costFormatted}\n"
+                 . $glMsg;
+
+            pi_set_flash('success', $msg);
+            header('Location: inventory.php');
+            exit;
+        }
+
+        // ==========================================
+        // 5. CLASSIFY STOCK OUT (Legacy compatibility stub)
+        // ==========================================
+        if ($action === 'classify_stock_out') {
+            pi_set_flash('info', 'Stock out classification is now fully automated upon stock out recording.');
+            header('Location: inventory.php');
+            exit;
+        }
+
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        $isFkError = ($action === 'delete_item' && $e instanceof PDOException && (string)$e->getCode() === '23000');
+        $errorMessage = $isFkError
+            ? 'This item cannot be deleted because it has existing inventory or purchase records. Consider marking it inactive instead.'
+            : $e->getMessage();
+
+        if ($action === 'delete_item') {
+            $deleteModalError = $errorMessage;
+            if ($isAjax) {
+                http_response_code(400);
+                echo json_encode([
+                    'success' => false,
+                    'error' => $deleteModalError,
+                ]);
+                exit;
+            }
+            if (isset($_POST['item_id']) && is_scalar($_POST['item_id'])) {
+                $deleteFormOld['item_id'] = (string)$_POST['item_id'];
+                $failedItemId = filter_var($_POST['item_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($failedItemId !== false) {
+                    $failedItemStmt = $pdo->prepare('SELECT item_code, name FROM inventory_items WHERE id = ?');
+                    $failedItemStmt->execute([$failedItemId]);
+                    $failedItem = $failedItemStmt->fetch(PDO::FETCH_ASSOC);
+                    if ($failedItem) {
+                        $deleteFormOld['item_code'] = (string)($failedItem['item_code'] ?? '');
+                        $deleteFormOld['item_name'] = (string)$failedItem['name'];
+                    }
+                }
+            }
+            $reopenDeleteModal = true;
+        } elseif ($action === 'edit_item') {
+            foreach (['item_id', 'name', 'item_code', 'category', 'unit', 'custom_unit', 'reorder_level', 'active', 'remarks'] as $field) {
+                if (isset($_POST[$field]) && is_scalar($_POST[$field])) {
+                    $editFormOld[$field] = (string)$_POST[$field];
+                }
+            }
+            $reopenEditModal = true;
+        }
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| QUERY INVENTORY CATALOG WITH PAGINATION (Section 3)
+|--------------------------------------------------------------------------
+*/
+$search = trim($_GET['search'] ?? '');
+$filterCategory = trim($_GET['category'] ?? '');
+$filterStatus = trim($_GET['status'] ?? 'All');
+$filterActive = trim($_GET['active_filter'] ?? '1'); // '1' = Active, '0' = Inactive, 'All' = All
+
+$categoriesList = [
+    'Food & Kitchen Ingredients',
+    'Beverage & Bar',
+    'Room Supplies & Linens',
+    'Guest Amenities',
+    'Maintenance & Cleaning',
+    'Pool & Grounds'
+];
+$storedCategories = $pdo->query("SELECT DISTINCT category FROM inventory_items WHERE category IS NOT NULL AND TRIM(category) <> '' ORDER BY category ASC")
+    ->fetchAll(PDO::FETCH_COLUMN);
+$categoriesList = array_values(array_unique(array_merge($categoriesList, array_map('strval', $storedCategories))));
+
+$query = "
+    SELECT 
+        ii.id,
+        ii.item_code,
+        ii.name,
+        ii.category,
+        ii.unit,
+        ii.reorder_level,
+        ii.created_at,
+        ii.active,
+        ii.last_purchased_date,
+        ii.last_purchased_supplier,
+        ii.last_purchased_cost,
+        COALESCE(SUM(
+            CASE 
+                WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+                WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
+                WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
+                ELSE 0
+            END
+        ), 0.000) AS current_stock
+    FROM inventory_items ii
+    LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
+    WHERE 1=1
+";
+
+$params = [];
+
+if ($filterActive !== 'All' && $filterActive !== '') {
+    $query .= " AND ii.active = :act";
+    $params[':act'] = (int)$filterActive;
+}
+
+if ($search !== '') {
+    $query .= " AND (ii.name LIKE :s OR ii.item_code LIKE :s)";
+    $params[':s'] = "%{$search}%";
+}
+
+if ($filterCategory !== '' && $filterCategory !== 'All') {
+    $query .= " AND ii.category = :cat";
+    $params[':cat'] = $filterCategory;
+}
+
+$sort = $_GET['sort'] ?? 'recent_activity';
+switch ($sort) {
+    case 'name_asc':
+        $orderBy = "ii.name ASC, ii.id ASC";
+        break;
+    case 'name_desc':
+        $orderBy = "ii.name DESC, ii.id DESC";
+        break;
+    case 'newest':
+        $orderBy = "ii.created_at DESC, ii.id DESC";
+        break;
+    case 'oldest':
+        $orderBy = "ii.created_at ASC, ii.id ASC";
+        break;
+    case 'recent_activity':
+    default:
+        $sort = 'recent_activity';
+        $orderBy = "COALESCE(MAX(sm.created_at), ii.created_at) DESC, ii.id DESC";
+        break;
+}
+$query .= " GROUP BY ii.id ORDER BY {$orderBy}";
+
+$stmt = $pdo->prepare($query);
+$stmt->execute($params);
+$allCatalog = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+if (($_GET['export'] ?? '') === 'excel') {
+    $exportStmt = $pdo->query("
+        SELECT ii.item_code, ii.name, ii.category, ii.unit, ii.reorder_level, ii.active,
+            COALESCE(SUM(
+                CASE
+                    WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+                    WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
+                    WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
+                    ELSE 0
+                END
+            ), 0.000) AS current_stock
+        FROM inventory_items ii
+        LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
+        GROUP BY ii.id
+        ORDER BY ii.name ASC
+    ");
+    $exportRows = $exportStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename="inventory_items_' . date('Y-m-d') . '.csv"');
+    echo "\xEF\xBB\xBF";
+    $output = fopen('php://output', 'w');
+    fputcsv($output, ['Item Code', 'Product Name', 'Category', 'Unit', 'Current Stock', 'Minimum Stock Level', 'Stock Status', 'Catalog Status']);
+    foreach ($exportRows as $row) {
+        $stock = (float)$row['current_stock'];
+        $minimum = (float)$row['reorder_level'];
+        $status = $stock <= 0.0001 ? 'Out of Stock' : ($stock <= $minimum ? 'Low Stock' : 'In Stock');
+        fputcsv($output, [
+            $row['item_code'], $row['name'], $row['category'], $row['unit'],
+            number_format($stock, 3, '.', ''), number_format($minimum, 3, '.', ''),
+            $status, (int)$row['active'] === 1 ? 'Active' : 'Inactive'
+        ]);
+    }
+    fclose($output);
+    exit;
+}
+
+// Inventory summary metrics always represent the full active catalog.
+$metricQuery = $pdo->query("
+    SELECT
+        COUNT(*) AS total_tracked,
+        COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock > reorder_level THEN 1 ELSE 0 END), 0) AS in_stock,
+        COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock <= reorder_level THEN 1 ELSE 0 END), 0) AS low_stock,
+        COALESCE(SUM(CASE WHEN current_stock <= 0.0001 THEN 1 ELSE 0 END), 0) AS out_of_stock
+    FROM (
+        SELECT
+            ii.id,
+            COALESCE(ii.reorder_level, 0) AS reorder_level,
+            COALESCE(SUM(
+                CASE
+                    WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+                    WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
+                    WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
+                    ELSE 0
+                END
+            ), 0.000) AS current_stock
+        FROM inventory_items ii
+        LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
+        WHERE ii.active = 1
+        GROUP BY ii.id, ii.reorder_level
+    ) AS active_inventory
+");
+$inventoryMetrics = $metricQuery->fetch(PDO::FETCH_ASSOC);
+$totalTrackedSKUs = (int)$inventoryMetrics['total_tracked'];
+$metricInStock = (int)$inventoryMetrics['in_stock'];
+$metricLowStock = (int)$inventoryMetrics['low_stock'];
+$metricOutOfStock = (int)$inventoryMetrics['out_of_stock'];
+
+// Apply stock-status filtering only to the displayed catalog.
+$displayCatalog = [];
+
+foreach ($allCatalog as $item) {
+    $stock = (float) $item['current_stock'];
+    $reorder = (float) $item['reorder_level'];
+
+    if ($stock <= 0.0001) {
+        $status = 'Out of Stock';
+    } elseif ($stock <= $reorder) {
+        $status = 'Low Stock';
+    } else {
+        $status = 'In Stock';
+    }
+
+    $item['stock_status'] = $status;
+
+    if ($filterStatus !== 'All' && $filterStatus !== '' && $status !== $filterStatus) {
+        continue;
+    }
+
+    $displayCatalog[] = $item;
+}
+
+// Pagination setup, applied after search, category, and stock-status filters.
+$totalFilteredCount = count($displayCatalog);
+$perPageChoice = strtolower(trim((string)($_GET['per_page'] ?? '10')));
+if (!in_array($perPageChoice, ['10', '25', '50', '100', 'all'], true)) {
+    $perPageChoice = '10';
+}
+$perPage = $perPageChoice === 'all' ? max(1, $totalFilteredCount) : (int)$perPageChoice;
+$page = max(1, (int)($_GET['page'] ?? 1));
+$totalPages = max(1, (int)ceil($totalFilteredCount / $perPage));
+if ($page > $totalPages) $page = $totalPages;
+$offset = ($page - 1) * $perPage;
+$displayStart = $totalFilteredCount > 0 ? $offset + 1 : 0;
+$displayEnd = min($offset + $perPage, $totalFilteredCount);
+
+$pageCatalog = array_slice($displayCatalog, $offset, $perPage);
+
+// Helper for pagination links
+function getPaginationUrl(int $targetPage): string {
+    $q = $_GET;
+    $q['page'] = $targetPage;
+    return 'inventory.php?' . http_build_query($q);
+}
+$editOldUnitRaw = trim((string)($editFormOld['unit'] ?? ''));
+$editStandardUnits = pi_standard_units();
+$editOldUnitChoice = ($editOldUnitRaw !== '' && $editOldUnitRaw !== 'other' && array_key_exists($editOldUnitRaw, $editStandardUnits))
+    ? $editOldUnitRaw
+    : ($reopenEditModal ? 'other' : 'kg');
+$editOldCustomUnit = $editOldUnitChoice === 'other'
+    ? (string)($editFormOld['custom_unit'] ?? ($editOldUnitRaw === 'other' ? '' : $editOldUnitRaw))
+    : '';
+
+$expenseAccounts = [];
+if ($canEditInventory && !$isStaff) {
+    $expenseAccounts = $pdo->query("
+        SELECT id, account_code, account_name, account_type 
+        FROM chart_of_accounts 
+        WHERE is_active = 1 AND account_type IN ('EXPENSE', 'COST_OF_SALES')
+        ORDER BY account_code ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inventory Management | Katunggan Cove Resort</title>
+    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="stylesheet" href="css/collections.css?v=20261111_07">
+    <link rel="stylesheet" href="css/purchases.css">
+    <link rel="stylesheet" href="css/inventory.css?v=20261118_04">
+</head>
+<body>
+
+<div class="page-layout">
+    <?php require_once __DIR__ . '/../app/sidebar.php'; ?>
+
+    <main class="main-content">
+        <?php require __DIR__ . '/../app/header.php'; ?>
+        <div class="print-header" style="display: none;">
+            <div class="print-brand">
+                <h2>KATUNGGAN COVE RESORT</h2>
+                <h1>Inventory Stock Sheet &amp; Count Report</h1>
+                <p>Stock-On-Hand, Par Levels, Last Purchased Cost &amp; Reorder Status</p>
+            </div>
+            <div class="print-meta">
+                <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
+                <div>System: <strong>Accounting Management System</strong></div>
+            </div>
+        </div>
+        <header class="page-header">
+            <div>
+                <h1 class="page-title">Inventory Management</h1>
+                <p class="page-description">Food ingredients, beverages, housekeeping supplies, and operational amenities with stock audit tracking.</p>
+            </div>
+            <div class="header-actions">
+                <button type="button" class="btn btn-secondary" data-open-modal="inventoryReportsModal">
+                    Reports
+                </button>
+                <?php if ($canAddInventory): ?>
+                    <button type="button" class="btn btn-primary" id="openAddItemModal">+ Add Item</button>
+                <?php endif; ?>
+            </div>
+        </header>
+
+        <?php if ($successMessage !== ''): ?>
+            <div class="notice notice-success" role="status"><?= nl2br(pi_h($successMessage)) ?></div>
+        <?php endif; ?>
+        <?php if ($errorMessage !== '' && !$reopenDeleteModal): ?>
+            <div class="notice notice-error" role="alert"><?= pi_h($errorMessage) ?></div>
+        <?php endif; ?>
+
+        <!-- Summary Metrics -->
+        <div class="summary-grid">
+            <div class="summary-card">
+                <div class="summary-label">Total Tracked SKUs</div>
+                <div class="summary-value"><?= number_format($totalTrackedSKUs) ?></div>
+                <div class="summary-note">Active catalog specifications</div>
+            </div>
+            <div class="summary-card">
+                <div class="summary-label">In Stock</div>
+                <div class="summary-value" style="color: #065f46;"><?= number_format($metricInStock) ?></div>
+                <div class="summary-note">Healthy on-hand stock</div>
+            </div>
+            <div class="summary-card">
+                <div class="summary-label">Low Stock Alert</div>
+                <div class="summary-value" style="color: #b45309;"><?= number_format($metricLowStock) ?></div>
+                <div class="summary-note">&le; Minimum level</div>
+            </div>
+            <div class="summary-card">
+                <div class="summary-label">Out of Stock</div>
+                <div class="summary-value" style="color: #9f1239;"><?= number_format($metricOutOfStock) ?></div>
+                <div class="summary-note">Immediate purchase needed</div>
+            </div>
+        </div>
+
+        <!-- Search & Filter Controls -->
+        <section class="panel">
+            <form method="GET" action="inventory.php" class="filters">
+                <input type="hidden" name="per_page" value="<?= pi_h($perPageChoice) ?>">
+                <div class="filter-field search-field">
+                    <label for="invSearch">Search Item Name or Code</label>
+                    <div class="search-input">
+                        <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                        <input type="text" id="invSearch" name="search" value="<?= pi_h($search) ?>" placeholder="e.g. Sprite Bottle, Prawns, or INV-0001..." autocomplete="off" aria-autocomplete="list" aria-controls="inventorySearchResults">
+                        <div class="inventory-search-results" id="inventorySearchResults" role="listbox" hidden></div>
+                    </div>
+                </div>
+
+                <div class="filter-field">
+                    <label for="invCategory">Category</label>
+                    <select id="invCategory" name="category" onchange="this.form.requestSubmit()">
+                        <option value="All">All Categories</option>
+                        <?php foreach ($categoriesList as $cat): ?>
+                            <option value="<?= pi_h($cat) ?>" <?= $filterCategory === $cat ? 'selected' : '' ?>>
+                                <?= pi_h($cat) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="filter-field">
+                    <label for="invStatus">Stock Status</label>
+                    <select id="invStatus" name="status">
+                        <option value="All" <?= $filterStatus === 'All' ? 'selected' : '' ?>>All Statuses</option>
+                        <option value="In Stock" <?= $filterStatus === 'In Stock' ? 'selected' : '' ?>>In Stock</option>
+                        <option value="Low Stock" <?= $filterStatus === 'Low Stock' ? 'selected' : '' ?>>Low Stock</option>
+                        <option value="Out of Stock" <?= $filterStatus === 'Out of Stock' ? 'selected' : '' ?>>Out of Stock</option>
+                    </select>
+                </div>
+
+                <div class="filter-field">
+                    <label for="invSort">Sort By</label>
+                    <select id="invSort" name="sort" onchange="this.form.requestSubmit()">
+                        <option value="recent_activity" <?= ($sort === 'recent_activity') ? 'selected' : '' ?>>Recent Stock Activity (Latest Stock In &amp; Out first)</option>
+                        <option value="name_asc" <?= ($sort === 'name_asc') ? 'selected' : '' ?>>Name: A &mdash; Z ↑</option>
+                        <option value="name_desc" <?= ($sort === 'name_desc') ? 'selected' : '' ?>>Name: Z &mdash; A ↓</option>
+                        <option value="newest" <?= ($sort === 'newest') ? 'selected' : '' ?>>Date Added: Newest to Oldest ↓</option>
+                        <option value="oldest" <?= ($sort === 'oldest') ? 'selected' : '' ?>>Date Added: Oldest to Newest ↑</option>
+                    </select>
+                </div>
+
+                <button type="submit" class="btn btn-primary" style="height: 40px;">Filter</button>
+                <a href="inventory.php" class="btn btn-secondary btn-clear-filters" style="height: 40px;">Clear</a>
+            </form>
+
+            <!-- Catalog Table -->
+            <?php if ($canEditInventory || $canDeleteInventory): ?>
+                <div class="inventory-table-toolbar" id="inventoryTableToolbar" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>
+                    <?php if ($canEditInventory): ?><button type="button" class="btn btn-secondary" id="btnEditSelectedItem" disabled <?= $reopenEditModal ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
+                    <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= $reopenDeleteModal ? '' : 'hidden' ?>>Delete Item</button><?php endif; ?>
+                    <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite">Select one item.</span>
+                </div>
+            <?php endif; ?>
+            <div class="table-wrap">
+                <table class="data-table" id="inventoryTable">
+                    <thead>
+                        <tr>
+                            <?php if ($canEditInventory || $canDeleteInventory): ?><th class="inventory-select-column action-column" scope="col"><input type="checkbox" id="selectVisibleInventoryItems" aria-label="Select all inventory items on this page"></th><?php endif; ?>
+                            <th>Item Name</th>
+                            <th>Category</th>
+                            <th class="numeric">Current Stock</th>
+                            <th>Status</th>
+                            <th class="action-column" style="display: flex; align-items: center; justify-content: space-between; white-space: nowrap;">Actions <a href="inventory.php?export=excel" class="btn inventory-download-btn" title="Download all inventory items as an Excel file" aria-label="Download all inventory items as an Excel file" style="height: 30px; padding: 0 10px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; color: #334155;">
+                                <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: block;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg><span>Download</span>
+                            </a></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (empty($pageCatalog)): ?>
+                            <tr>
+                                <td colspan="<?= ($canEditInventory || $canDeleteInventory) ? 6 : 5 ?>" class="empty-state">
+                                    No inventory items found matching your filters.
+                                </td>
+                            </tr>
+                        <?php else: ?>
+                            <?php foreach ($pageCatalog as $it): ?>
+                                <?php
+                                $stockPill = 'status-in-stock';
+                                if ($it['stock_status'] === 'Low Stock') $stockPill = 'status-low-stock';
+                                elseif ($it['stock_status'] === 'Out of Stock') $stockPill = 'status-out-of-stock';
+                                ?>
+                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>">
+                                    <?php if ($canEditInventory || $canDeleteInventory): ?>
+                                        <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && ($deleteFormOld['item_id'] ?? '') === (string)$it['id'])) ? 'checked' : '' ?>></td>
+                                    <?php endif; ?>
+                                    <td>
+                                        <button type="button" class="link-btn open-history-btn item-name-link" data-item-id="<?= (int) $it['id'] ?>" style="background: none; border: none; padding: 0; cursor: pointer; text-align: left; color: var(--primary); font-weight: 600; font-size: 14px;">
+                                            <?= pi_h($it['name']) ?>
+                                        </button>
+                                    </td>
+                                    <td><span class="category-tag"><?= pi_h($it['category']) ?></span></td>
+                                    <td class="numeric"><?= pi_qty($it['current_stock'], $it['unit']) ?></td>
+                                    <td><span class="stock-status-badge <?= $stockPill ?>">
+                                        <?php if ($it['stock_status'] !== 'In Stock'): ?>
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 3h.01"/></svg>
+                                        <?php else: ?>
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>
+                                        <?php endif; ?>
+                                        <?= pi_h($it['stock_status']) ?>
+                                    </span></td>
+                                    <td class="table-actions action-column">
+                                        <?php if ($canStockOut): ?>
+                                            <button type="button" class="inventory-action-btn stock-out-action quick-out-btn" data-item-id="<?= (int) $it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float) $it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float) $it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
+                                                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10m0-9v9H8"/></svg><span>- Out</span>
+                                            </button>
+                                        <?php endif; ?>
+
+                                        <button type="button" class="inventory-action-btn history-action open-history-btn" data-item-id="<?= (int) $it['id'] ?>" title="Price &amp; Movement History">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5m4-1v5l3 2"/></svg><span>History</span>
+                                        </button>
+                                    </td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                    <?php if (!empty($pageCatalog)): ?>
+                    <tfoot>
+                        <tr class="excel-total-row">
+                            <td colspan="<?= ($canEditInventory || $canDeleteInventory) ? 3 : 2 ?>"><strong>TOTAL ITEMS ON PAGE (<?= count($pageCatalog) ?> items)</strong></td>
+                            <td class="numeric"></td>
+                            <td></td>
+                            <td class="action-column"></td>
+                        </tr>
+                    </tfoot>
+                    <?php endif; ?>
+                </table>
+            </div>
+
+            <!-- Pagination Bar -->
+            <div class="pagination-bar">
+                <div class="pagination-info">
+                    <strong><?= number_format($totalFilteredCount) ?></strong> items
+                </div>
+
+                <?php if ($totalPages > 1): ?>
+                    <nav class="pagination-controls" aria-label="Inventory pages">
+                        <?php if ($page > 1): ?>
+                            <a href="<?= getPaginationUrl($page - 1) ?>" class="btn btn-secondary btn-sm">&lsaquo; Previous</a>
+                        <?php else: ?>
+                            <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">&lsaquo; Previous</span>
+                        <?php endif; ?>
+
+                        <?php
+                        $visibleStart = max(1, min($page - 2, $totalPages - 4));
+                        $visibleEnd = min($totalPages, $visibleStart + 4);
+                        if ($visibleStart > 1):
+                        ?>
+                            <a href="<?= getPaginationUrl(1) ?>" class="btn btn-secondary btn-sm">1</a>
+                            <?php if ($visibleStart > 2): ?><span class="pagination-ellipsis" aria-hidden="true">&hellip;</span><?php endif; ?>
+                        <?php endif; ?>
+
+                        <?php for ($p = $visibleStart; $p <= $visibleEnd; $p++): ?>
+                            <?php if ($p === $page): ?>
+                                <span class="btn btn-primary btn-sm" aria-current="page"><?= $p ?></span>
+                            <?php else: ?>
+                                <a href="<?= getPaginationUrl($p) ?>" class="btn btn-secondary btn-sm"><?= $p ?></a>
+                            <?php endif; ?>
+                        <?php endfor; ?>
+
+                        <?php if ($visibleEnd < $totalPages): ?>
+                            <?php if ($visibleEnd < $totalPages - 1): ?><span class="pagination-ellipsis" aria-hidden="true">&hellip;</span><?php endif; ?>
+                            <a href="<?= getPaginationUrl($totalPages) ?>" class="btn btn-secondary btn-sm"><?= $totalPages ?></a>
+                        <?php endif; ?>
+
+                        <?php if ($page < $totalPages): ?>
+                            <a href="<?= getPaginationUrl($page + 1) ?>" class="btn btn-secondary btn-sm">Next &rsaquo;</a>
+                        <?php else: ?>
+                            <span class="btn btn-secondary btn-sm is-disabled" aria-disabled="true">Next &rsaquo;</span>
+                        <?php endif; ?>
+                    </nav>
+                <?php endif; ?>
+
+                <form method="GET" action="inventory.php" class="pagination-size-form">
+                    <input type="hidden" name="search" value="<?= pi_h($search) ?>">
+                    <input type="hidden" name="category" value="<?= pi_h($filterCategory) ?>">
+                    <input type="hidden" name="status" value="<?= pi_h($filterStatus) ?>">
+                    <input type="hidden" name="active_filter" value="<?= pi_h($filterActive) ?>">
+                    <input type="hidden" name="sort" value="<?= pi_h($sort) ?>">
+                    <input type="hidden" name="page" value="1">
+                    <label for="inventoryPerPage">Items per page</label>
+                    <select id="inventoryPerPage" name="per_page" onchange="this.form.submit()">
+                        <option value="10" <?= $perPageChoice === '10' ? 'selected' : '' ?>>10 items</option>
+                        <option value="25" <?= $perPageChoice === '25' ? 'selected' : '' ?>>25 items</option>
+                        <option value="50" <?= $perPageChoice === '50' ? 'selected' : '' ?>>50 items</option>
+                        <option value="100" <?= $perPageChoice === '100' ? 'selected' : '' ?>>100 items</option>
+                        <option value="all" <?= $perPageChoice === 'all' ? 'selected' : '' ?>>All items</option>
+                    </select>
+                </form>
+            </div>
+        </section>
+    </main>
+</div>
+
+<!-- ========================================================================= -->
+<!-- SECTION 3 & 4: ADD NEW INVENTORY ITEM MODAL (+ Add Item)                  -->
+<!-- ========================================================================= -->
+<div class="modal" id="addItemModal" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="POST" action="inventory.php" id="addItemForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="add_item">
+
+            <div class="modal-header">
+                <div>
+                    <h2>+ Add Item to Catalog</h2>
+                </div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+
+            <div class="modal-body">
+                <div class="filter-field" style="margin-bottom: 12px; position: relative;">
+                    <label for="newProdName">Product Name &amp; Specification *</label>
+                    <input type="text" id="newProdName" name="name" placeholder="e.g. Sprite Bottle 1.5 L, Pork standard cut, Fresh Tiger Prawns Grade A" required autocomplete="off">
+                    <div id="addDuplicateWarning" class="catalog-match-list" role="listbox" style="display: none;"></div>
+                </div>
+
+                <div class="filter-field" style="margin-bottom: 12px;">
+                    <label for="newProdCategory">Category *</label>
+                    <select id="newProdCategory" name="category" required>
+                        <?php foreach ($categoriesList as $cat): ?>
+                            <option value="<?= pi_h($cat) ?>"><?= pi_h($cat) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="form-grid-3" style="margin-bottom: 12px;">
+                    <div class="filter-field">
+                        <label for="newProdUnit">Unit of Measure *</label>
+                        <select id="newProdUnit" name="unit" class="unit-selector" required>
+                            <?php foreach (pi_standard_units() as $uKey => $uLabel): ?>
+                                <option value="<?= pi_h($uKey) ?>"><?= pi_h($uLabel) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="custom-unit-wrap" id="newCustomUnitWrap" style="display: none; margin-top: 6px;">
+                            <label for="newCustomUnit">Custom Unit *</label>
+                            <input type="text" id="newCustomUnit" name="custom_unit" placeholder="e.g. tray, bundle, gallon">
+                        </div>
+                    </div>
+                    <div class="filter-field">
+                        <label for="newProdInitQty">Initial Opening Stock</label>
+                        <?php if ($canStockIn): ?>
+                        <input type="number" step="0.001" min="0" id="newProdInitQty" name="initial_quantity" value="0">
+                        <?php else: ?>
+                        <input type="hidden" name="initial_quantity" value="0">
+                        <p class="form-help">Opening stock can be entered by users with stock-in permission.</p>
+                        <?php endif; ?>
+                    </div>
+                    <div class="filter-field">
+                        <label for="newProdMinStock">Minimum Stock Level</label>
+                        <input type="number" step="0.001" min="0" id="newProdMinStock" name="reorder_level" value="0">
+                    </div>
+                </div>
+
+                <div class="filter-field" style="margin-bottom: 12px;">
+                    <label for="newProdRemarks">Remarks / Notes</label>
+                    <input type="text" id="newProdRemarks" name="remarks" placeholder="Optional supplier notes, storage requirements, or vendor brand">
+                </div>
+
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Item</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- EDIT INVENTORY ITEM MODAL                                                 -->
+<!-- ========================================================================= -->
+<?php if ($canEditInventory): ?>
+<div class="modal" id="editItemModal" aria-hidden="true" data-reopen="<?= $reopenEditModal ? 'true' : 'false' ?>">
+    <div class="modal-dialog">
+        <form method="POST" action="inventory.php" id="editItemForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="edit_item">
+            <input type="hidden" name="item_id" id="editItemId" value="<?= pi_h($editFormOld['item_id'] ?? '') ?>">
+
+            <div class="modal-header">
+                <div>
+                    <h2>Edit Inventory Item</h2>
+                    <p><?= $isAdmin ? 'Update product specifications, minimum stock level, or active status.' : 'Administrators manage product specifications and catalog status. Staff may update the minimum stock level and remarks.' ?></p>
+                </div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+
+            <div class="modal-body">
+                <div id="editUnitWarning" class="notice notice-warning" style="display: none; margin-bottom: 12px;">
+                    <strong>Caution:</strong> This item has recorded stock movements. Changing its unit of measurement will not retroactively convert past transactions.
+                </div>
+
+                <div class="filter-field" style="margin-bottom: 12px;">
+                    <label for="editProdName">Product Name *</label>
+                    <input type="text" id="editProdName" name="name" value="<?= pi_h($editFormOld['name'] ?? '') ?>" required <?= !$isAdmin ? 'readonly' : '' ?>>
+                </div>
+
+                <div class="form-grid-2" style="margin-bottom: 12px;">
+                    <div class="filter-field">
+                        <label for="editProdSku">Item Code / SKU</label>
+                        <input type="text" id="editProdSku" name="item_code" value="<?= pi_h($editFormOld['item_code'] ?? '') ?>" readonly style="background: #f8fafc; color: #64748b;">
+                    </div>
+                    <div class="filter-field">
+                        <label for="editProdCategory">Category *</label>
+                        <select id="editProdCategory" name="category" required <?= !$isAdmin ? 'disabled' : '' ?>>
+                            <option value="" disabled <?= empty($editFormOld['category']) ? 'selected' : '' ?>>Choose a category</option>
+                            <?php foreach ($categoriesList as $cat): ?>
+                                <option value="<?= pi_h($cat) ?>" <?= ($editFormOld['category'] ?? '') === $cat ? 'selected' : '' ?>><?= pi_h($cat) ?></option>
+                            <?php endforeach; ?>
+                            <?php if (!empty($editFormOld['category']) && !in_array($editFormOld['category'], $categoriesList, true)): ?>
+                                <option value="<?= pi_h($editFormOld['category']) ?>" selected><?= pi_h($editFormOld['category']) ?></option>
+                            <?php endif; ?>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-grid-3" style="margin-bottom: 12px;">
+                    <div class="filter-field">
+                        <label for="editProdUnit">Unit of Measure *</label>
+                        <select id="editProdUnit" name="unit" class="unit-selector" required <?= !$isAdmin ? 'disabled' : '' ?>>
+                            <?php foreach (pi_standard_units() as $uKey => $uLabel): ?>
+                                <option value="<?= pi_h($uKey) ?>" <?= $editOldUnitChoice === $uKey ? 'selected' : '' ?>><?= pi_h($uLabel) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="custom-unit-wrap" id="editCustomUnitWrap" style="display: none; margin-top: 6px;">
+                            <label for="editCustomUnit">Custom Unit *</label>
+                            <input type="text" id="editCustomUnit" name="custom_unit" value="<?= pi_h($editOldCustomUnit) ?>" placeholder="e.g. tray, bundle" <?= !$isAdmin ? 'disabled' : '' ?>>
+                        </div>
+                    </div>
+                    <div class="filter-field">
+                        <label for="editProdMinStock">Minimum Stock Level</label>
+                        <input type="number" step="0.001" min="0" id="editProdMinStock" name="reorder_level" value="<?= pi_h($editFormOld['reorder_level'] ?? '') ?>">
+                    </div>
+                    <div class="filter-field">
+                        <label for="editProdActive">Catalog Status</label>
+                        <select id="editProdActive" name="active" <?= !$isAdmin ? 'disabled' : '' ?>>
+                            <option value="1" <?= ($editFormOld['active'] ?? '1') === '1' ? 'selected' : '' ?>>Active</option>
+                            <option value="0" <?= ($editFormOld['active'] ?? '') === '0' ? 'selected' : '' ?>>Inactive / Deactivated</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="filter-field" style="margin-bottom: 12px;">
+                    <label for="editProdRemarks">Remarks / Notes</label>
+                    <input type="text" id="editProdRemarks" name="remarks" value="<?= pi_h($editFormOld['remarks'] ?? '') ?>" placeholder="Optional notes">
+                </div>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                <button type="submit" class="btn btn-primary" id="btnSubmitEditItem">Update Item</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<?php if ($canDeleteInventory): ?>
+<div class="modal" id="deleteItemModal" aria-hidden="true" data-reopen="<?= $reopenDeleteModal ? 'true' : 'false' ?>">
+    <div class="modal-dialog">
+        <form method="POST" action="inventory.php" id="deleteItemForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="delete_item">
+            <input type="hidden" name="item_id" id="deleteItemId" value="<?= pi_h($deleteFormOld['item_id'] ?? '') ?>">
+            <input type="hidden" name="item_code" id="deleteItemCode" value="<?= pi_h($deleteFormOld['item_code'] ?? '') ?>">
+            <input type="hidden" name="item_name" id="deleteItemName" value="<?= pi_h($deleteFormOld['item_name'] ?? '') ?>">
+            <div class="modal-header">
+                <div><h2>Delete Inventory Item?</h2></div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p>Are you sure you want to permanently delete this inventory item? This action cannot be undone.</p>
+                <div class="delete-item-summary">
+                    <div><span>Item Code</span><strong id="deleteItemCodeDisplay"><?= pi_h($deleteFormOld['item_code'] ?? '') ?></strong></div>
+                    <div><span>Item Name</span><strong id="deleteItemNameDisplay"><?= pi_h($deleteFormOld['item_name'] ?? '') ?></strong></div>
+                </div>
+                <div id="deleteItemModalError" class="notice notice-error delete-modal-notice" role="alert" style="<?= ($reopenDeleteModal && !empty($deleteModalError)) ? 'display: block;' : 'display: none;' ?> margin-top: 14px; margin-bottom: 0;">
+                    <?= pi_h($deleteModalError ?? '') ?>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                <button type="submit" class="btn btn-danger" id="btnConfirmDeleteItem">Delete Permanently</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<!-- ========================================================================= -->
+<!-- MANUAL STOCK OUT MODAL                                                    -->
+<!-- ========================================================================= -->
+<div class="modal" id="stockOutModal" aria-hidden="true">
+    <div class="modal-dialog stock-movement-dialog">
+        <form method="POST" action="inventory.php" id="stockOutForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="stock_out">
+            <input type="hidden" name="item_id" id="outItemId" value="">
+
+            <div class="stock-modal-header">
+                <div class="stock-modal-brand">
+                    <div class="stock-modal-icon icon-out">
+                        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 5v14M19 12l-7 7-7-7"/>
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="stock-modal-title">Manual Stock Out</h2>
+                    </div>
+                </div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+
+            <div class="modal-body" style="padding: 20px 22px;">
+                <div class="stock-item-summary-card">
+                    <div class="stock-item-info">
+                        <div class="stock-item-kicker">Target Item</div>
+                        <div class="stock-item-name" id="outItemDisplayName">-</div>
+                    </div>
+                    <div class="stock-item-balance">
+                        <div class="stock-item-kicker">Current Stock</div>
+                        <div style="margin-top: 3px;">
+                            <span class="stock-balance-pill" id="outItemCurrentStock">-</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Insufficient Stock Red Warning Box -->
+                <div class="stock-warning-alert" id="outStockWarning" style="display: none;" role="alert">
+                    <div class="stock-warning-icon">
+                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                        </svg>
+                    </div>
+                    <div class="stock-warning-content">
+                        <strong class="stock-warning-title">Insufficient Stock Warning</strong>
+                        <p class="stock-warning-msg" id="outStockWarningMsg">Quantity exceeds available on-hand stock. Negative stock balance is not allowed.</p>
+                    </div>
+                </div>
+
+                <div class="stock-movement-row">
+                    <div class="filter-field">
+                        <label for="outQty">Quantity to Deduct *</label>
+                        <input type="number" step="0.001" min="0.001" id="outQty" name="quantity" placeholder="0.00" required>
+                    </div>
+                    <div class="filter-field">
+                        <label for="outDepartment">Department / Station *</label>
+                        <select id="outDepartment" name="department" required>
+                            <option value="Kitchen">Kitchen</option>
+                            <option value="Bar">Bar</option>
+                            <option value="Housekeeping">Housekeeping</option>
+                            <option value="Maintenance">Maintenance</option>
+                            <option value="Front Desk">Front Desk</option>
+                            <option value="Others">Others</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div id="outCustomDeptWrap" style="display: none; margin-top: 10px;">
+                    <div class="filter-field">
+                        <label for="outCustomDept">Specify Department / Station *</label>
+                        <input type="text" id="outCustomDept" name="custom_department" placeholder="e.g. Poolside, Laundry, Security">
+                    </div>
+                </div>
+
+                <div class="filter-field" style="margin-top: 10px;">
+                    <label for="outRemarks">Remarks / Purpose (Optional)</label>
+                    <input type="text" id="outRemarks" name="remarks" placeholder="e.g. Daily breakfast buffet prep, guest room replenishment">
+                </div>
+            </div>
+
+            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid var(--border);">
+                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                <button type="submit" class="btn btn-stock-confirm-out" id="outSubmitBtn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg> Confirm Stock Out
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- ITEM PURCHASE & MOVEMENT HISTORY MODAL (Dual-Tab)                         -->
+<!-- ========================================================================= -->
+<div class="modal" id="itemHistoryModal" aria-hidden="true">
+    <div class="modal-dialog item-history-dialog">
+        <div class="stock-modal-header">
+            <div class="stock-modal-brand">
+                <div class="stock-modal-icon" style="background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe;">
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>
+                    </svg>
+                </div>
+                <div>
+                    <h2 class="stock-modal-title">Item Price &amp; Movement History</h2>
+                    <p class="stock-modal-subtitle">Audit logs of supplier purchase unit costs and physical inventory movements.</p>
+                </div>
+            </div>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </div>
+
+        <div class="modal-body" id="itemHistoryBody" style="padding: 20px 24px;">
+            <div class="ih-loading-skeleton">
+                <div class="ih-spinner"></div>
+                <div style="font-size: 14px; font-weight: 600; color: #475569;">Loading historical logs...</div>
+            </div>
+        </div>
+
+        <div class="modal-footer" style="padding: 14px 24px; background: #f8fafc; border-top: 1px solid var(--border);">
+            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
+        </div>
+    </div>
+</div>
+
+<!-- ========================================================================= -->
+<!-- INVENTORY REPORTS & STOCK SHEET MODAL                                     -->
+<!-- ========================================================================= -->
+<div class="modal" id="inventoryReportsModal" aria-hidden="true">
+    <div class="modal-dialog modal-wide">
+        <div class="modal-header">
+            <div>
+                <h2>Inventory Reports &amp; Stock Count Sheet</h2>
+                <p>Generate stock count audit sheets for physical reconciliations.</p>
+            </div>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </div>
+
+        <div class="modal-body">
+            <div class="report-filters">
+                <div class="filter-field">
+                    <label for="repCat">Category</label>
+                    <select id="repCat">
+                        <option value="">All Categories</option>
+                        <?php foreach ($categoriesList as $cat): ?>
+                            <option value="<?= pi_h($cat) ?>"><?= pi_h($cat) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="filter-field">
+                    <label for="repStat">Status</label>
+                    <select id="repStat">
+                        <option value="">All Statuses</option>
+                        <option value="In Stock">In Stock</option>
+                        <option value="Low Stock">Low Stock</option>
+                        <option value="Out of Stock">Out of Stock</option>
+                    </select>
+                </div>
+                <button type="button" class="btn btn-primary" id="btnGenInvReport">Generate</button>
+                <button type="button" class="btn btn-secondary" id="btnExportInvCsv">Export CSV</button>
+                <button type="button" class="btn btn-secondary" id="btnPrintInvReport">Print</button>
+            </div>
+
+            <div class="table-wrap">
+                <table class="data-table" id="invReportTable">
+                    <thead>
+                        <tr>
+                            <th>SKU</th>
+                            <th>Product Name</th>
+                            <th>Category</th>
+                            <th>Unit</th>
+                            <th class="numeric">On-Hand Stock</th>
+                            <th class="numeric">Minimum Stock Level</th>
+                            <th class="numeric">Last Cost</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="invReportBody">
+                        <tr><td colspan="8" class="empty-state">Click Generate to load stock report.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
+        </div>
+    </div>
+</div>
+
+<script src="js/plain_report_print.js?v=20261124_03"></script>
+<script src="js/inventory.js?v=20261124_02" defer></script>
+</body>
+</html>

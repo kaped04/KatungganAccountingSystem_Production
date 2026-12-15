@@ -1,0 +1,1047 @@
+/**
+ * Katunggan Cove Resort Management & Accounting System
+ * Styles for Accounting Module: General Ledger, Chart of Accounts, Financial Reports
+ */
+
+/* -------------------------------------------------------------------------
+ * Shared Accounting Slider / Segmented View Control
+ * ------------------------------------------------------------------------- */
+.accounting-slider-container {
+    display: flex;
+    align-items: center;
+    margin-bottom: 24px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+}
+
+.accounting-slider {
+    position: relative;
+    display: inline-flex;
+    background: #eaf1f9;
+    padding: 4px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    gap: 4px;
+    min-width: max-content;
+}
+
+.accounting-slider-btn {
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 20px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--muted);
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    border-radius: 7px;
+    transition: color 0.2s ease;
+    user-select: none;
+    font-family: inherit;
+    text-decoration: none;
+}
+
+.accounting-slider-btn:hover {
+    color: var(--primary);
+}
+
+.accounting-slider-btn.active {
+    color: var(--primary);
+    font-weight: 600;
+}
+
+.accounting-slider-btn svg {
+    flex-shrink: 0;
+    stroke: currentColor;
+}
+
+.accounting-slider-pill {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    z-index: 1;
+    background: #ffffff;
+    border-radius: 7px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), width 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    pointer-events: none;
+}
+
+.accounting-pane {
+    display: none;
+}
+
+.accounting-pane.active {
+    display: block;
+    animation: fadeInPane 0.2s ease-out;
+}
+
+@keyframes fadeInPane {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+/* -------------------------------------------------------------------------
+ * Previous Chart of Accounts & General Ledger Layout
+ * ------------------------------------------------------------------------- */
+.accounting-page { max-width: 100%; }
+.accounting-filter { margin-bottom: 18px; }
+.accounting-filter-form { display:grid; grid-template-columns:repeat(4,minmax(140px,1fr)); gap:12px; align-items:end; }
+.accounting-filter-form label,.mapping-form label,.account-form label { display:grid; gap:6px; color:var(--muted); font-size:12px; }
+.accounting-filter-form input,.accounting-filter-form select,.mapping-form select,.account-form input,.account-form select,.reverse-form textarea { width:100%; min-height:38px; padding:8px 10px; border:1px solid var(--border); border-radius:7px; background:#fff; color:var(--text); font:inherit; }
+.accounting-search { grid-column:span 2; }
+.accounting-filter-actions { display:flex; gap:8px; align-items:center; }
+.accounting-table { min-width:1050px; }
+.accounting-table th { font-size:13px; font-weight:700; }
+.accounting-actions { display:flex; gap:6px; align-items:flex-start; flex-wrap:wrap; }
+.btn.btn-sm { min-height:30px; padding:5px 9px; font-size:11px; }
+.journal-lines { min-width:90px; }
+.journal-lines summary,.reverse-entry summary, details summary { cursor:pointer; color:var(--primary); font-weight:600; }
+.journal-lines[open] { min-width:420px; }
+.journal-lines .table-wrap { margin-top:8px; }
+.reverse-form { position:absolute; z-index:4; right:0; width:min(320px,80vw); padding:12px; background:#fff; border:1px solid var(--border); border-radius:8px; box-shadow:var(--shadow); }
+.reverse-form label { display:grid; gap:5px; font-size:12px; color:var(--muted); }
+.reverse-form textarea { resize:vertical; margin-bottom:8px; }
+.accounting-section { margin-top:18px; }
+.accounting-section .panel-header { align-items:flex-start; }
+.accounting-note { margin:0 0 12px; color:var(--muted); }
+.account-form { display:grid; grid-template-columns:repeat(4,minmax(150px,1fr)); gap:12px; align-items:end; }
+.account-form.account-edit-form { margin-top:10px; padding:12px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; }
+.account-status-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--text); }
+.mapping-table select { min-width:250px; }
+.accounting-empty { padding:28px; text-align:center; color:var(--muted); }
+.accounting-stat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
+.accounting-stat { padding:17px 18px; border:1px solid var(--border); border-radius:10px; background:#fff; box-shadow:var(--shadow); }
+.accounting-stat span { display:block; color:var(--muted); font-size:12px; }
+.accounting-stat strong { display:block; margin-top:4px; color:var(--primary); font:700 21px Poppins,Inter,sans-serif; }
+.report-section { margin:16px 0; }
+.report-section h2 { margin:0; padding:12px 15px; color:var(--primary); background:#f3f7fc; border-bottom:1px solid var(--border); font-size:15px; }
+.report-line { display:grid; grid-template-columns:minmax(220px,1fr) 180px 90px; gap:10px; padding:9px 15px; border-bottom:1px solid #edf1f6; align-items:center; }
+.report-line .numeric { text-align:right; font-variant-numeric:tabular-nums; }
+
+/* Subtotals inside Operating Expenses (TOTAL PAYROLL, TOTAL UTILITIES, TOTAL OTHER OPERATING EXPENSES) */
+.report-line.sub-total {
+    padding: 10px 15px 10px 28px;
+    font-size: 13px;
+    font-weight: 700;
+    background: #f1f5f9;
+    border-top: 1.5px solid #94a3b8;
+    border-bottom: 1.5px solid #cbd5e1;
+    color: #1e293b;
+    margin-top: 2px;
+}
+.report-line.sub-total > span:first-child {
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    color: #334155;
+    text-transform: uppercase;
+    font-size: 12.5px;
+}
+.report-line.sub-total .numeric {
+    font-size: 14px;
+    font-weight: 800;
+    color: #0f172a;
+}
+.report-line.sub-total .percent-col {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #475569;
+}
+
+/* Major Section Totals (TOTAL REVENUE, TOTAL COST OF SERVICES, TOTAL OPERATING EXPENSES) */
+.report-line.total {
+    padding: 12px 15px;
+    font-size: 14px;
+    font-weight: 800;
+    background: #e8eef6;
+    border-top: 2px solid #08306b;
+    border-bottom: 2px solid #08306b;
+    color: #08306b;
+    margin-top: 4px;
+}
+.report-line.total > span:first-child {
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    color: #08306b;
+    text-transform: uppercase;
+}
+.report-line.total .numeric {
+    font-size: 15.5px;
+    font-weight: 800;
+    color: #08306b;
+}
+.report-line.total .percent-col {
+    font-size: 13.5px;
+    font-weight: 800;
+    color: #08306b;
+}
+
+/* Combined Total (4. TOTAL COST & OPERATING EXPENSES) */
+.report-line.cost-opex-total {
+    padding: 13px 15px;
+    font-size: 14.5px;
+    font-weight: 800;
+    background: #e2e8f0;
+    border-top: 2.5px solid #334155;
+    border-bottom: 2.5px solid #334155;
+    color: #0f172a;
+    margin: 18px 0;
+}
+.report-line.cost-opex-total > span:first-child {
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    color: #0f172a;
+    text-transform: uppercase;
+}
+.report-line.cost-opex-total .numeric {
+    font-size: 16px;
+    font-weight: 800;
+    color: #0f172a;
+}
+.report-line.cost-opex-total .percent-col {
+    font-size: 14px;
+    font-weight: 800;
+    color: #0f172a;
+}
+
+/* Grand Total (5. GROSS OPERATING PROFIT - GOP) */
+.report-line.grand-total {
+    padding: 14px 15px;
+    font-size: 15.5px;
+    font-weight: 800;
+    background: #dbeafe;
+    border-top: 3px solid #08306b;
+    border-bottom: 5px double #08306b;
+    color: #08306b;
+    margin: 18px 0 22px;
+}
+.report-line.grand-total > span:first-child {
+    font-weight: 800;
+    font-size: 15.5px;
+    letter-spacing: 0.5px;
+    color: #08306b;
+    text-transform: uppercase;
+}
+.report-line.grand-total .numeric {
+    font-size: 18px;
+    font-weight: 800;
+    color: #08306b;
+}
+.report-line.grand-total .percent-col {
+    font-size: 15px;
+    font-weight: 800;
+    color: #08306b;
+}
+
+.report-period { color:var(--muted); font-size:12px; }
+.report-subsection-header { padding:8px 15px; background:#f8fafc; border-bottom:1px solid #e2e8f0; font-weight:700; font-size:11.5px; color:#475569; text-transform:uppercase; letter-spacing:0.5px; }
+.report-line.sub-line { padding-left: 28px; }
+.report-remark { display:block; font-size:11px; color:var(--muted); font-style:italic; font-weight:400; margin-top:2px; }
+.accounting-warning { padding:12px 14px; border:1px solid #f5d58a; border-radius:8px; color:#854d0e; background:#fffbeb; margin-bottom:16px; }
+.accounting-warning strong { display:block; margin-bottom:3px; }
+.accounting-print-header { display:none; }
+.pnl-print-only { display: none; }
+
+/* Status & Type Pills */
+.status-pill.status-posted {
+    background: #dcfce7;
+    color: #15803d;
+    border: 1px solid #bbf7d0;
+}
+.status-pill.status-draft {
+    background: #fef3c7;
+    color: #b45309;
+    border: 1px solid #fde68a;
+}
+.status-pill.status-cancelled {
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+.type-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+.type-pill.type-asset { background: #e0f2fe; color: #0369a1; }
+.type-pill.type-liability { background: #fef3c7; color: #92400e; }
+.type-pill.type-equity { background: #f3e8ff; color: #6b21a8; }
+.type-pill.type-revenue { background: #dcfce7; color: #15803d; }
+.type-pill.type-expense { background: #fee2e2; color: #b91c1c; }
+
+/* Maintain a stable scrollbar gutter so opening/closing modals never shifts the background layout */
+html {
+    scrollbar-gutter: stable;
+}
+
+html.modal-open,
+body.modal-open {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+}
+
+/* Modals */
+.modal {
+    display: none !important;
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 23, 42, 0.5);
+    backdrop-filter: blur(2px);
+    padding: 20px;
+    overscroll-behavior: contain !important;
+}
+.modal.show {
+    display: flex !important;
+}
+.modal[hidden] {
+    display: none !important;
+}
+.modal-dialog {
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2);
+    width: 100%;
+    max-width: 600px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    overscroll-behavior: contain !important;
+}
+.modal-dialog.modal-lg {
+    max-width: 820px;
+}
+.modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    background: #f8fafc;
+}
+.modal-header h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--primary);
+}
+.modal-close {
+    border: none;
+    background: transparent;
+    font-size: 24px;
+    line-height: 1;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.modal-close:hover {
+    color: var(--text);
+    background: #e2e8f0;
+}
+.modal-body {
+    padding: 20px;
+    overflow-y: auto;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch;
+}
+.modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 14px 20px;
+    border-top: 1px solid var(--border);
+    background: #f8fafc;
+}
+
+/* -------------------------------------------------------------------------
+ * Journal Entry Details Modal Dialog & Modern Styling
+ * ------------------------------------------------------------------------- */
+#journalLinesModal .modal-dialog,
+.modal-journal-dialog {
+    width: min(980px, 95vw) !important;
+    max-width: 980px !important;
+    max-height: 90vh;
+    border-radius: 14px;
+    box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.25);
+    border: 1px solid #cbd5e1;
+}
+
+#journalLinesModal .modal-header {
+    padding: 20px 26px 16px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #ffffff;
+}
+
+.journal-modal-eyebrow {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    font-weight: 700;
+    color: #2563eb;
+    margin-bottom: 4px;
+    font-family: 'Poppins', 'Segoe UI', sans-serif;
+}
+
+.journal-modal-title {
+    margin: 0 0 4px;
+    font-size: 20px;
+    font-weight: 700;
+    color: #08306b;
+    font-family: 'Poppins', 'Segoe UI', sans-serif;
+    letter-spacing: -0.2px;
+}
+
+.journal-modal-subtitle {
+    margin: 0;
+    font-size: 13px;
+    color: #64748b;
+    line-height: 1.4;
+}
+
+#journalLinesModal .modal-body {
+    padding: 22px 26px;
+    max-height: calc(90vh - 140px);
+    overflow-y: auto;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch;
+    background: #ffffff;
+}
+
+/* Metadata Cards Grid */
+.modal-journal-meta {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px 18px;
+    padding: 16px 20px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    margin-bottom: 22px;
+}
+
+.modal-journal-meta-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.modal-journal-meta-item.meta-full-width {
+    grid-column: 1 / -1;
+    padding-top: 10px;
+    border-top: 1px dashed #e2e8f0;
+}
+
+.modal-journal-meta-label {
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: #64748b;
+    font-weight: 600;
+}
+
+.modal-journal-meta-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+    word-break: break-word;
+}
+
+/* Journal Lines Table Styling */
+.journal-lines-table-wrap {
+    width: 100% !important;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    overflow-x: hidden !important;
+    overflow-y: visible;
+    margin-bottom: 18px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    background: #ffffff;
+}
+
+.journal-lines-table {
+    width: 100% !important;
+    max-width: 100% !important;
+    table-layout: fixed !important;
+    border-collapse: collapse;
+    margin: 0 !important;
+}
+
+.journal-lines-table thead th {
+    background: #f1f5f9;
+    color: #08306b;
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    padding: 12px 14px;
+    border-bottom: 1px solid #cbd5e1;
+    white-space: nowrap;
+}
+
+.journal-lines-table thead th.journal-col-desc {
+    white-space: normal;
+}
+
+.journal-lines-table tbody td {
+    padding: 12px 14px;
+    font-size: 13px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #334155;
+    vertical-align: top !important;
+}
+
+.journal-lines-table tbody tr:hover td {
+    background-color: #f8fafc;
+}
+
+.journal-lines-table .journal-col-account {
+    width: 30% !important;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    white-space: normal !important;
+}
+
+.journal-lines-table .journal-col-desc,
+.journal-lines-table td.journal-col-desc {
+    width: 44% !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.45;
+}
+
+.journal-line-desc-text {
+    display: block;
+    width: 100%;
+    white-space: normal !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.45;
+    color: #334155;
+    font-size: 13px;
+}
+
+.journal-lines-table .journal-col-debit {
+    width: 13% !important;
+    min-width: 100px;
+    text-align: right !important;
+    white-space: nowrap !important;
+}
+
+.journal-lines-table .journal-col-credit {
+    width: 13% !important;
+    min-width: 100px;
+    text-align: right !important;
+    white-space: nowrap !important;
+}
+
+.journal-account-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e40af;
+    border-radius: 4px;
+    font-family: 'Poppins', monospace, sans-serif;
+    font-size: 11.5px;
+    font-weight: 700;
+    margin-right: 6px;
+}
+
+.journal-amount-debit {
+    font-weight: 700;
+    color: #08306b;
+    font-variant-numeric: tabular-nums;
+}
+
+.journal-amount-credit {
+    font-weight: 700;
+    color: #0f766e;
+    font-variant-numeric: tabular-nums;
+}
+
+.journal-totals-row th {
+    padding: 12px 16px !important;
+    background: #f8fafc !important;
+    border-top: 2px solid #cbd5e1 !important;
+    border-bottom: 2px solid #cbd5e1 !important;
+    font-size: 14px !important;
+}
+
+.journal-totals-row .numeric {
+    font-size: 14px !important;
+    font-weight: 800 !important;
+    color: #08306b !important;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Balanced / Out of Balance Banner */
+.modal-balance-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.modal-balance-banner.balanced {
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+}
+
+.modal-balance-banner svg {
+    flex-shrink: 0;
+}
+
+/* Journal Entry Table Row Click Hover */
+.journal-entry-row {
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.journal-entry-row:hover > td {
+    background-color: #f0f7ff !important;
+}
+
+.journal-entry-row:hover td strong {
+    color: #2563eb !important;
+}
+
+@media (max-width: 768px) {
+    .modal-journal-meta {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * Clickable Summary Cards & Highlight Target
+ * ------------------------------------------------------------------------- */
+a.summary-card,
+.summary-card.is-clickable {
+    cursor: pointer;
+    text-decoration: none;
+    color: inherit;
+    display: grid;
+    gap: 3px;
+    padding: 16px 18px;
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    background: var(--surface, #ffffff);
+    border: 1px solid var(--border, #eaedf3);
+    border-left: 3px solid var(--primary, #08306b);
+    border-radius: 10px;
+    box-shadow: var(--shadow, 0 1px 3px rgba(15, 23, 42, 0.05));
+    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+    user-select: none;
+}
+
+a.summary-card:hover,
+.summary-card.is-clickable:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.09);
+    border-color: #93c5fd;
+    border-left-color: #2563eb;
+    background: #f8fafc;
+}
+
+.summary-card .summary-value {
+    font-size: clamp(26px, 2.3vw, 30px);
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    font-family: 'Poppins', 'Segoe UI', Arial, sans-serif;
+}
+
+.summary-card .summary-card-view {
+    display: none !important;
+}
+
+.gl-card-target-flash {
+    animation: glTargetPulse 1.8s ease-out;
+}
+
+@keyframes glTargetPulse {
+    0% { outline: 3px solid #3b82f6; background-color: #eff6ff; }
+    50% { outline: 3px solid #93c5fd; background-color: #f8fafc; }
+    100% { outline: 3px solid transparent; background-color: transparent; }
+}
+
+/* Responsive & Print */
+@media(max-width:1050px){
+    .accounting-filter-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .account-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:680px){
+    .accounting-page{padding:20px 14px}
+    .accounting-filter-form,.account-form{grid-template-columns:1fr}
+    .accounting-search{grid-column:auto}
+    .accounting-stat-grid{grid-template-columns:1fr}
+    .report-line{grid-template-columns:minmax(130px,1fr) 120px 60px;padding:8px}
+    .accounting-filter-actions{flex-wrap:wrap}
+}
+/* -------------------------------------------------------------------------
+ * Pagination Bar for Journal Entries
+ * ------------------------------------------------------------------------- */
+.pagination-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    padding: 14px 18px;
+    background: #ffffff;
+    border-top: 1px solid var(--border, #e2e8f0);
+    border-bottom-left-radius: 14px;
+    border-bottom-right-radius: 14px;
+    gap: 12px;
+}
+
+.pagination-info {
+    grid-column: 1;
+    justify-self: start;
+    font-size: 13px;
+    color: var(--muted, #64748b);
+}
+
+.pagination-info strong {
+    color: var(--primary, #08306b);
+}
+
+.pagination-controls {
+    grid-column: 2;
+    justify-self: center;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.pagination-controls .btn {
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    height: 32px;
+    min-width: 32px;
+    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    text-decoration: none;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.pagination-controls .btn-primary {
+    background-color: var(--primary, #08306b);
+    color: #ffffff;
+    border: 1px solid var(--primary, #08306b);
+    cursor: default;
+}
+
+.pagination-controls .btn-secondary {
+    background-color: #ffffff;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    transition: all 0.15s ease;
+}
+
+.pagination-controls .btn-secondary:hover:not(.is-disabled) {
+    background-color: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.pagination-controls .is-disabled {
+    opacity: .45;
+    cursor: not-allowed;
+    pointer-events: none;
+}
+
+.pagination-ellipsis {
+    color: var(--muted, #64748b);
+    padding: 0 4px;
+    font-size: 14px;
+    user-select: none;
+}
+
+.pagination-size-form {
+    grid-column: 3;
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted, #64748b);
+    font-weight: 500;
+}
+
+.pagination-size-form select {
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid var(--border, #cbd5e1);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--text, #1e293b);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.pagination-size-form select:focus {
+    outline: none;
+    border-color: var(--primary, #08306b);
+    box-shadow: 0 0 0 2px rgba(8, 48, 107, 0.15);
+}
+
+@media (max-width: 768px) {
+    .pagination-bar {
+        grid-template-columns: 1fr;
+        justify-items: center;
+        gap: 12px;
+        padding: 12px;
+    }
+
+    .pagination-info,
+    .pagination-controls,
+    .pagination-size-form {
+        grid-column: 1;
+        justify-self: center;
+        text-align: center;
+    }
+
+    .pagination-controls {
+        max-width: 100%;
+        flex-wrap: wrap;
+        justify-content: center;
+    }
+}
+
+@media print{
+    @page { size: auto; margin: 8mm; }
+    *, *::before, *::after { box-shadow: none !important; text-shadow: none !important; }
+    body { background: white !important; color: #0f172a !important; font-size: 8.5pt !important; margin: 0 !important; padding: 0 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+    /* Hide website UI, navigation, sidebar, page titles, controls, filter forms, and KPI summary cards */
+    .sidebar, .shared-app-header, .page-header, .header-actions, .accounting-header,
+    .accounting-slider-container, .accounting-filter, .accounting-actions, .summary-grid,
+    .accounting-section button, .accounting-section form, .journal-lines summary, .reverse-entry,
+    select, input, .pagination, .pagination-bar, .table-footer, .btn, button, .modal, .modal-backdrop,
+    .report-header-banner, .report-section h3, .report-screen-only,
+    .action-column, th.action-column, td.action-column {
+        display: none !important;
+    }
+
+    .page-layout, .main-content { display: block !important; width: 100% !important; margin: 0 !important; padding: 0 !important; }
+    .panel { box-shadow: none !important; border: none !important; margin-bottom: 0 !important; padding: 0 !important; width: 100% !important; }
+    .accounting-page { padding: 0 !important; }
+    .report-paper-container { margin: 0 !important; padding: 0 !important; border: none !important; box-shadow: none !important; background: transparent !important; }
+
+    /* Clean Compact Resort Print Header */
+    .accounting-print-header {
+        display: block !important;
+        border-bottom: 2pt solid #08306b !important;
+        padding-bottom: 4pt !important;
+        margin-bottom: 6pt !important;
+    }
+    .accounting-print-header h2 {
+        font-size: 13pt !important;
+        color: #08306b !important;
+        margin: 0 !important;
+        font-weight: 800 !important;
+        text-transform: uppercase !important;
+    }
+    .accounting-print-header h3 {
+        font-size: 9.5pt !important;
+        color: #334155 !important;
+        margin: 1.5pt 0 0 !important;
+        font-weight: 700 !important;
+        text-transform: uppercase !important;
+    }
+    .accounting-print-header .print-meta {
+        font-size: 7.5pt !important;
+        margin-top: 2pt !important;
+        color: #475569 !important;
+        display: flex !important;
+        gap: 14pt !important;
+    }
+
+    /* Compact Warning in Print */
+    .accounting-warning {
+        padding: 4pt 7pt !important;
+        font-size: 7.5pt !important;
+        margin: 0 0 6pt !important;
+        border: 1pt solid #f5d58a !important;
+        background: #fffbeb !important;
+        color: #854d0e !important;
+        border-radius: 4px !important;
+    }
+    .accounting-warning strong {
+        display: inline !important;
+        margin-right: 4pt !important;
+    }
+
+    /* Excel-style table print formatting */
+    .pnl-print-only {
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+    }
+    table, .excel-print-table, .accounting-table, .data-table {
+        min-width: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        border-collapse: collapse !important;
+        table-layout: auto !important;
+        font-size: 8.5pt !important;
+        word-break: break-word !important;
+        border: 1pt solid #94a3b8 !important;
+        margin: 0 !important;
+    }
+    th, td, .excel-print-table th, .excel-print-table td, .accounting-table th, .accounting-table td {
+        padding: 5pt 7pt !important;
+        border: 1pt solid #cbd5e1 !important;
+        font-size: 8.5pt !important;
+        word-break: break-word !important;
+    }
+    thead th, .excel-print-table thead th, .accounting-table th {
+        background: #f1f5f9 !important;
+        color: #08306b !important;
+        font-size: 8pt !important;
+        text-transform: uppercase !important;
+        font-weight: 700 !important;
+        border-bottom: 1.5pt solid #08306b !important;
+    }
+    .excel-print-table .excel-section-row td {
+        background: #e8eef6 !important;
+        color: #08306b !important;
+        font-weight: 800 !important;
+        font-size: 8.5pt !important;
+        padding: 6pt 7pt !important;
+        border-top: 1.5pt solid #08306b !important;
+        border-bottom: 1pt solid #94a3b8 !important;
+    }
+    .excel-print-table .excel-subsection-row td {
+        background: #f8fafc !important;
+        color: #475569 !important;
+        font-weight: 700 !important;
+        font-size: 8pt !important;
+        padding: 4pt 7pt 4pt 16pt !important;
+    }
+    .excel-print-table .indent-1 {
+        padding-left: 16pt !important;
+    }
+    .excel-print-table .excel-subtotal-row td {
+        background: #f1f5f9 !important;
+        border-top: 1pt solid #94a3b8 !important;
+        border-bottom: 1pt solid #cbd5e1 !important;
+        font-weight: 700 !important;
+    }
+    .excel-print-table .excel-total-row td,
+    .excel-total-row td,
+    tfoot td {
+        background: #e8eef6 !important;
+        border-top: 1.5pt solid #08306b !important;
+        border-bottom: 3.5pt double #08306b !important;
+        font-weight: 800 !important;
+        color: #08306b !important;
+    }
+    .excel-print-table .excel-combined-total-row td {
+        background: #e2e8f0 !important;
+        border-top: 2pt solid #334155 !important;
+        border-bottom: 2pt solid #334155 !important;
+        font-weight: 800 !important;
+        color: #0f172a !important;
+    }
+    .excel-print-table .excel-grand-total-row td {
+        background: #dbeafe !important;
+        border-top: 2.5pt solid #08306b !important;
+        border-bottom: 4.5pt double #08306b !important;
+        font-weight: 800 !important;
+        color: #08306b !important;
+        font-size: 9.5pt !important;
+    }
+    .excel-print-table .excel-spacer-row td {
+        height: 5pt !important;
+        padding: 0 !important;
+        background: #fff !important;
+        border-top: none !important;
+        border-bottom: none !important;
+    }
+    .excel-remark {
+        font-size: 7.5pt !important;
+        margin-top: 1.5pt !important;
+    }
+    .accounting-note {
+        font-size: 8pt !important;
+        margin-top: 6pt !important;
+        color: #475569 !important;
+    }
+    thead { display: table-header-group !important; }
+    tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+}
+.coa-account-type-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 18px;
+    border-bottom: 2px solid var(--border);
+}
+.coa-account-type-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 18px;
+    margin-bottom: -2px;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+.coa-account-type-tab:hover,
+.coa-account-type-tab.active {
+    color: var(--primary);
+}
+.coa-account-type-tab.active {
+    border-bottom-color: var(--primary);
+    font-weight: 600;
+}
+.coa-tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 7px;
+    border-radius: 12px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 10px;
+    font-weight: 600;
+}
+.coa-account-type-tab.active .coa-tab-badge {
+    background: var(--primary-light);
+    color: var(--primary);
+}

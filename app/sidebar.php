@@ -1,0 +1,350 @@
+<?php
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/permissions.php';
+
+$currentPage = basename($_SERVER['PHP_SELF']);
+$currentTab = str_replace('_', '-', trim((string)($_GET['tab'] ?? '')));
+$sidebarUser = isset($pdo) ? auth_current_user($pdo) : null;
+
+$icons = [
+    'waves' => '<path d="M2 6c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 12c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 18c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/>',
+    'layout-dashboard' => '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+    'wallet' => '<path d="M20 8V5a2 2 0 0 0-2-2H5a3 3 0 0 0 0 6h15v10a2 2 0 0 1-2 2H5a3 3 0 0 1-3-3V6"/><path d="M16 14h.01"/>',
+    'shopping-cart' => '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2 3h2l2.4 12.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6L22 8H5"/>',
+    'package' => '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/><path d="m7.5 5.5 9 5"/>',
+    'receipt' => '<path d="M4 3h16v18l-3-2-3 2-2-2-3 2-2-2-3 2V3Z"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+    'book-open' => '<path d="M12 7v14"/><path d="M3 18V5a2 2 0 0 1 2-2h3a4 4 0 0 1 4 4 4 4 0 0 1 4-4h3a2 2 0 0 1 2 2v13h-5a4 4 0 0 0-4 3 4 4 0 0 0-4-3H3Z"/>',
+    'chart' => '<path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-5 5"/>',
+    'file-chart' => '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 17v-3m4 3v-6m4 6v-5"/>',
+    'settings' => '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    'log-out' => '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+];
+
+$menuItems = [
+    [
+        'label' => 'Dashboard',
+        'icon' => 'layout-dashboard',
+        'url' => 'index.php',
+        'file' => 'index.php',
+        'module' => 'Dashboard',
+        'permission' => 'view'
+    ],
+    [
+        'label' => 'Collections & Revenue',
+        'icon' => 'wallet',
+        'url' => 'collections.php',
+        'file' => 'collections.php',
+        'module' => 'Collections & Revenue',
+        'permission' => 'view',
+        'alternate' => 'Daily Sales / Shift Summary'
+    ],
+    [
+        'label' => 'Purchase & Payables',
+        'icon' => 'shopping-cart',
+        'url' => 'purchases.php',
+        'file' => 'purchases.php',
+        'module' => 'Purchase & Payables',
+        'permission' => 'view'
+    ],
+    [
+        'label' => 'Inventory',
+        'icon' => 'package',
+        'url' => 'inventory.php',
+        'file' => 'inventory.php',
+        'module' => 'Inventory',
+        'permission' => 'view'
+    ],
+    [
+        'label' => 'Expenses',
+        'icon' => 'receipt',
+        'url' => 'expenses.php',
+        'file' => 'expenses.php',
+        'module' => 'Expenses',
+        'permission' => 'view'
+    ],
+    [
+        'label' => 'Accounting',
+        'icon' => 'book-open',
+        'url' => 'general_ledger.php?tab=general-ledger',
+        'file' => 'general_ledger.php',
+        'related_files' => ['general_ledger.php', 'chart_of_accounts.php'],
+        'module' => 'General Ledger',
+        'permission' => 'view',
+        'alternate' => 'Chart of Accounts',
+        'exclude_tabs' => ['financial-reports']
+    ],
+    [
+        'label' => 'Financial Reports',
+        'icon' => 'file-chart',
+        'url' => 'general_ledger.php?tab=financial-reports',
+        'file' => 'general_ledger.php',
+        'module' => 'Financial Reports',
+        'permission' => 'view',
+        'active_tab' => 'financial-reports'
+    ],
+];
+?>
+
+<aside class="sidebar">
+    <div class="sidebar-brand">
+        <div class="sidebar-logo">
+            <img src="asset/logo/logo.png" alt="Katunggan Cove Resort logo">
+        </div>
+
+        <div class="sidebar-brand-text">
+            <h2>KATUNGGAN</h2>
+            <span>Accounting Management</span>
+        </div>
+    </div>
+
+    <nav class="sidebar-navigation">
+        <p class="sidebar-section-title">MAIN MENU</p>
+
+        <?php foreach ($menuItems as $item): ?>
+            <?php
+            $canView = $sidebarUser !== null && auth_user_can($pdo, $item['module'], $item['permission']);
+            if (!$canView && !empty($item['alternate']) && $sidebarUser !== null) {
+                if (is_array($item['alternate'])) {
+                    foreach ($item['alternate'] as $alt) {
+                        if (auth_user_can($pdo, $alt, 'view')) {
+                            $canView = true;
+                            break;
+                        }
+                    }
+                } else {
+                    $canView = auth_user_can($pdo, $item['alternate'], 'view');
+                }
+            }
+            if (!$canView) continue;
+            $isActive = !empty($item['related_files'])
+                ? in_array($currentPage, $item['related_files'], true)
+                : ($item['file'] !== '' && $currentPage === $item['file']);
+            if (
+                $isActive
+                && $currentPage === 'general_ledger.php'
+                && !empty($item['exclude_tabs'])
+                && in_array($currentTab, $item['exclude_tabs'], true)
+            ) {
+                $isActive = false;
+            }
+            if (!empty($item['active_tab']) && $currentPage === 'general_ledger.php') {
+                $isActive = $currentTab === $item['active_tab'];
+            }
+            ?>
+
+            <a
+                href="<?= htmlspecialchars($item['url']) ?>"
+                class="sidebar-link <?= $isActive ? 'active' : '' ?>"
+                <?= $item['url'] === '#' ? 'aria-disabled="true"' : '' ?>
+            >
+                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons[$item['icon']] ?></svg>
+                <span><?= htmlspecialchars($item['label']) ?></span>
+            </a>
+        <?php endforeach; ?>
+
+        <p class="sidebar-section-title system-title">SYSTEM</p>
+
+        <?php if ($sidebarUser !== null && strcasecmp((string)$sidebarUser['role'], 'Admin') === 0 && auth_user_can($pdo, 'Settings', 'view') && auth_user_can($pdo, 'User Accounts', 'view')): ?>
+            <a href="settings.php" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>">
+                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
+                <span>Settings & User Accounts</span>
+            </a>
+        <?php elseif ($sidebarUser !== null): ?>
+            <a href="settings.php#section-profile" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>">
+                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
+                <span>My Profile</span>
+            </a>
+        <?php endif; ?>
+    </nav>
+
+    <div class="sidebar-footer">
+        <button type="button" class="sidebar-link save-quit-link" id="openSaveQuitModal">
+            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+            <span>Save &amp; Quit</span>
+        </button>
+        <form method="post" action="logout.php" id="logoutForm">
+            <input type="hidden" name="_auth_csrf" value="<?= htmlspecialchars(auth_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+            <button type="button" class="sidebar-link logout-link" id="openLogoutConfirm">
+                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['log-out'] ?></svg>
+                <span>Logout</span>
+            </button>
+        </form>
+    </div>
+</aside>
+
+<!-- Save & Quit / Logout Confirmation Modal -->
+<div class="modal" id="saveQuitModal" role="dialog" aria-modal="true" aria-labelledby="saveQuitTitle" style="display:none;">
+    <div class="modal-dialog" style="max-width: 520px;">
+        <div class="modal-header">
+            <div>
+                <h2 id="saveQuitTitle">Save &amp; Quit</h2>
+                <p>Protect your records before leaving the system.</p>
+            </div>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body" id="saveQuitBody">
+            <input type="hidden" id="saveQuitCsrf" value="<?= htmlspecialchars(pi_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
+            <div id="sqOptionsPanel">
+                <p style="margin:0 0 16px; font-size:13.5px; color:#475569;">
+                    Choose how you would like to exit the system:
+                </p>
+                <div style="display:flex; flex-direction:column; gap:10px;">
+                    <button type="button" class="btn btn-primary" id="sqBackupQuit" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                        <div style="text-align:left;">
+                            <strong>Backup &amp; Quit</strong>
+                            <div style="font-size:12px; opacity:.8; font-weight:400;">Create a database backup, then safely end your session.</div>
+                        </div>
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="sqBackupOnly" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        <div style="text-align:left;">
+                            <strong>Backup Only</strong>
+                            <div style="font-size:12px; opacity:.8; font-weight:400;">Create a backup without logging out.</div>
+                        </div>
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="sqQuitNoBackup" style="justify-content:flex-start; gap:10px; padding:12px 18px; color:#dc2626;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+                        <div style="text-align:left;">
+                            <strong>Quit Without Backup</strong>
+                            <div style="font-size:12px; opacity:.8; font-weight:400;">Exit the system without creating a backup.</div>
+                        </div>
+                    </button>
+                    <button type="button" class="btn btn-secondary" data-close-modal style="justify-content:center; padding:10px 18px; margin-top:4px;">
+                        Cancel — Return to System
+                    </button>
+                </div>
+            </div>
+            <div id="sqProgressPanel" style="display:none; text-align:center; padding:24px 0;">
+                <div class="sq-spinner" style="margin:0 auto 16px; width:40px; height:40px; border:3px solid #e2e8f0; border-top-color:#0369a1; border-radius:50%; animation:sqSpin 0.8s linear infinite;"></div>
+                <p style="font-weight:600; font-size:15px; margin:0 0 6px;" id="sqProgressTitle">Creating Backup...</p>
+                <p style="font-size:13px; color:#64748b; margin:0;" id="sqProgressDetail">Please wait while the database is being backed up.</p>
+            </div>
+            <div id="sqResultPanel" style="display:none; padding:8px 0;">
+                <div id="sqResultContent"></div>
+                <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:16px;" id="sqResultActions"></div>
+            </div>
+        </div>
+    </div>
+</div>
+<style>
+@keyframes sqSpin { to { transform: rotate(360deg); } }
+.save-quit-link { background: none; border: none; cursor: pointer; width: 100%; text-align: left; }
+.save-quit-link svg { stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+<script>
+(function() {
+    var sqModal = document.getElementById('saveQuitModal');
+    var logoutForm = document.getElementById('logoutForm');
+    var sqOptions = document.getElementById('sqOptionsPanel');
+    var sqProgress = document.getElementById('sqProgressPanel');
+    var sqResult = document.getElementById('sqResultPanel');
+    var sqResultContent = document.getElementById('sqResultContent');
+    var sqResultActions = document.getElementById('sqResultActions');
+
+    function showModal() {
+        if (!sqModal) return;
+        sqOptions.style.display = '';
+        sqProgress.style.display = 'none';
+        sqResult.style.display = 'none';
+        sqModal.style.display = 'flex';
+        sqModal.classList.add('show');
+        sqModal.setAttribute('aria-hidden', 'false');
+    }
+    function closeModal() {
+        if (!sqModal) return;
+        sqModal.classList.remove('show');
+        sqModal.setAttribute('aria-hidden', 'true');
+        sqModal.style.display = 'none';
+    }
+    function showProgress(title, detail) {
+        sqOptions.style.display = 'none';
+        sqResult.style.display = 'none';
+        sqProgress.style.display = '';
+        document.getElementById('sqProgressTitle').textContent = title;
+        document.getElementById('sqProgressDetail').textContent = detail;
+    }
+    function showResult(html, actions) {
+        sqOptions.style.display = 'none';
+        sqProgress.style.display = 'none';
+        sqResult.style.display = '';
+        sqResultContent.innerHTML = html;
+        sqResultActions.innerHTML = actions;
+    }
+    function doLogout() {
+        if (logoutForm) logoutForm.submit();
+    }
+    function runBackup(thenLogout) {
+        showProgress(
+            thenLogout ? 'Backing Up & Quitting...' : 'Creating Backup...',
+            'Please wait while the database is being backed up. Do not close this window.'
+        );
+        var csrfInput = document.getElementById('saveQuitCsrf');
+        var csrf = csrfInput ? csrfInput.value : '';
+        var fd = new FormData();
+        fd.append('action', 'ajax_backup');
+        fd.append('_csrf', csrf);
+        fetch('settings.php', { method: 'POST', body: fd })
+            .then(function(r) { return r.json(); })
+            .then(function(data) {
+                if (data.success) {
+                    var sizeKb = data.file_size ? (data.file_size / 1024).toFixed(1) : '?';
+                    var html = '<div style="background:#dcfce7; border:1.5px solid #22c55e; border-radius:10px; padding:14px 18px; color:#166534;">'
+                        + '<strong style="font-size:15px;">✓ Backup Completed Successfully</strong>'
+                        + '<div style="margin-top:8px; font-size:13px; color:#15803d;">'
+                        + '<div>File: <strong>' + (data.file_name || 'backup.sql') + '</strong></div>'
+                        + '<div>Size: ' + sizeKb + ' KB &middot; ' + (data.tables_count || '?') + ' tables &middot; ' + (data.records_count || '?') + ' records</div>'
+                        + '</div></div>';
+                    if (data.download_url) {
+                        html += '<div style="margin-top:10px; font-size:12.5px; color:#475569;">Backup saved to server storage. <a href="' + data.download_url + '" style="color:#0369a1; text-decoration:underline;">Download a copy</a></div>';
+                    }
+                    var actions = '';
+                    if (thenLogout) {
+                        actions = '<button type="button" class="btn btn-primary" onclick="document.getElementById(\'logoutForm\').submit();">Quit Now</button>';
+                    } else {
+                        actions = '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'saveQuitModal\').style.display=\'none\';">Close</button>';
+                    }
+                    showResult(html, actions);
+                    if (thenLogout) {
+                        setTimeout(doLogout, 2000);
+                    }
+                } else {
+                    var html = '<div style="background:#fee2e2; border:1.5px solid #ef4444; border-radius:10px; padding:14px 18px; color:#991b1b;">'
+                        + '<strong style="font-size:15px;">✗ Backup Failed</strong>'
+                        + '<div style="margin-top:8px; font-size:13px;">' + (data.error || 'An unknown error occurred.') + '</div>'
+                        + '</div>';
+                    var actions = '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'sqOptionsPanel\').style.display=\'\'; document.getElementById(\'sqResultPanel\').style.display=\'none\';">Try Again</button>'
+                        + '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'saveQuitModal\').style.display=\'none\';">Close</button>';
+                    showResult(html, actions);
+                }
+            })
+            .catch(function(err) {
+                var html = '<div style="background:#fee2e2; border:1.5px solid #ef4444; border-radius:10px; padding:14px 18px; color:#991b1b;">'
+                    + '<strong>✗ Connection Error</strong>'
+                    + '<div style="margin-top:6px; font-size:13px;">Unable to reach the server: ' + err.message + '</div></div>';
+                var actions = '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'sqOptionsPanel\').style.display=\'\'; document.getElementById(\'sqResultPanel\').style.display=\'none\';">Try Again</button>';
+                showResult(html, actions);
+            });
+    }
+
+    document.getElementById('openSaveQuitModal')?.addEventListener('click', showModal);
+    document.getElementById('openLogoutConfirm')?.addEventListener('click', showModal);
+    document.getElementById('sqBackupQuit')?.addEventListener('click', function() { runBackup(true); });
+    document.getElementById('sqBackupOnly')?.addEventListener('click', function() { runBackup(false); });
+    document.getElementById('sqQuitNoBackup')?.addEventListener('click', function() {
+        showResult(
+            '<div style="background:#fef3c7; border:1.5px solid #f59e0b; border-radius:10px; padding:14px 18px; color:#92400e;"><strong>Are you sure?</strong><div style="font-size:13px; margin-top:6px;">You will exit the system without creating a backup. Any recent changes will still be saved in the database, but no backup file will be created.</div></div>',
+            '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'sqOptionsPanel\').style.display=\'\'; document.getElementById(\'sqResultPanel\').style.display=\'none\';">Go Back</button>'
+            + '<button type="button" class="btn btn-primary" style="background:#dc2626; border-color:#dc2626;" onclick="document.getElementById(\'logoutForm\').submit();">Yes, Quit Without Backup</button>'
+        );
+    });
+
+    sqModal?.addEventListener('click', function(e) { if (e.target === sqModal) closeModal(); });
+    sqModal?.querySelectorAll('[data-close-modal]').forEach(function(btn) {
+        btn.addEventListener('click', closeModal);
+    });
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape' && sqModal?.classList.contains('show')) closeModal();
+    });
+})();
+</script>

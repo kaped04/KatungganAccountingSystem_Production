@@ -1,0 +1,414 @@
+<?php
+
+declare(strict_types=1);
+
+const AUTH_DEFAULT_TEMP_PASSWORD = 'user123';
+
+function auth_default_temporary_password(): string
+{
+    return AUTH_DEFAULT_TEMP_PASSWORD;
+}
+
+if (date_default_timezone_get() !== 'Asia/Manila') {
+    date_default_timezone_set('Asia/Manila');
+}
+
+/**
+ * Retrieve the security configuration array.
+ */
+function auth_security_config(): array
+{
+    static $config = null;
+    if ($config !== null) {
+        return $config;
+    }
+
+    $configFile = __DIR__ . '/config.php';
+    if (is_file($configFile)) {
+        $loaded = require $configFile;
+        if (is_array($loaded) && isset($loaded['security']) && is_array($loaded['security'])) {
+            $config = $loaded['security'];
+            return $config;
+        }
+    }
+
+    $config = [
+        'trusted_proxies' => [],
+        'force_https' => false,
+    ];
+    return $config;
+}
+
+/**
+ * Check if a client IP address matches an explicitly configured trusted proxy or CIDR range.
+ */
+function auth_ip_matches_trusted_proxy(string $clientIp, array $trustedProxies): bool
+{
+    $clientIp = trim($clientIp);
+    if (!filter_var($clientIp, FILTER_VALIDATE_IP)) {
+        return false;
+    }
+
+    $clientIsIpv6 = (bool)filter_var($clientIp, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6);
+    $clientPton = inet_pton($clientIp);
+
+    foreach ($trustedProxies as $trusted) {
+        $trusted = trim((string)$trusted);
+        if ($trusted === '') {
+            continue;
+        }
+
+        // 1. Exact IP match
+        if ($clientIp === $trusted) {
+            return true;
+        }
+
+        // 2. CIDR subnet match
+        if (strpos($trusted, '/') !== false) {
+            [$subnet, $maskStr] = explode('/', $trusted, 2);
+            $subnet = trim($subnet);
+            $mask = filter_var(trim($maskStr), FILTER_VALIDATE_INT);
+            if ($mask === false) {
+                continue;
+            }
+
+            if (!$clientIsIpv6 && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                if ($mask >= 0 && $mask <= 32) {
+                    if ($mask === 0) {
+                        return true;
+                    }
+                    $ipLong = ip2long($clientIp);
+                    $subnetLong = ip2long($subnet);
+                    $maskLong = ~((1 << (32 - $mask)) - 1);
+                    if (($ipLong & $maskLong) === ($subnetLong & $maskLong)) {
+                        return true;
+                    }
+                }
+            } elseif ($clientIsIpv6 && filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                if ($mask >= 0 && $mask <= 128) {
+                    $subnetPton = inet_pton($subnet);
+                    if ($subnetPton === false || $clientPton === false) {
+                        continue;
+                    }
+                    $fullBytes = intdiv($mask, 8);
+                    $remainingBits = $mask % 8;
+
+                    if ($fullBytes > 0 && substr($clientPton, 0, $fullBytes) !== substr($subnetPton, 0, $fullBytes)) {
+                        continue;
+                    }
+                    if ($remainingBits > 0) {
+                        $clientByte = ord($clientPton[$fullBytes]);
+                        $subnetByte = ord($subnetPton[$fullBytes]);
+                        $bitmask = (0xFF << (8 - $remainingBits)) & 0xFF;
+                        if (($clientByte & $bitmask) !== ($subnetByte & $bitmask)) {
+                            continue;
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Determine whether the current request is over HTTPS.
+ *
+ * 1. Detects direct HTTPS connections via server indicators ($_SERVER['HTTPS'], $_SERVER['SERVER_PORT'] == 443).
+ * 2. Supports an explicitly configured FORCE_HTTPS setting (via config or environment).
+ * 3. Supports reverse-proxy HTTPS detection using HTTP_X_FORWARDED_PROTO or HTTP_X_FORWARDED_SSL,
+ *    but ONLY when REMOTE_ADDR matches an explicitly configured trusted proxy.
+ * 4. Ignores forwarded HTTPS headers from untrusted clients.
+ * 5. Never assumes that a proxy is trusted merely because its address is localhost.
+ */
+function auth_is_https(?array $securityConfig = null): bool
+{
+    // 1. Direct HTTPS connection indicators
+    if (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== '' && strtolower((string)$_SERVER['HTTPS']) !== 'off') {
+        return true;
+    }
+    if (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443) {
+        return true;
+    }
+
+    // 2. Explicit FORCE_HTTPS setting (via environment or config)
+    $envForce = getenv('FORCE_HTTPS');
+    if ($envForce !== false && in_array(strtolower(trim($envForce)), ['1', 'true', 'on', 'yes'], true)) {
+        return true;
+    }
+
+    $config = $securityConfig ?? auth_security_config();
+    if (!empty($config['force_https'])) {
+        return true;
+    }
+
+    // 3. Reverse-proxy forwarded headers (ONLY when REMOTE_ADDR matches an explicitly configured trusted proxy)
+    $trustedProxies = (array)($config['trusted_proxies'] ?? []);
+    if (!empty($trustedProxies)) {
+        $remoteAddr = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($remoteAddr !== '' && auth_ip_matches_trusted_proxy($remoteAddr, $trustedProxies)) {
+            // Check HTTP_X_FORWARDED_PROTO (e.g. 'https' or comma-separated 'https, ...')
+            if (isset($_SERVER['HTTP_X_FORWARDED_PROTO'])) {
+                $protos = explode(',', (string)$_SERVER['HTTP_X_FORWARDED_PROTO']);
+                $firstProto = strtolower(trim($protos[0] ?? ''));
+                if ($firstProto === 'https') {
+                    return true;
+                }
+            }
+            // Check HTTP_X_FORWARDED_SSL (e.g. 'on')
+            if (isset($_SERVER['HTTP_X_FORWARDED_SSL']) && strtolower(trim((string)$_SERVER['HTTP_X_FORWARDED_SSL'])) === 'on') {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Check whether the current request host is a local development environment.
+ */
+function auth_is_localhost(): bool
+{
+    $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+    return (bool)preg_match('/^(localhost|127\.0\.0\.1)(:\d+)?$/i', $host);
+}
+
+/**
+ * Guard against HTTPS redirect bypass from untrusted clients sending forged proxy headers.
+ *
+ * If an untrusted direct visitor accesses the application over plain HTTP on a production domain
+ * and sends a forged X-Forwarded-Proto: https header, Apache's .htaccess rule (which allows
+ * reverse proxies) will be bypassed. This function detects that condition and issues a 301
+ * redirect to HTTPS, closing the bypass loophole without breaking reverse proxies or localhost.
+ */
+function auth_guard_https_redirect(?array $securityConfig = null, bool $exitOnRedirect = true): bool
+{
+    // Never enforce on local development environments (localhost, 127.0.0.1)
+    if (auth_is_localhost()) {
+        return false;
+    }
+
+    // If already verified as HTTPS (direct SSL, verified trusted proxy, or force_https), no redirect needed
+    if (auth_is_https($securityConfig)) {
+        return false;
+    }
+
+    // Detect if client sent forwarded proxy headers from an untrusted client
+    $hasForwardedHeader = isset($_SERVER['HTTP_X_FORWARDED_PROTO'])
+        || isset($_SERVER['HTTP_X_FORWARDED_SSL'])
+        || isset($_SERVER['HTTP_X_FORWARDED_HOST'])
+        || isset($_SERVER['HTTP_FORWARDED']);
+
+    $config = $securityConfig ?? auth_security_config();
+    $shouldRedirect = $hasForwardedHeader || !empty($config['force_https']);
+
+    if ($shouldRedirect) {
+        $host = (string)($_SERVER['HTTP_HOST'] ?? 'localhost');
+        $cleanHost = preg_replace('/:\d+$/', '', $host);
+        $uri = (string)($_SERVER['REQUEST_URI'] ?? '/');
+        if (!headers_sent()) {
+            header('Location: https://' . $cleanHost . $uri, true, 301);
+        }
+        if ($exitOnRedirect) {
+            exit;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+/** Start the shared application session before any page output. */
+function auth_start_session(): void
+{
+    auth_guard_https_redirect();
+
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        return;
+    }
+
+    $https = auth_is_https();
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'secure' => $https,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    session_start();
+}
+
+auth_start_session();
+
+/** Remove identity keys from pre-shared-login sessions so they cannot authenticate. */
+function auth_clear_identity(): void
+{
+    foreach ([
+        'auth_user_id', 'auth_username', 'user_id', 'user_name', 'user_role', 'user_profile_photo', 'role_id',
+        'pi_user_name', 'pi_user_role', 'expenses_previous_identity', 'auth_pwd_token', 'must_change_password',
+    ] as $key) {
+        unset($_SESSION[$key]);
+    }
+}
+
+/** Load and refresh the active user's identity and role from the database. */
+function auth_current_user(PDO $pdo): ?array
+{
+    $userId = filter_var($_SESSION['auth_user_id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$userId || (int)($_SESSION['user_id'] ?? 0) !== (int)$userId) {
+        auth_clear_identity();
+        return null;
+    }
+
+    $stmt = $pdo->prepare(
+        "SELECT u.id, u.username, u.full_name, u.password_hash, u.profile_photo_path, u.role_id, u.status, u.must_change_password, r.name AS role_name
+         FROM app_users u
+         JOIN app_roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.status = 'Active'
+         LIMIT 1"
+    );
+    $stmt->execute([(int)$userId]);
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$user) {
+        auth_clear_identity();
+        return null;
+    }
+
+    // Invalidate session if user's password was changed or reset by admin after this session was created
+    $expectedHashToken = substr(hash('sha256', (string)$user['password_hash']), 0, 16);
+    if (isset($_SESSION['auth_pwd_token']) && !hash_equals($_SESSION['auth_pwd_token'], $expectedHashToken)) {
+        auth_clear_identity();
+        return null;
+    }
+    $_SESSION['auth_pwd_token'] = $expectedHashToken;
+
+    // Never trust the role name or role ID retained in a session.
+    $_SESSION['auth_user_id'] = (int)$user['id'];
+    $_SESSION['auth_username'] = (string)$user['username'];
+    $_SESSION['user_id'] = (int)$user['id'];
+    $_SESSION['user_name'] = (string)$user['full_name'];
+    $_SESSION['user_role'] = (string)$user['role_name'];
+    $_SESSION['user_profile_photo'] = $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null;
+    $_SESSION['role_id'] = (int)$user['role_id'];
+    $_SESSION['must_change_password'] = !empty($user['must_change_password']);
+
+    return [
+        'id' => (int)$user['id'],
+        'user_id' => (int)$user['id'],
+        'username' => (string)$user['username'],
+        'name' => (string)$user['full_name'],
+        'role' => (string)$user['role_name'],
+        'role_id' => (int)$user['role_id'],
+        'profile_photo_path' => $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null,
+        'must_change_password' => !empty($user['must_change_password']),
+    ];
+}
+
+function auth_safe_redirect_target(?string $target, string $fallback = 'index.php'): string
+{
+    $allowedFallbacks = ['index.php', 'collections.php', 'purchases.php', 'inventory.php', 'expenses.php', 'settings.php', 'change_password.php'];
+    if (!in_array($fallback, $allowedFallbacks, true)) {
+        $fallback = 'index.php';
+    }
+    if ($target === null || $target === '' || str_contains($target, "\r") || str_contains($target, "\n")) {
+        return $fallback;
+    }
+
+    $parts = parse_url($target);
+    $path = is_array($parts) ? (string)($parts['path'] ?? '') : '';
+    $allowed = array_merge($allowedFallbacks, ['daily_sales_reports.php']);
+    $publicDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR;
+    if (
+        $path === '' ||
+        str_contains($path, '/') ||
+        str_contains($path, '\\') ||
+        !in_array($path, $allowed, true) ||
+        in_array($path, ['login.php', 'logout.php'], true) ||
+        !is_file($publicDir . $path)
+    ) {
+        return $fallback;
+    }
+
+    return $path . (isset($parts['query']) ? '?' . $parts['query'] : '');
+}
+
+function auth_require_login(PDO $pdo): array
+{
+    $user = auth_current_user($pdo);
+    if ($user !== null) {
+        // Enforce mandatory password change on first login / after reset
+        if (!empty($user['must_change_password'])) {
+            $currentScript = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
+            if (!in_array($currentScript, ['change_password.php', 'logout.php'], true)) {
+                if (isset($_GET['api']) || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+                    http_response_code(403);
+                    header('Content-Type: application/json; charset=UTF-8');
+                    echo json_encode([
+                        'error' => 'You must change your temporary password before accessing the system.',
+                        'must_change_password' => true,
+                    ]);
+                    exit;
+                }
+                header('Location: change_password.php');
+                exit;
+            }
+        }
+        return $user;
+    }
+
+    if (isset($_GET['api']) || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+        http_response_code(401);
+        header('Content-Type: application/json; charset=UTF-8');
+        echo json_encode(['error' => 'Please sign in to continue.']);
+        exit;
+    }
+
+    $next = basename((string)($_SERVER['SCRIPT_NAME'] ?? 'index.php'));
+    if (!in_array($next, ['index.php', 'collections.php', 'purchases.php', 'inventory.php', 'expenses.php', 'settings.php'], true)) {
+        $next = 'index.php';
+    }
+    header('Location: login.php?next=' . rawurlencode($next));
+    exit;
+}
+
+function auth_csrf_token(): string
+{
+    if (empty($_SESSION['auth_csrf_token'])) {
+        $_SESSION['auth_csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return (string)$_SESSION['auth_csrf_token'];
+}
+
+function auth_verify_csrf(): void
+{
+    $expected = (string)($_SESSION['auth_csrf_token'] ?? '');
+    $submitted = (string)($_POST['_auth_csrf'] ?? '');
+    if ($expected === '' || !hash_equals($expected, $submitted)) {
+        http_response_code(403);
+        exit('Security check failed. Reload the page and try again.');
+    }
+}
+
+/** Check whether a temporary lockout timestamp is currently active. */
+function auth_is_user_locked_out(?string $lockedUntil): bool
+{
+    if ($lockedUntil === null || trim($lockedUntil) === '') {
+        return false;
+    }
+    $ts = strtotime($lockedUntil);
+    return $ts !== false && $ts > time();
+}
+
+/** Return remaining lockout minutes (minimum 1 if locked, 0 if expired or not locked). */
+function auth_lockout_remaining_minutes(?string $lockedUntil): int
+{
+    if (!auth_is_user_locked_out($lockedUntil)) {
+        return 0;
+    }
+    $diffSeconds = strtotime((string)$lockedUntil) - time();
+    return (int)max(1, (int)ceil($diffSeconds / 60));
+}
+

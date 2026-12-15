@@ -1,0 +1,1146 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/auth.php';
+
+/** Small shared helpers for the General Ledger pages and source workflows. */
+function gl_h(mixed $value): string
+{
+    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
+}
+
+function gl_money(float|string|int $value): string
+{
+    return '₱' . number_format((float)$value, 2);
+}
+
+function gl_tables_ready(PDO $pdo): bool
+{
+    try {
+        foreach (['chart_of_accounts', 'journal_entries', 'journal_entry_lines', 'accounting_category_mappings'] as $table) {
+            $statement = $pdo->prepare('SHOW TABLES LIKE ?');
+            $statement->execute([$table]);
+            if (!$statement->fetchColumn()) return false;
+        }
+        return true;
+    } catch (Throwable) {
+        return false;
+    }
+}
+
+function gl_actor(array $user): string
+{
+    return mb_substr(trim((string)($user['name'] ?? 'User')) . ' [' . trim((string)($user['role'] ?? '')) . ']', 0, 100);
+}
+
+/** Create a unique, unposted queue entry only for a source record created now. */
+function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, string $date, string $description, array $user, ?string $customSourceKey = null): int
+{
+    $allowedSources = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions'];
+    if (!in_array($sourceTable, $allowedSources, true) || $sourceId < 1) {
+        throw new InvalidArgumentException('Invalid General Ledger source.');
+    }
+
+    $sourceKeyMap = [
+        'collections' => 'collection:' . $sourceId,
+        'expenses' => 'expense:' . $sourceId,
+        'supplier_invoices' => 'supplier_invoice:' . $sourceId,
+        'supplier_payments' => 'supplier_payment:' . $sourceId,
+        'guest_deposits' => 'guest_deposit:' . $sourceId,
+        'stock_receipts' => 'stock_receipt:' . $sourceId,
+        'stock_movements' => 'stock_movement:' . $sourceId,
+        'grni_resolutions' => 'grni_resolution:' . $sourceId,
+    ];
+    $sourceKey = $customSourceKey ?? ($sourceKeyMap[$sourceTable] ?? ($sourceTable . ':' . $sourceId));
+
+    // Idempotency: If a journal draft or entry already exists for this source key, return it.
+    $checkStmt = $pdo->prepare('SELECT id, status FROM journal_entries WHERE source_key = ? LIMIT 1');
+    $checkStmt->execute([$sourceKey]);
+    $existing = $checkStmt->fetch(PDO::FETCH_ASSOC);
+    if ($existing) {
+        return (int)$existing['id'];
+    }
+
+    $moduleMap = [
+        'collections' => 'Collections',
+        'expenses' => 'Expenses',
+        'supplier_invoices' => 'Purchases',
+        'supplier_payments' => 'Purchases',
+        'guest_deposits' => 'Guest Deposits',
+        'stock_receipts' => 'Purchases',
+        'stock_movements' => 'Inventory',
+        'grni_resolutions' => 'Purchases',
+    ];
+    $prefixMap = [
+        'collections' => 'D-C-',
+        'expenses' => 'D-E-',
+        'supplier_invoices' => 'D-SI-',
+        'supplier_payments' => 'D-SP-',
+        'guest_deposits' => 'D-GD-',
+        'stock_receipts' => 'D-SR-',
+        'stock_movements' => 'D-SM-',
+        'grni_resolutions' => 'D-GR-',
+    ];
+
+    $sourceModule = $moduleMap[$sourceTable] ?? 'General Ledger';
+    $prefix = $prefixMap[$sourceTable] ?? 'D-';
+
+    $stmt = $pdo->prepare(
+        "INSERT INTO journal_entries
+            (entry_number, entry_date, description, source_module, source_table, source_id, source_key, status, created_by)
+         VALUES (:entry_number, :entry_date, :description, :source_module, :source_table, :source_id, :source_key, 'Draft', :created_by)"
+    );
+    $stmt->execute([
+        ':entry_number' => $prefix . $sourceId,
+        ':entry_date' => $date,
+        ':description' => mb_substr($description, 0, 500),
+        ':source_module' => $sourceModule,
+        ':source_table' => $sourceTable,
+        ':source_id' => $sourceId,
+        ':source_key' => $sourceKey,
+        ':created_by' => gl_actor($user),
+    ]);
+    $id = (int)$pdo->lastInsertId();
+    $number = sprintf('JE-%06d', $id);
+    $pdo->prepare('UPDATE journal_entries SET entry_number=? WHERE id=?')->execute([$number, $id]);
+    if (function_exists('pi_audit')) pi_audit($pdo, 'Create Journal Draft', 'journal_entries', $id, ['source_table' => $sourceTable, 'source_id' => $sourceId, 'source_key' => $sourceKey], gl_actor($user));
+    return $id;
+}
+
+function gl_active_mapping(PDO $pdo, string $module, string $category, string $role, string $expectedType): array
+{
+    $stmt = $pdo->prepare(
+        'SELECT m.account_id, c.account_code, c.account_name, c.account_type, c.report_group, c.is_active
+         FROM accounting_category_mappings m
+         JOIN chart_of_accounts c ON c.id=m.account_id
+         WHERE m.module_name=? AND m.transaction_category=? AND m.account_role=? AND m.is_active=1
+         LIMIT 1'
+    );
+    $stmt->execute([$module, $category, $role]);
+    $mapping = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$mapping || !(int)$mapping['is_active']) {
+        // Fallback to standard default accounts if no custom mapping is configured yet
+        $defaultCodes = [
+            'Collections Payment|Cash|ASSET' => '1000',
+            'Collections Payment|Card|ASSET' => '1020',
+            'Collections Payment|Online|ASSET' => '1030',
+            'Collections Payment|Bank Transfer|ASSET' => '1010',
+            'Collections|Guest Deposit|LIABILITY' => '2020',
+            'Expenses Payment|Cash|ASSET' => '1000',
+            'Expenses Payment|Bank Transfer|ASSET' => '1010',
+            'Expenses Payment|Check|ASSET' => '1010',
+            'Expenses Payment|GCash|ASSET' => '1030',
+            'Expenses Payment|Credit Card|LIABILITY' => '2000',
+            // Purchases & Payables (Option C GRNI)
+            'Purchases|Supplier Invoice|LIABILITY' => '2000',
+            'Purchases|Inventory Recognition|ASSET' => '1200',
+            'Purchases|Goods Receipt GRNI|LIABILITY' => '2030',
+            'Purchases|GRNI Clearing|LIABILITY' => '2030',
+            'Purchases|Inventory Price Variance|ASSET' => '1200',
+            'Purchases|Direct Purchase GRNI|LIABILITY' => '2030',
+            'Purchases|Supplier Payment|LIABILITY' => '2000',
+            'Purchases Payment|Cash|ASSET' => '1000',
+            'Purchases Payment|Card|ASSET' => '1020',
+            'Purchases Payment|Online|ASSET' => '1030',
+            'Purchases Payment|GCash|ASSET' => '1030',
+            'Purchases Payment|Bank Transfer|ASSET' => '1010',
+            'Purchases Payment|Check|ASSET' => '1010',
+            'Purchases Payment|Other|ASSET' => '1000',
+            // Inventory Stock Out Departmental COS/OPEX Mappings
+            'Inventory Stock Out|Kitchen|COS' => '5000',
+            'Inventory Stock Out|Bar|COS' => '5010',
+            'Inventory Stock Out|Housekeeping|COS' => '5020',
+            'Inventory Stock Out|Cafe|COS' => '5030',
+            'Inventory Stock Out|Souvenirs|COS' => '5040',
+            'Inventory Stock Out|Souvenir|COS' => '5040',
+            'Inventory Stock Out|Tour|COS' => '5050',
+            'Inventory Stock Out|Transportation|COS' => '5050',
+            'Inventory Stock Out|Pool|COS' => '5060',
+            'Inventory Stock Out|Event|COS' => '5070',
+            'Inventory Stock Out|Maintenance|OPEX' => '6050',
+            'Inventory Stock Out|Front Desk|OPEX' => '6080',
+            'Inventory Stock Out|Admin|OPEX' => '6080',
+            'Inventory Stock Out|Office|OPEX' => '6080',
+            'Inventory Stock Out|Others|OPEX' => '6090',
+            'Inventory Stock Out|General Resort Operations|OPEX' => '6090',
+            'Inventory Stock Out|Inventory Asset|ASSET' => '1200',
+            'GRNI Resolution|Offset Account|ASSET' => '1000',
+            // Guest Deposits
+            'Guest Deposits|Advance Deposit|LIABILITY' => '2020',
+            'Guest Deposits|Service Earned|REVENUE' => '4020',
+            'Guest Deposits|Deposit Refund|LIABILITY' => '2020',
+            'Guest Deposits Payment|Cash|ASSET' => '1000',
+            'Guest Deposits Payment|Card|ASSET' => '1020',
+            'Guest Deposits Payment|Online|ASSET' => '1030',
+            'Guest Deposits Payment|GCash|ASSET' => '1030',
+            'Guest Deposits Payment|Bank Transfer|ASSET' => '1010',
+            'Guest Deposits Payment|Check|ASSET' => '1010',
+            'Guest Deposits Payment|Other|ASSET' => '1000',
+        ];
+        $key = "{$module}|{$category}|{$role}";
+        if (isset($defaultCodes[$key])) {
+            $defCode = $defaultCodes[$key];
+            $defStmt = $pdo->prepare('SELECT id AS account_id, account_code, account_name, account_type, report_group, is_active FROM chart_of_accounts WHERE account_code=? AND is_active=1 LIMIT 1');
+            $defStmt->execute([$defCode]);
+            $defAccount = $defStmt->fetch(PDO::FETCH_ASSOC);
+            if ($defAccount && $defAccount['account_type'] === $expectedType) {
+                try {
+                    $insertMap = $pdo->prepare(
+                        'INSERT INTO accounting_category_mappings (module_name, transaction_category, account_role, account_id, description, is_active)
+                         VALUES (?, ?, ?, ?, ?, 1)
+                         ON DUPLICATE KEY UPDATE account_id=VALUES(account_id), is_active=1'
+                    );
+                    $insertMap->execute([$module, $category, $role, (int)$defAccount['account_id'], 'Default ' . $defAccount['account_name']]);
+                } catch (Throwable $ignore) {}
+                return $defAccount;
+            }
+        }
+        throw new RuntimeException("No active accounting mapping is configured for {$module} / {$category} ({$role}). Ask an Admin to review General Ledger mappings.");
+    }
+    if ($mapping['account_type'] !== $expectedType) {
+        throw new RuntimeException("The configured account for {$module} / {$category} must be an active {$expectedType} account.");
+    }
+    return $mapping;
+}
+
+/**
+ * Resolve Chart of Accounts ID by category/department name (e.g. for Stock Out, Expenses, or General Ledger mappings)
+ *
+ * @param PDO $pdo
+ * @param string $category e.g. "Stock Out: Kitchen", "Kitchen", "Maintenance", etc.
+ * @return int|null Account ID if resolved, or null
+ */
+if (!function_exists('gl_resolve_account_id_by_category')) {
+    function gl_resolve_account_id_by_category(PDO $pdo, string $category): ?int
+    {
+        $category = trim($category);
+        if ($category === '') {
+            return null;
+        }
+
+        // 1. Direct search in accounting_category_mappings with exact category
+        $stmt = $pdo->prepare(
+            'SELECT account_id FROM accounting_category_mappings 
+             WHERE transaction_category = ? AND is_active = 1 
+             ORDER BY id DESC LIMIT 1'
+        );
+        $stmt->execute([$category]);
+        $accId = $stmt->fetchColumn();
+        if ($accId) {
+            return (int)$accId;
+        }
+
+        // 2. Clean category prefix (e.g. "Stock Out: Kitchen" -> "Kitchen")
+        $cleanCategory = preg_replace('/^(Stock Out|Inventory|Expenses):\s*/i', '', $category);
+        $cleanCategory = trim((string)$cleanCategory);
+
+        // Check with clean category in mappings table
+        if ($cleanCategory !== '' && $cleanCategory !== $category) {
+            $stmt->execute([$cleanCategory]);
+            $accId = $stmt->fetchColumn();
+            if ($accId) {
+                return (int)$accId;
+            }
+        }
+
+        // 3. Try gl_active_mapping for Inventory Stock Out
+        $role = in_array($cleanCategory, ['Maintenance', 'Front Desk', 'Others', 'General Resort Operations'], true) ? 'OPEX' : 'COS';
+        try {
+            $mapping = gl_active_mapping($pdo, 'Inventory Stock Out', $cleanCategory, $role, 'Expense');
+            if (!empty($mapping['account_id'])) {
+                return (int)$mapping['account_id'];
+            }
+        } catch (Throwable $e) {
+            // Fall through to keyword and default matching
+        }
+
+        // 4. Keyword / Department matching for common resort departments
+        $deptMap = [
+            'kitchen' => '5000',
+            'food' => '5000',
+            'bar' => '5010',
+            'beverage' => '5010',
+            'housekeeping' => '5020',
+            'room' => '5020',
+            'cafe' => '5030',
+            'café' => '5030',
+            'souvenir' => '5040',
+            'tour' => '5050',
+            'transportation' => '5050',
+            'pool' => '5060',
+            'event' => '5070',
+            'maintenance' => '6050',
+            'repair' => '6050',
+            'front desk' => '6080',
+            'office' => '6080',
+            'admin' => '6080',
+            'general resort operations' => '6090',
+            'others' => '6090',
+        ];
+
+        $lowerCat = strtolower($cleanCategory);
+        foreach ($deptMap as $keyword => $code) {
+            if (strpos($lowerCat, $keyword) !== false) {
+                $stmtCode = $pdo->prepare('SELECT id FROM chart_of_accounts WHERE account_code = ? AND is_active = 1 LIMIT 1');
+                $stmtCode->execute([$code]);
+                $foundId = $stmtCode->fetchColumn();
+                if ($foundId) {
+                    return (int)$foundId;
+                }
+            }
+        }
+
+        // 5. Match by account_name in chart_of_accounts
+        $stmtName = $pdo->prepare('SELECT id FROM chart_of_accounts WHERE account_name LIKE ? AND is_active = 1 LIMIT 1');
+        $stmtName->execute(['%' . $cleanCategory . '%']);
+        $foundId = $stmtName->fetchColumn();
+        if ($foundId) {
+            return (int)$foundId;
+        }
+
+        // 6. Default fallback to 5000 (Food Supplies / Kitchen) or first active expense account
+        $stmtDef = $pdo->query("SELECT id FROM chart_of_accounts WHERE account_code = '5000' AND is_active = 1 LIMIT 1");
+        $defId = $stmtDef ? $stmtDef->fetchColumn() : null;
+        return $defId ? (int)$defId : null;
+    }
+}
+
+function gl_source_lines(PDO $pdo, array $entry): array
+{
+    if ($entry['source_table'] === 'collections') {
+        $stmt = $pdo->prepare('SELECT * FROM collections WHERE id=? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $source = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$source || $source['status'] !== 'Posted') throw new RuntimeException('Only a Posted collection can be journal-posted.');
+        $amount = round((float)$source['amount'], 2);
+        if ($amount <= 0) throw new RuntimeException('The collection total must be greater than zero.');
+
+        $payments = [
+            'Cash' => round((float)$source['cash_amount'], 2),
+            'Card' => round((float)$source['card_amount'], 2),
+            'Online' => round((float)$source['online_amount'], 2),
+            'Bank Transfer' => round((float)$source['bank_transfer_amount'], 2),
+        ];
+        $paymentTotal = round(array_sum($payments), 2);
+        // Support the legacy single-method representation without changing the source row.
+        if ($paymentTotal === 0.0) {
+            $legacyMethod = trim((string)$source['payment_method']);
+            if (isset($payments[$legacyMethod])) {
+                $payments[$legacyMethod] = $amount;
+                $paymentTotal = $amount;
+            }
+        }
+        if (number_format($paymentTotal, 2, '.', '') !== number_format($amount, 2, '.', '')) {
+            throw new RuntimeException('The payment breakdown does not reconcile with the collection total. Correct it before posting.');
+        }
+
+        $lines = [];
+        foreach ($payments as $method => $paymentAmount) {
+            if ($paymentAmount <= 0) continue;
+            $cash = gl_active_mapping($pdo, 'Collections Payment', $method, 'ASSET', 'Asset');
+            $lines[] = [
+                'account_id' => (int)$cash['account_id'],
+                'description' => 'Collection ' . $method . ' · ' . (string)$source['control_number'],
+                'debit' => $paymentAmount,
+                'credit' => 0.0,
+            ];
+        }
+
+        $specialRemarks = [
+            'Pool Towel' => ['Pool F&B', 'Pool Towel recorded under Pool F&B.'],
+            'Corkage' => ['Beverage', 'Corkage recorded under Beverage.'],
+            'Rental Pool Bar' => ['Pool F&B', 'Rental Pool Bar recorded under Pool F&B.'],
+            'Pool + Lunch Package' => ['Entrance', 'Pool + Lunch Package recorded under Entrance.'],
+        ];
+
+        // Retrieve multiple revenue category items if present
+        $itemsStmt = $pdo->prepare('SELECT * FROM collection_revenue_items WHERE collection_id = ? ORDER BY id ASC');
+        $itemsStmt->execute([(int)$source['id']]);
+        $revenueItems = $itemsStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if (!empty($revenueItems)) {
+            $creditTotal = 0.0;
+            foreach ($revenueItems as $revItem) {
+                $itemAmount = round((float)$revItem['amount'], 2);
+                if ($itemAmount <= 0) continue;
+                $creditTotal += $itemAmount;
+
+                $itemCat = trim((string)$revItem['category']);
+                $itemRemark = '';
+                if (isset($specialRemarks[$itemCat])) {
+                    [$itemCat, $itemRemark] = $specialRemarks[$itemCat];
+                }
+                $itemOther = trim((string)($revItem['other_description'] ?? ''));
+                if (strcasecmp($itemCat, 'Others') === 0 && $itemOther === '') {
+                    throw new RuntimeException('Other Revenue needs a descriptive title before it can be posted.');
+                }
+
+                $isGuestDeposit = ($itemCat === 'Guest Deposit') || ($itemCat === 'Room' && (($source['room_transaction_type'] ?? '') === 'Guest Deposit'));
+                if ($isGuestDeposit) {
+                    $depositAccount = gl_active_mapping($pdo, 'Collections', 'Guest Deposit', 'LIABILITY', 'Liability');
+                    $creditAccountId = (int)$depositAccount['account_id'];
+                    $creditDesc = 'Guest Deposit Liability · ' . (string)$source['control_number'];
+                } else {
+                    $revenue = gl_active_mapping($pdo, 'Collections', $itemCat, 'REVENUE', 'Revenue');
+                    $creditAccountId = (int)$revenue['account_id'];
+                    $details = $itemRemark !== '' ? $itemRemark : ($itemCat === 'Others' ? 'Other Revenue: ' . $itemOther : $itemCat . ' Revenue');
+                    $creditDesc = mb_substr($details . ' · ' . (string)$source['control_number'], 0, 255);
+                }
+
+                $lines[] = [
+                    'account_id' => $creditAccountId,
+                    'description' => $creditDesc,
+                    'debit' => 0.0,
+                    'credit' => $itemAmount,
+                ];
+            }
+            if (number_format($creditTotal, 2, '.', '') !== number_format($amount, 2, '.', '')) {
+                throw new RuntimeException('The revenue item breakdown does not reconcile with the receipt total. Correct it before posting.');
+            }
+        } else {
+            $category = trim((string)$source['revenue_category']);
+            $remark = '';
+            if (isset($specialRemarks[$category])) {
+                [$category, $remark] = $specialRemarks[$category];
+            }
+            $other = trim((string)($source['other_revenue_description'] ?? ''));
+            if (strcasecmp($category, 'Others') === 0 && $other === '') {
+                throw new RuntimeException('Other Revenue needs a descriptive title before it can be posted.');
+            }
+
+            $isGuestDeposit = ($category === 'Guest Deposit') || ($category === 'Room' && (($source['room_transaction_type'] ?? '') === 'Guest Deposit'));
+
+            if ($isGuestDeposit) {
+                $depositAccount = gl_active_mapping($pdo, 'Collections', 'Guest Deposit', 'LIABILITY', 'Liability');
+                $creditAccountId = (int)$depositAccount['account_id'];
+                $creditDescription = 'Guest Deposit Liability · ' . (string)$source['control_number'];
+            } else {
+                $revenue = gl_active_mapping($pdo, 'Collections', $category, 'REVENUE', 'Revenue');
+                $creditAccountId = (int)$revenue['account_id'];
+                $details = $remark !== '' ? $remark : ($category === 'Others' ? 'Other Revenue: ' . $other : $category . ' Revenue');
+                $creditDescription = mb_substr($details . ' · ' . (string)$source['control_number'], 0, 255);
+            }
+
+            $lines[] = [
+                'account_id' => $creditAccountId,
+                'description' => $creditDescription,
+                'debit' => 0.0,
+                'credit' => $amount,
+            ];
+        }
+
+        $headerDesc = 'Collection ' . $source['control_number'];
+        if (!empty($revenueItems)) {
+            $catNames = array_unique(array_filter(array_column($revenueItems, 'category')));
+            if (count($catNames) === 1) {
+                $headerDesc .= ' · ' . reset($catNames);
+            } else {
+                $headerDesc .= ' · Multiple (' . count($catNames) . ')';
+            }
+        } elseif (!empty($source['revenue_category'])) {
+            $headerDesc .= ' · ' . $source['revenue_category'];
+        }
+
+        return ['date' => $source['transaction_date'], 'description' => $headerDesc, 'lines' => $lines];
+    }
+
+    if ($entry['source_table'] === 'expenses') {
+        $stmt = $pdo->prepare('SELECT * FROM expenses WHERE id=? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $source = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$source || $source['status'] !== 'Recorded') throw new RuntimeException('Only a Recorded expense can be journal-posted.');
+        $amount = round((float)$source['amount'], 2);
+        if ($amount <= 0) throw new RuntimeException('The expense amount must be greater than zero.');
+        $expenseCategory = str_replace('CafÃ© Supplies', 'Cafe Supplies', (string)$source['category']);
+        $expense = gl_active_mapping($pdo, 'Expenses', $expenseCategory, (string)$source['classification'], 'Expense');
+        if ($expense['report_group'] !== $source['classification']) {
+            throw new RuntimeException('The selected expense mapping does not match its COS/OPEX classification.');
+        }
+        $paymentRole = $source['payment_method'] === 'Credit Card' ? 'LIABILITY' : 'ASSET';
+        $paymentType = $paymentRole === 'LIABILITY' ? 'Liability' : 'Asset';
+        $payment = gl_active_mapping($pdo, 'Expenses Payment', (string)$source['payment_method'], $paymentRole, $paymentType);
+        $lines = [
+            ['account_id' => (int)$expense['account_id'], 'description' => mb_substr((string)$source['description'], 0, 255), 'debit' => $amount, 'credit' => 0.0],
+            ['account_id' => (int)$payment['account_id'], 'description' => 'Paid by ' . $source['payment_method'] . ($source['reference_number'] ? ' · ' . $source['reference_number'] : ''), 'debit' => 0.0, 'credit' => $amount],
+        ];
+        return ['date' => $source['expense_date'], 'description' => 'Expense ' . $source['category'] . ' · ' . ($source['reference_number'] ?: ('#' . $source['id'])), 'lines' => $lines];
+    }
+
+    if ($entry['source_table'] === 'stock_receipts') {
+        $stmt = $pdo->prepare('SELECT * FROM stock_receipts WHERE id=? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $receipt = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$receipt) throw new RuntimeException('Stock receipt not found.');
+
+        $sriStmt = $pdo->prepare('
+            SELECT sri.*, ii.name AS item_name
+            FROM stock_receipt_items sri
+            JOIN inventory_items ii ON ii.id = sri.inventory_item_id
+            WHERE sri.receipt_id = ?
+        ');
+        $sriStmt->execute([(int)$entry['source_id']]);
+        $items = $sriStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $totalValuedCost = 0.0;
+        foreach ($items as $it) {
+            $lineCost = (float)($it['total_cost'] ?? 0);
+            if ($lineCost <= 0.0001 && $it['unit_cost'] !== null && (float)$it['unit_cost'] > 0) {
+                $lineCost = round((float)$it['quantity_accepted'] * (float)$it['unit_cost'], 2);
+            }
+            $totalValuedCost += $lineCost;
+        }
+        $totalValuedCost = round($totalValuedCost, 2);
+        if ($totalValuedCost <= 0) {
+            throw new RuntimeException('Goods receipt has no valued items to post to General Ledger.');
+        }
+
+        $inventory = gl_active_mapping($pdo, 'Purchases', 'Inventory Recognition', 'ASSET', 'Asset');
+        $supDesc = trim((string)($receipt['supplier_name'] ?? ''));
+        $paymentStatus = trim((string)($receipt['payment_status'] ?? ''));
+
+        if ($paymentStatus === 'Paid') {
+            // DIRECT PURCHASE ENTRY (Paid upon receiving):
+            // Debit: Inventory Asset (1200)
+            // Credit: Cash on Hand (1000), Bank Account (1010), or Online Clearing (1030)
+            $method = trim((string)($receipt['payment_method'] ?? 'Cash'));
+            $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method !== '' ? $method : 'Cash', 'ASSET', 'Asset');
+            $refDesc = !empty($receipt['payment_reference']) ? ' · Ref ' . $receipt['payment_reference'] : '';
+
+            $lines = [
+                [
+                    'account_id' => (int)$inventory['account_id'],
+                    'description' => 'Received inventory (Paid) · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => $totalValuedCost,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$paymentMapping['account_id'],
+                    'description' => 'Paid via ' . ($method ?: 'Cash') . ' · ' . $receipt['receipt_reference'] . $refDesc . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => 0.0,
+                    'credit' => $totalValuedCost,
+                ],
+            ];
+        } elseif ($paymentStatus === 'Unpaid') {
+            // UNPAID PURCHASE EXCEPTION (Received on account):
+            // Debit: Inventory Asset (1200)
+            // Credit: Accounts Payable (2000)
+            $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
+            $lines = [
+                [
+                    'account_id' => (int)$inventory['account_id'],
+                    'description' => 'Received inventory (Unpaid) · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => $totalValuedCost,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$ap['account_id'],
+                    'description' => 'Accounts Payable liability · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => 0.0,
+                    'credit' => $totalValuedCost,
+                ],
+            ];
+        } else {
+            // Legacy Option C GRNI Fallback (for older records without payment_status):
+            $grni = gl_active_mapping($pdo, 'Purchases', 'Goods Receipt GRNI', 'LIABILITY', 'Liability');
+            $lines = [
+                [
+                    'account_id' => (int)$inventory['account_id'],
+                    'description' => 'Received inventory · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => $totalValuedCost,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$grni['account_id'],
+                    'description' => 'GRNI liability · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'debit' => 0.0,
+                    'credit' => $totalValuedCost,
+                ],
+            ];
+        }
+
+        $receiptDate = !empty($receipt['receipt_date']) ? substr($receipt['receipt_date'], 0, 10) : date('Y-m-d');
+        return [
+            'date' => $receiptDate,
+            'description' => 'Goods Receipt ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+            'lines' => $lines
+        ];
+    }
+
+    if ($entry['source_table'] === 'supplier_invoices') {
+        $stmt = $pdo->prepare('SELECT * FROM supplier_invoices WHERE id=? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $source = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$source) throw new RuntimeException('Supplier invoice not found.');
+        $invoiceAmount = round((float)$source['amount'], 2);
+        if ($invoiceAmount <= 0) throw new RuntimeException('The invoice amount must be greater than zero.');
+
+        // Fetch invoice items
+        $siiStmt = $pdo->prepare('SELECT * FROM supplier_invoice_items WHERE invoice_id = ?');
+        $siiStmt->execute([(int)$entry['source_id']]);
+        $invoiceLines = $siiStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
+        $supplierDesc = trim((string)($source['supplier_name'] ?? 'Supplier'));
+        $lines = [];
+
+        if (!empty($invoiceLines)) {
+            // Option C: Multi-PO / Line-item matching with GRNI clearing & price variance
+            $grni = gl_active_mapping($pdo, 'Purchases', 'GRNI Clearing', 'LIABILITY', 'Liability');
+            $inventory = gl_active_mapping($pdo, 'Purchases', 'Inventory Recognition', 'ASSET', 'Asset');
+            $varianceMapping = gl_active_mapping($pdo, 'Purchases', 'Inventory Price Variance', 'ASSET', 'Asset');
+
+            $totalGrniCleared = 0.0;
+            $totalVariance = 0.0;
+
+            foreach ($invoiceLines as $invLine) {
+                $grniAmt = round((float)$invLine['grni_cleared_amount'], 2);
+                $varAmt = round((float)$invLine['cost_adjustment_amount'], 2);
+                $lineTotal = round((float)$invLine['line_total'], 2);
+
+                if ($grniAmt > 0) {
+                    $totalGrniCleared += $grniAmt;
+                }
+
+                if (abs($varAmt) > 0.009) {
+                    $totalVariance += $varAmt;
+                } elseif ($grniAmt <= 0 && $lineTotal > 0) {
+                    // Direct charge or unreceived item
+                    $totalVariance += $lineTotal;
+                }
+            }
+            $totalGrniCleared = round($totalGrniCleared, 2);
+            $totalVariance = round($totalVariance, 2);
+
+            // Debits:
+            if ($totalGrniCleared > 0) {
+                $lines[] = [
+                    'account_id' => (int)$grni['account_id'],
+                    'description' => 'GRNI Cleared · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                    'debit' => $totalGrniCleared,
+                    'credit' => 0.0,
+                ];
+            }
+
+            if ($totalVariance > 0.009) {
+                $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
+                $lines[] = [
+                    'account_id' => $targetAccId,
+                    'description' => 'Cost adjustment / variance · Inv ' . $source['invoice_number'],
+                    'debit' => $totalVariance,
+                    'credit' => 0.0,
+                ];
+            } elseif ($totalVariance < -0.009) {
+                $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
+                $lines[] = [
+                    'account_id' => $targetAccId,
+                    'description' => 'Cost reduction adjustment · Inv ' . $source['invoice_number'],
+                    'debit' => 0.0,
+                    'credit' => abs($totalVariance),
+                ];
+            }
+
+            // Credit Accounts Payable for full invoice amount
+            $lines[] = [
+                'account_id' => (int)$ap['account_id'],
+                'description' => 'Accounts Payable · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                'debit' => 0.0,
+                'credit' => $invoiceAmount,
+            ];
+        } else {
+            // Fallback for legacy invoice without line items:
+            $grniCleared = round((float)($source['total_grni_cleared'] ?? 0), 2);
+            if ($grniCleared > 0) {
+                $grni = gl_active_mapping($pdo, 'Purchases', 'GRNI Clearing', 'LIABILITY', 'Liability');
+                $lines[] = [
+                    'account_id' => (int)$grni['account_id'],
+                    'description' => 'GRNI cleared · Invoice ' . $source['invoice_number'],
+                    'debit' => $grniCleared,
+                    'credit' => 0.0,
+                ];
+                $diff = round($invoiceAmount - $grniCleared, 2);
+                if ($diff > 0.009) {
+                    $varianceAcc = gl_active_mapping($pdo, 'Purchases', 'Inventory Price Variance', 'ASSET', 'Asset');
+                    $lines[] = [
+                        'account_id' => (int)$varianceAcc['account_id'],
+                        'description' => 'Variance adjustment · Invoice ' . $source['invoice_number'],
+                        'debit' => $diff,
+                        'credit' => 0.0,
+                    ];
+                } elseif ($diff < -0.009) {
+                    $varianceAcc = gl_active_mapping($pdo, 'Purchases', 'Inventory Price Variance', 'ASSET', 'Asset');
+                    $lines[] = [
+                        'account_id' => (int)$varianceAcc['account_id'],
+                        'description' => 'Variance reduction · Invoice ' . $source['invoice_number'],
+                        'debit' => 0.0,
+                        'credit' => abs($diff),
+                    ];
+                }
+            } else {
+                $inventory = gl_active_mapping($pdo, 'Purchases', 'Inventory Recognition', 'ASSET', 'Asset');
+                $lines[] = [
+                    'account_id' => (int)$inventory['account_id'],
+                    'description' => 'Inventory recognition · Invoice ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                    'debit' => $invoiceAmount,
+                    'credit' => 0.0,
+                ];
+            }
+
+            $lines[] = [
+                'account_id' => (int)$ap['account_id'],
+                'description' => 'Accounts Payable · Invoice ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                'debit' => 0.0,
+                'credit' => $invoiceAmount,
+            ];
+        }
+
+        return [
+            'date' => $source['invoice_date'],
+            'description' => 'Supplier Invoice ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+            'lines' => $lines
+        ];
+    }
+
+    if ($entry['source_table'] === 'stock_movements') {
+        $stmt = $pdo->prepare('
+            SELECT sm.*, ii.name AS item_name
+            FROM stock_movements sm
+            JOIN inventory_items ii ON ii.id = sm.inventory_item_id
+            WHERE sm.id = ? FOR UPDATE
+        ');
+        $stmt->execute([(int)$entry['source_id']]);
+        $mov = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$mov) throw new RuntimeException('Stock movement not found.');
+        $cost = round((float)$mov['total_cost'], 2);
+        if ($cost <= 0) throw new RuntimeException('Stock movement cost must be greater than zero.');
+
+        $dept = trim((string)($mov['department'] ?? 'Others'));
+        $targetAccountId = (int)($mov['expense_account_id'] ?? 0);
+        if (!$targetAccountId) {
+            $targetAccountId = gl_resolve_account_id_by_category($pdo, 'Stock Out: ' . $dept);
+        }
+        if (!$targetAccountId) {
+            $role = in_array($dept, ['Maintenance', 'Front Desk', 'Admin', 'Office', 'Others', 'General Resort Operations'], true) ? 'OPEX' : 'COS';
+            $mapped = gl_active_mapping($pdo, 'Inventory Stock Out', $dept, $role, 'Expense');
+            $targetAccountId = (int)$mapped['account_id'];
+        }
+
+        $invAsset = gl_active_mapping($pdo, 'Inventory Stock Out', 'Inventory Asset', 'ASSET', 'Asset');
+
+        $lines = [
+            [
+                'account_id' => $targetAccountId,
+                'description' => 'Stock out: ' . $mov['item_name'] . ' · Dept: ' . $dept,
+                'debit' => $cost,
+                'credit' => 0.0,
+            ],
+            [
+                'account_id' => (int)$invAsset['account_id'],
+                'description' => 'Inventory relief: ' . $mov['item_name'] . ' · Ref: ' . ($mov['reference_no'] ?: ('#' . $mov['id'])),
+                'debit' => 0.0,
+                'credit' => $cost,
+            ],
+        ];
+
+        $mDate = !empty($mov['movement_date']) ? substr($mov['movement_date'], 0, 10) : date('Y-m-d');
+        return [
+            'date' => $mDate,
+            'description' => 'Stock Out ' . $mov['item_name'] . ' · ' . $dept,
+            'lines' => $lines
+        ];
+    }
+
+    if ($entry['source_table'] === 'grni_resolutions') {
+        $stmt = $pdo->prepare('SELECT * FROM grni_resolutions WHERE id = ? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $res = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$res) throw new RuntimeException('GRNI resolution record not found.');
+        $amt = round((float)$res['amount'], 2);
+        if ($amt <= 0) throw new RuntimeException('Resolution amount must be greater than zero.');
+
+        $grni = gl_active_mapping($pdo, 'Purchases', 'GRNI Clearing', 'LIABILITY', 'Liability');
+        $lines = [
+            [
+                'account_id' => (int)$grni['account_id'],
+                'description' => 'GRNI Resolution (' . $res['resolution_type'] . ') · ' . mb_substr($res['justification'], 0, 100),
+                'debit' => $amt,
+                'credit' => 0.0,
+            ],
+            [
+                'account_id' => (int)$res['offset_account_id'],
+                'description' => 'Offset account · ' . mb_substr($res['justification'], 0, 100),
+                'debit' => 0.0,
+                'credit' => $amt,
+            ],
+        ];
+
+        return [
+            'date' => $res['resolution_date'],
+            'description' => 'GRNI Resolution · ' . $res['resolution_type'],
+            'lines' => $lines
+        ];
+    }
+
+    if ($entry['source_table'] === 'supplier_payments') {
+        $stmt = $pdo->prepare('
+            SELECT p.*, inv.invoice_number, inv.supplier_name AS inv_supplier,
+                   sr.receipt_reference, sr.supplier_name AS sr_supplier
+            FROM supplier_payments p
+            LEFT JOIN supplier_invoices inv ON inv.id = p.invoice_id
+            LEFT JOIN stock_receipts sr ON sr.id = p.receipt_id
+            WHERE p.id=? FOR UPDATE
+        ');
+        $stmt->execute([(int)$entry['source_id']]);
+        $source = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$source) throw new RuntimeException('Supplier payment not found.');
+        $amount = round((float)$source['amount'], 2);
+        if ($amount <= 0) throw new RuntimeException('The payment amount must be greater than zero.');
+
+        $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Payment', 'LIABILITY', 'Liability');
+        $method = trim((string)$source['payment_method']);
+        $cash = gl_active_mapping($pdo, 'Purchases Payment', $method !== '' ? $method : 'Cash', 'ASSET', 'Asset');
+
+        $docRef = !empty($source['invoice_number']) ? 'Invoice ' . $source['invoice_number'] : (!empty($source['receipt_reference']) ? 'Receipt ' . $source['receipt_reference'] : 'Purchase');
+        $supplierDesc = trim((string)(!empty($source['inv_supplier']) ? $source['inv_supplier'] : ($source['sr_supplier'] ?? '')));
+        $lines = [
+            [
+                'account_id' => (int)$ap['account_id'],
+                'description' => 'Payment applied · Ref ' . $source['payment_reference'] . ' · ' . $docRef,
+                'debit' => $amount,
+                'credit' => 0.0,
+            ],
+            [
+                'account_id' => (int)$cash['account_id'],
+                'description' => 'Paid via ' . $source['payment_method'] . ' · Ref ' . $source['payment_reference'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                'debit' => 0.0,
+                'credit' => $amount,
+            ],
+        ];
+        return [
+            'date' => $source['payment_date'],
+            'description' => 'Supplier Payment · Ref ' . $source['payment_reference'] . ' · ' . $docRef,
+            'lines' => $lines
+        ];
+    }
+
+    if ($entry['source_table'] === 'guest_deposits') {
+        $stmt = $pdo->prepare('SELECT * FROM guest_deposits WHERE id=? FOR UPDATE');
+        $stmt->execute([(int)$entry['source_id']]);
+        $source = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$source) throw new RuntimeException('Guest deposit record not found.');
+
+        $sourceKey = (string)($entry['source_key'] ?? '');
+
+        if (str_starts_with($sourceKey, 'guest_deposit_earned:')) {
+            // Transition to Room Revenue when accommodation service is provided
+            $parts = explode(':', $sourceKey);
+            $customEarned = isset($parts[2]) ? (float)$parts[2] : 0.0;
+            $amount = ($customEarned > 0) ? round($customEarned, 2) : round((float)$source['amount_received'], 2);
+            if ($amount <= 0) throw new RuntimeException('The deposit amount must be greater than zero to recognize revenue.');
+            $liability = gl_active_mapping($pdo, 'Guest Deposits', 'Advance Deposit', 'LIABILITY', 'Liability');
+            $revenue = gl_active_mapping($pdo, 'Guest Deposits', 'Service Earned', 'REVENUE', 'Revenue');
+            $lines = [
+                [
+                    'account_id' => (int)$liability['account_id'],
+                    'description' => 'Release Guest Deposit · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                    'debit' => $amount,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$revenue['account_id'],
+                    'description' => 'Room Revenue Earned · ' . $source['deposit_number'] . ' · ' . $source['accommodation_details'],
+                    'debit' => 0.0,
+                    'credit' => $amount,
+                ],
+            ];
+            return [
+                'date' => $source['service_earned_date'] ?: date('Y-m-d'),
+                'description' => 'Service Earned · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                'lines' => $lines
+            ];
+        } elseif (str_starts_with($sourceKey, 'guest_deposit_refund:')) {
+            // Actual refund payment disbursed
+            $parts = explode(':', $sourceKey);
+            $customRefund = isset($parts[2]) ? (float)$parts[2] : 0.0;
+            $amount = ($customRefund > 0) ? round($customRefund, 2) : round((float)$source['refund_actual_amount'], 2);
+            if ($amount <= 0) throw new RuntimeException('The refund amount must be greater than zero.');
+            $liability = gl_active_mapping($pdo, 'Guest Deposits', 'Deposit Refund', 'LIABILITY', 'Liability');
+            $refundMethod = trim((string)($source['refund_payment_method'] ?? 'Cash'));
+            $cash = gl_active_mapping($pdo, 'Guest Deposits Payment', $refundMethod !== '' ? $refundMethod : 'Cash', 'ASSET', 'Asset');
+            $lines = [
+                [
+                    'account_id' => (int)$liability['account_id'],
+                    'description' => 'Guest Deposit Refund · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                    'debit' => $amount,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$cash['account_id'],
+                    'description' => 'Refund disbursed via ' . $refundMethod . ' · ' . $source['deposit_number'],
+                    'debit' => 0.0,
+                    'credit' => $amount,
+                ],
+            ];
+            return [
+                'date' => !empty($source['refund_paid_at']) ? substr($source['refund_paid_at'], 0, 10) : date('Y-m-d'),
+                'description' => 'Deposit Refund · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                'lines' => $lines
+            ];
+        } else {
+            // Advance reservation downpayment received
+            $amount = round((float)$source['amount_received'], 2);
+            if ($amount <= 0) throw new RuntimeException('The received deposit amount must be greater than zero.');
+            $liability = gl_active_mapping($pdo, 'Guest Deposits', 'Advance Deposit', 'LIABILITY', 'Liability');
+            $payMethod = trim((string)$source['payment_method']);
+            $cash = gl_active_mapping($pdo, 'Guest Deposits Payment', $payMethod !== '' ? $payMethod : 'Cash', 'ASSET', 'Asset');
+            $lines = [
+                [
+                    'account_id' => (int)$cash['account_id'],
+                    'description' => 'Guest Downpayment · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                    'debit' => $amount,
+                    'credit' => 0.0,
+                ],
+                [
+                    'account_id' => (int)$liability['account_id'],
+                    'description' => 'Guest Deposit Liability · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                    'debit' => 0.0,
+                    'credit' => $amount,
+                ],
+            ];
+            return [
+                'date' => $source['payment_date'],
+                'description' => 'Guest Downpayment ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
+                'lines' => $lines
+            ];
+        }
+    }
+
+    throw new RuntimeException('This journal entry is not linked to a supported source transaction.');
+}
+
+/** Build and post a linked source draft atomically. Caller can bypass permission check for automated workflows. */
+function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $requirePermission = true): void
+{
+    if ($requirePermission && function_exists('auth_require_permission')) {
+        auth_require_permission($pdo, 'General Ledger', 'post');
+    }
+    $stmt = $pdo->prepare('SELECT * FROM journal_entries WHERE id=? FOR UPDATE');
+    $stmt->execute([$entryId]);
+    $entry = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$entry || $entry['status'] !== 'Draft') throw new RuntimeException('Only an unposted Draft entry can be posted.');
+    $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving'];
+    if (!in_array($entry['source_table'], $supportedTables, true)) throw new RuntimeException('This draft is not linked to a supported source transaction.');
+    $source = null;
+    if ($entry['source_table'] === 'manual_revolving') {
+        $linesStmt = $pdo->prepare("
+            SELECT l.account_id,l.line_description,l.debit_amount,l.credit_amount,c.is_active
+            FROM journal_entry_lines l
+            JOIN chart_of_accounts c ON c.id=l.account_id
+            WHERE l.journal_entry_id=? ORDER BY l.id
+        ");
+        $linesStmt->execute([$entryId]);
+        $rows = $linesStmt->fetchAll(PDO::FETCH_ASSOC);
+        $lines = [];
+        foreach ($rows as $row) {
+            if (!(int)$row['is_active']) throw new RuntimeException('A journal account is inactive or no longer exists.');
+            $lines[] = [
+                'account_id'=>(int)$row['account_id'],
+                'description'=>(string)$row['line_description'],
+                'debit'=>(float)$row['debit_amount'],
+                'credit'=>(float)$row['credit_amount'],
+            ];
+        }
+        $source = [
+            'date'=>$entry['entry_date'],
+            'description'=>$entry['description'],
+            'lines'=>$lines,
+        ];
+    } else {
+        $source = gl_source_lines($pdo, $entry);
+    }
+    $debit = round(array_sum(array_column($source['lines'], 'debit')), 2);
+    $credit = round(array_sum(array_column($source['lines'], 'credit')), 2);
+    if (!$source['lines'] || number_format($debit, 2, '.', '') !== number_format($credit, 2, '.', '')) throw new RuntimeException('The journal entry is not balanced; no entry was posted.');
+
+    $accountIds = array_values(array_unique(array_map(static fn($line) => (int)$line['account_id'], $source['lines'])));
+    $marks = implode(',', array_fill(0, count($accountIds), '?'));
+    $accountCheck = $pdo->prepare("SELECT COUNT(*) FROM chart_of_accounts WHERE is_active=1 AND id IN ({$marks})");
+    $accountCheck->execute($accountIds);
+    if ((int)$accountCheck->fetchColumn() !== count($accountIds)) throw new RuntimeException('A mapped account is inactive or no longer exists. Correct the mapping before posting.');
+
+    $pdo->prepare('DELETE FROM journal_entry_lines WHERE journal_entry_id=?')->execute([$entryId]);
+    $lineInsert = $pdo->prepare('INSERT INTO journal_entry_lines (journal_entry_id,account_id,line_description,debit_amount,credit_amount) VALUES (?,?,?,?,?)');
+    foreach ($source['lines'] as $line) {
+        $lineInsert->execute([$entryId, $line['account_id'], $line['description'], number_format($line['debit'], 2, '.', ''), number_format($line['credit'], 2, '.', '')]);
+    }
+    $number = $entry['source_table'] === 'manual_revolving'
+        ? $entry['entry_number']
+        : sprintf('JE-%06d', $entryId);
+    $update = $pdo->prepare("UPDATE journal_entries SET entry_number=?,entry_date=?,description=?,status='Posted',posted_by=?,posted_at=NOW() WHERE id=? AND status='Draft'");
+    $update->execute([$number, $source['date'], mb_substr($source['description'], 0, 500), gl_actor($user), $entryId]);
+    if ($update->rowCount() !== 1) throw new RuntimeException('The journal draft changed before it could be posted. Reload and try again.');
+    if (function_exists('pi_audit')) pi_audit($pdo, 'Post Journal Entry', 'journal_entries', $entryId, ['source_key' => $entry['source_key'], 'debit' => $debit, 'credit' => $credit], gl_actor($user));
+}
+
+/** Try an automatic post only when the acting user actually has GL:post. */
+function gl_try_auto_post_source(PDO $pdo, int $entryId, array $user): ?string
+{
+    if (!auth_user_can($pdo, 'General Ledger', 'post')) return null;
+    $managedTx = !$pdo->inTransaction();
+    if ($managedTx) {
+        $pdo->beginTransaction();
+    } else {
+        $pdo->exec('SAVEPOINT gl_source_post');
+    }
+    try {
+        gl_post_source_entry($pdo, $entryId, $user);
+        if ($managedTx) {
+            $pdo->commit();
+        } else {
+            $pdo->exec('RELEASE SAVEPOINT gl_source_post');
+        }
+        return null;
+    } catch (Throwable $e) {
+        if ($managedTx) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        } else {
+            try { $pdo->exec('ROLLBACK TO SAVEPOINT gl_source_post'); } catch (Throwable) {}
+            try { $pdo->exec('RELEASE SAVEPOINT gl_source_post'); } catch (Throwable) {}
+        }
+        error_log('Automatic General Ledger posting left draft ' . $entryId . ' unposted: ' . $e->getMessage());
+        return $e instanceof RuntimeException ? $e->getMessage() : 'Posting validation failed.';
+    }
+}
+
+/** Reverse a posted journal without altering its original history. */
+function gl_reverse_entry(PDO $pdo, int $entryId, string $reason, array $user): int
+{
+    auth_require_permission($pdo, 'General Ledger', 'reverse');
+    $stmt = $pdo->prepare('SELECT * FROM journal_entries WHERE id=? FOR UPDATE');
+    $stmt->execute([$entryId]);
+    $original = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$original || $original['status'] !== 'Posted' || $original['reversal_of_id'] !== null) throw new RuntimeException('Only an original Posted entry can be reversed.');
+    $existing = $pdo->prepare('SELECT id FROM journal_entries WHERE reversal_of_id=?');
+    $existing->execute([$entryId]);
+    if ($existing->fetchColumn()) throw new RuntimeException('This journal entry already has a reversal.');
+    $lines = $pdo->prepare('SELECT account_id,line_description,debit_amount,credit_amount FROM journal_entry_lines WHERE journal_entry_id=? ORDER BY id');
+    $lines->execute([$entryId]);
+    $originalLines = $lines->fetchAll(PDO::FETCH_ASSOC);
+    if (!$originalLines) throw new RuntimeException('The posted entry has no journal lines and cannot be reversed safely.');
+    $originalDebit=round(array_sum(array_column($originalLines,'debit_amount')),2);
+    $originalCredit=round(array_sum(array_column($originalLines,'credit_amount')),2);
+    if(number_format($originalDebit,2,'.','')!==number_format($originalCredit,2,'.',''))throw new RuntimeException('The original journal lines do not balance, so a reversal cannot be created safely.');
+    $number = sprintf('JE-R-%06d-%s', $entryId, date('ymdHis'));
+    $insert = $pdo->prepare("INSERT INTO journal_entries (entry_number,entry_date,description,source_module,source_table,source_id,source_key,status,reversal_of_id,created_by,posted_by,posted_at) VALUES (?,?,?,?,?,?,?,'Posted',?,?,?,NOW())");
+    $insert->execute([$number, date('Y-m-d'), 'Reversal of ' . $original['entry_number'] . ': ' . mb_substr($reason, 0, 350), 'General Ledger', 'journal_entries', $entryId, 'reversal:' . $entryId, $entryId, gl_actor($user), gl_actor($user)]);
+    $reversalId = (int)$pdo->lastInsertId();
+    $lineInsert = $pdo->prepare('INSERT INTO journal_entry_lines (journal_entry_id,account_id,line_description,debit_amount,credit_amount) VALUES (?,?,?,?,?)');
+    foreach ($originalLines as $line) {
+        $lineInsert->execute([$reversalId, (int)$line['account_id'], mb_substr('Reversal · ' . (string)$line['line_description'], 0, 255), $line['credit_amount'], $line['debit_amount']]);
+    }
+    if (function_exists('pi_audit')) pi_audit($pdo, 'Reverse Journal Entry', 'journal_entries', $entryId, ['reversal_entry_id' => $reversalId, 'reason' => $reason], gl_actor($user));
+    return $reversalId;
+}
+
+/**
+ * Atomically create and post a General Ledger journal entry for a stock movement.
+ * Used during automatic stock-out posting.
+ *
+ * @param PDO $pdo
+ * @param int $movementId
+ * @param array $actorUser
+ * @return int|null Returns journal_entry_id if posted, or null if zero-cost
+ */
+function gl_auto_post_stock_movement(PDO $pdo, int $movementId, array $actorUser): ?int
+{
+    $stmt = $pdo->prepare('
+        SELECT sm.*, ii.name AS item_name
+        FROM stock_movements sm
+        JOIN inventory_items ii ON ii.id = sm.inventory_item_id
+        WHERE sm.id = ? FOR UPDATE
+    ');
+    $stmt->execute([$movementId]);
+    $mov = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$mov) {
+        throw new RuntimeException("Stock movement #{$movementId} not found.");
+    }
+
+    $cost = round((float)($mov['total_cost'] ?? 0), 2);
+    if ($cost <= 0.009) {
+        $pdo->prepare("UPDATE stock_movements SET gl_status = 'Not Applicable' WHERE id = ?")->execute([$movementId]);
+        return null;
+    }
+
+    // Check if JE already exists for idempotency
+    $chkStmt = $pdo->prepare("SELECT id, status FROM journal_entries WHERE source_table = 'stock_movements' AND source_id = ?");
+    $chkStmt->execute([$movementId]);
+    $existing = $chkStmt->fetch(PDO::FETCH_ASSOC);
+
+    if ($existing) {
+        $jeId = (int)$existing['id'];
+        if ($existing['status'] === 'Posted') {
+            $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeId, $movementId]);
+            return $jeId;
+        } else {
+            gl_post_source_entry($pdo, $jeId, $actorUser, false);
+            $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeId, $movementId]);
+            return $jeId;
+        }
+    }
+
+    // Ensure expense account ID is set
+    $dept = trim((string)($mov['department'] ?? 'Kitchen'));
+    $expenseAccId = (int)($mov['expense_account_id'] ?? 0);
+    if (!$expenseAccId) {
+        $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: ' . $dept);
+        if (!$expenseAccId) {
+            $expenseAccId = gl_resolve_account_id_by_category($pdo, $dept);
+        }
+        if (!$expenseAccId) {
+            $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: General Resort Operations');
+        }
+        if ($expenseAccId) {
+            $pdo->prepare("UPDATE stock_movements SET expense_account_id = ? WHERE id = ?")->execute([$expenseAccId, $movementId]);
+        }
+    }
+
+    $entryDate = !empty($mov['movement_date']) ? substr($mov['movement_date'], 0, 10) : date('Y-m-d');
+    $description = "Stock Out · {$mov['item_name']} · {$dept}";
+
+    // Create draft
+    $jeDraftId = gl_create_source_draft($pdo, 'stock_movements', $movementId, $entryDate, $description, $actorUser);
+
+    // Atomically post the entry (bypass manual GL:post permission check since this is system auto-post triggered by authorized stock out)
+    gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
+
+    // Update stock movement with journal_entry_id and gl_status
+    $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeDraftId, $movementId]);
+
+    return $jeDraftId;
+}
+
+/**
+ * Post any historical unposted stock movements to the General Ledger.
+ */
+function gl_process_historical_pending_stock_outs(PDO $pdo, array $actorUser): int
+{
+    $stmt = $pdo->query("
+        SELECT id FROM stock_movements
+        WHERE movement_type IN ('Stock Out', 'stock_out')
+          AND (gl_status IS NULL OR gl_status = 'Pending Classification' OR gl_status = 'Pending')
+        ORDER BY id ASC
+    ");
+    $movements = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+    $processed = 0;
+    foreach ($movements as $mId) {
+        $midInt = (int)$mId;
+        gl_auto_post_stock_movement($pdo, $midInt, $actorUser);
+        $processed++;
+    }
+    return $processed;
+}
+
+
