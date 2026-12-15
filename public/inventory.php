@@ -8,7 +8,6 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
-require_once __DIR__ . '/../app/general_ledger.php';
 
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Inventory', 'view');
@@ -550,7 +549,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
 
         // ==========================================
-        // 3. MANUAL STOCK OUT (Automatic GL Posting)
+        // 3. MANUAL STOCK OUT (Inventory movement only)
         // ==========================================
         if ($action === 'stock_out') {
             $itemId = filter_input(INPUT_POST, 'item_id', FILTER_VALIDATE_INT);
@@ -588,18 +587,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $unitCost = pi_get_item_cost($pdo, $itemId);
             $totalCost = ($unitCost > 0) ? round($qty * $unitCost, 2) : 0.00;
 
-            // Map department to default expense account
-            $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: ' . $department);
-            if (!$expenseAccId) {
-                $expenseAccId = gl_resolve_account_id_by_category($pdo, $department);
-            }
-            if (!$expenseAccId) {
-                $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: General Resort Operations');
-            }
-
-            $glInitialStatus = ($totalCost > 0) ? 'Posted' : 'Not Applicable';
-
-            $movementId = pi_record_stock_movement(
+            pi_record_stock_movement(
                 $pdo,
                 $itemId,
                 'stock_out',
@@ -614,42 +602,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $department,
                 $unitCost,
                 $totalCost,
-                $glInitialStatus,
-                $expenseAccId
+                'Exempt'
             );
-
-            // Automatically post to General Ledger if totalCost > 0
-            $jeNumber = null;
-            if ($totalCost > 0) {
-                $actorUser = [
-                    'id' => (int)$currentUser['id'],
-                    'username' => (string)$currentUser['username'],
-                    'name' => (string)$currentUser['name'],
-                    'role' => (string)$currentUser['role'],
-                    'role_id' => (int)$currentUser['role_id'],
-                ];
-                $jeId = gl_auto_post_stock_movement($pdo, $movementId, $actorUser);
-                if ($jeId) {
-                    $jeNumStmt = $pdo->prepare("SELECT entry_number FROM journal_entries WHERE id = ?");
-                    $jeNumStmt->execute([$jeId]);
-                    $jeNumber = $jeNumStmt->fetchColumn() ?: sprintf('JE-%06d', $jeId);
-                }
-            }
 
             $pdo->commit();
 
             $qtyFormatted = pi_qty($qty, $item['unit']);
             $costFormatted = pi_money($totalCost);
-            $glMsg = $jeNumber 
-                ? "• Accounting: Automatically Posted to General Ledger ({$jeNumber})" 
-                : ($totalCost <= 0 ? "• Accounting: Zero Cost Item (GL Not Applicable)" : "• Accounting: Automatically Posted to General Ledger");
 
             $msg = "Stock Out Successfully Recorded\n"
                  . "• Item: {$item['name']}\n"
                  . "• Quantity Deducted: {$qtyFormatted}\n"
                  . "• Department: {$department}\n"
                  . "• Total Stock-out Cost: {$costFormatted}\n"
-                 . $glMsg;
+                 . "• Accounting: Not posted to Journal Entries";
 
             pi_set_flash('success', $msg);
             header('Location: inventory.php');
@@ -660,7 +626,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         // 5. CLASSIFY STOCK OUT (Legacy compatibility stub)
         // ==========================================
         if ($action === 'classify_stock_out') {
-            pi_set_flash('info', 'Stock out classification is now fully automated upon stock out recording.');
+            pi_set_flash('info', 'Stock-out transactions are recorded in Inventory only and are not posted to Journal Entries.');
             header('Location: inventory.php');
             exit;
         }

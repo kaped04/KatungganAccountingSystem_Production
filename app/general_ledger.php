@@ -41,6 +41,9 @@ function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, st
     if (!in_array($sourceTable, $allowedSources, true) || $sourceId < 1) {
         throw new InvalidArgumentException('Invalid General Ledger source.');
     }
+    if ($sourceTable === 'stock_movements') {
+        throw new RuntimeException('Inventory stock movements are not posted to Journal Entries.');
+    }
 
     $sourceKeyMap = [
         'collections' => 'collection:' . $sourceId,
@@ -711,6 +714,9 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $stmt->execute([(int)$entry['source_id']]);
         $mov = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$mov) throw new RuntimeException('Stock movement not found.');
+        if (in_array($mov['movement_type'], ['Stock Out', 'stock_out'], true)) {
+            throw new RuntimeException('Stock-out movements are inventory-only and cannot be posted to Journal Entries.');
+        }
         $cost = round((float)$mov['total_cost'], 2);
         if ($cost <= 0) throw new RuntimeException('Stock movement cost must be greater than zero.');
 
@@ -1045,102 +1051,41 @@ function gl_reverse_entry(PDO $pdo, int $entryId, string $reason, array $user): 
 }
 
 /**
- * Atomically create and post a General Ledger journal entry for a stock movement.
- * Used during automatic stock-out posting.
+ * Legacy compatibility helper. Stock-out movements remain inventory-only.
  *
  * @param PDO $pdo
  * @param int $movementId
  * @param array $actorUser
- * @return int|null Returns journal_entry_id if posted, or null if zero-cost
+ * @return int|null Always returns null because stock-outs are exempt from posting.
  */
 function gl_auto_post_stock_movement(PDO $pdo, int $movementId, array $actorUser): ?int
 {
-    $stmt = $pdo->prepare('
-        SELECT sm.*, ii.name AS item_name
-        FROM stock_movements sm
-        JOIN inventory_items ii ON ii.id = sm.inventory_item_id
-        WHERE sm.id = ? FOR UPDATE
-    ');
+    $stmt = $pdo->prepare('SELECT movement_type FROM stock_movements WHERE id = ? FOR UPDATE');
     $stmt->execute([$movementId]);
     $mov = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$mov) {
         throw new RuntimeException("Stock movement #{$movementId} not found.");
     }
-
-    $cost = round((float)($mov['total_cost'] ?? 0), 2);
-    if ($cost <= 0.009) {
-        $pdo->prepare("UPDATE stock_movements SET gl_status = 'Not Applicable' WHERE id = ?")->execute([$movementId]);
-        return null;
+    if (!in_array($mov['movement_type'], ['Stock Out', 'stock_out'], true)) {
+        throw new RuntimeException('Automatic Journal Entry posting is only defined for stock-out movements.');
     }
-
-    // Check if JE already exists for idempotency
-    $chkStmt = $pdo->prepare("SELECT id, status FROM journal_entries WHERE source_table = 'stock_movements' AND source_id = ?");
-    $chkStmt->execute([$movementId]);
-    $existing = $chkStmt->fetch(PDO::FETCH_ASSOC);
-
-    if ($existing) {
-        $jeId = (int)$existing['id'];
-        if ($existing['status'] === 'Posted') {
-            $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeId, $movementId]);
-            return $jeId;
-        } else {
-            gl_post_source_entry($pdo, $jeId, $actorUser, false);
-            $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeId, $movementId]);
-            return $jeId;
-        }
-    }
-
-    // Ensure expense account ID is set
-    $dept = trim((string)($mov['department'] ?? 'Kitchen'));
-    $expenseAccId = (int)($mov['expense_account_id'] ?? 0);
-    if (!$expenseAccId) {
-        $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: ' . $dept);
-        if (!$expenseAccId) {
-            $expenseAccId = gl_resolve_account_id_by_category($pdo, $dept);
-        }
-        if (!$expenseAccId) {
-            $expenseAccId = gl_resolve_account_id_by_category($pdo, 'Stock Out: General Resort Operations');
-        }
-        if ($expenseAccId) {
-            $pdo->prepare("UPDATE stock_movements SET expense_account_id = ? WHERE id = ?")->execute([$expenseAccId, $movementId]);
-        }
-    }
-
-    $entryDate = !empty($mov['movement_date']) ? substr($mov['movement_date'], 0, 10) : date('Y-m-d');
-    $description = "Stock Out · {$mov['item_name']} · {$dept}";
-
-    // Create draft
-    $jeDraftId = gl_create_source_draft($pdo, 'stock_movements', $movementId, $entryDate, $description, $actorUser);
-
-    // Atomically post the entry (bypass manual GL:post permission check since this is system auto-post triggered by authorized stock out)
-    gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
-
-    // Update stock movement with journal_entry_id and gl_status
-    $pdo->prepare("UPDATE stock_movements SET journal_entry_id = ?, gl_status = 'Posted' WHERE id = ?")->execute([$jeDraftId, $movementId]);
-
-    return $jeDraftId;
+    $pdo->prepare("UPDATE stock_movements SET gl_status = 'Exempt' WHERE id = ?")->execute([$movementId]);
+    return null;
 }
 
 /**
- * Post any historical unposted stock movements to the General Ledger.
+ * Mark legacy pending stock-outs as exempt instead of posting them.
  */
 function gl_process_historical_pending_stock_outs(PDO $pdo, array $actorUser): int
 {
-    $stmt = $pdo->query("
-        SELECT id FROM stock_movements
+    $stmt = $pdo->prepare("
+        UPDATE stock_movements
+        SET gl_status = 'Exempt'
         WHERE movement_type IN ('Stock Out', 'stock_out')
-          AND (gl_status IS NULL OR gl_status = 'Pending Classification' OR gl_status = 'Pending')
-        ORDER BY id ASC
+          AND (gl_status IS NULL OR gl_status IN ('Pending Classification', 'Pending'))
     ");
-    $movements = $stmt->fetchAll(PDO::FETCH_COLUMN);
-
-    $processed = 0;
-    foreach ($movements as $mId) {
-        $midInt = (int)$mId;
-        gl_auto_post_stock_movement($pdo, $midInt, $actorUser);
-        $processed++;
-    }
-    return $processed;
+    $stmt->execute();
+    return $stmt->rowCount();
 }
 
 

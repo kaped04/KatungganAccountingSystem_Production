@@ -358,9 +358,9 @@ function pi_record_stock_movement(
         if ($totalCost === null || $totalCost <= 0) {
             $totalCost = round($qtyRemoved * $unitCost, 2);
         }
-        if ($glStatus === 'Not Applicable') {
-            $glStatus = 'Pending Classification';
-        }
+        $glStatus = 'Exempt';
+        $expenseAccountId = null;
+        $journalEntryId = null;
     }
 
     // 5. Insert into stock movements

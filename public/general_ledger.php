@@ -312,6 +312,21 @@ $search = trim((string)($_GET['search'] ?? ''));
 
 $whereGL = [];
 $paramsGL = [];
+$whereGL[] = "NOT EXISTS (
+    SELECT 1
+    FROM stock_movements stock_out
+    WHERE je.source_table = 'stock_movements'
+      AND stock_out.id = je.source_id
+      AND stock_out.movement_type IN ('Stock Out', 'stock_out')
+)";
+$whereGL[] = "NOT EXISTS (
+    SELECT 1
+    FROM journal_entries stock_out_entry
+    JOIN stock_movements stock_out ON stock_out.id = stock_out_entry.source_id
+    WHERE je.reversal_of_id = stock_out_entry.id
+      AND stock_out_entry.source_table = 'stock_movements'
+      AND stock_out.movement_type IN ('Stock Out', 'stock_out')
+)";
 if ($from !== '') { $whereGL[] = 'je.entry_date >= :from_date'; $paramsGL[':from_date'] = $from; }
 if ($to !== '') { $whereGL[] = 'je.entry_date <= :to_date'; $paramsGL[':to_date'] = $to; }
 if (in_array($status, ['Draft', 'Posted'], true)) { $whereGL[] = 'je.status = :status'; $paramsGL[':status'] = $status; }
