@@ -149,10 +149,10 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     font-family: Inter, "Segoe UI", Arial, sans-serif;
 }
 
-/* Inventory summary cards fill the available row and emphasize the counts. */
-.summary-grid {
+/* Inventory summary cards fill the available row. */
+.inventory-page .summary-grid {
     width: 100%;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     overflow: visible;
 }
 
@@ -165,14 +165,184 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 @media (max-width: 800px) {
-    .summary-grid {
+    .inventory-page .summary-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
 @media (max-width: 480px) {
-    .summary-grid {
+    .inventory-page .summary-grid {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* Inventory catalog table follows the Purchase & Payables table styling. */
+.inventory-table-wrap {
+    width: 100% !important;
+    overflow: visible !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 8px !important;
+    background: #fff !important;
+}
+
+#inventoryTable.inventory-catalog-table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+    margin: 0 !important;
+}
+
+#inventoryTable.inventory-catalog-table thead th {
+    padding: 8px 6px !important;
+    background: var(--primary-light) !important;
+    border-bottom: 1.5px solid var(--border) !important;
+    color: #0b2f6b !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.4px !important;
+    text-align: left;
+    text-transform: uppercase !important;
+    vertical-align: middle !important;
+    white-space: normal !important;
+}
+
+#inventoryTable.inventory-catalog-table tbody td,
+#inventoryTable.inventory-catalog-table tfoot td {
+    padding: 9px 10px !important;
+    border-bottom: 1px solid #edf1f7 !important;
+    color: #1e293b !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+    line-height: 1.4 !important;
+    overflow-wrap: anywhere !important;
+    vertical-align: middle !important;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-select-column {
+    width: 4% !important;
+    min-width: 0 !important;
+}
+
+#inventoryTable.inventory-catalog-table .col-item-name {
+    width: 24% !important;
+}
+
+#inventoryTable.inventory-catalog-table .col-category {
+    width: 19% !important;
+}
+
+#inventoryTable.inventory-catalog-table .col-stock {
+    width: 18% !important;
+    text-align: right !important;
+}
+
+#inventoryTable.inventory-catalog-table .col-stock-status {
+    width: 14% !important;
+}
+
+#inventoryTable.inventory-catalog-table .col-actions {
+    width: 21% !important;
+}
+
+#inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-item-name {
+    width: 25% !important;
+}
+
+#inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-category {
+    width: 20% !important;
+}
+
+#inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-stock {
+    width: 18% !important;
+}
+
+#inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-stock-status {
+    width: 15% !important;
+}
+
+#inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-actions {
+    width: 22% !important;
+}
+
+#inventoryTable .item-name-link {
+    display: inline;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--primary);
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+    font-weight: 600;
+    text-align: left;
+    text-decoration: none !important;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+#inventoryTable .item-name-link:hover {
+    color: #1d4ed8 !important;
+    text-decoration: none !important;
+}
+
+#inventoryTable .category-tag,
+#inventoryTable .stock-status-badge {
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+}
+
+#inventoryTable .stock-status-badge {
+    padding: 4px 8px;
+    white-space: normal;
+}
+
+#inventoryTable .inventory-action-btn {
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+}
+
+#inventoryTable .stock-status-badge svg {
+    display: none;
+}
+
+#inventoryTable td.table-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+}
+
+.inventory-action-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+#inventoryTable .inventory-download-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    gap: 5px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    background: #fff;
+    color: #334155;
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 11px;
+    text-decoration: none;
+}
+
+@media (max-width: 800px) {
+    #inventoryTable.inventory-catalog-table .inventory-action-header span {
+        display: none;
     }
 }
 
@@ -1156,7 +1326,7 @@ td.table-actions {
 
 .item-name-link:hover {
     color: #1d4ed8 !important;
-    text-decoration: underline !important;
+    text-decoration: none !important;
 }
 
 @media print {

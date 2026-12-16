@@ -7,15 +7,24 @@ document.addEventListener('DOMContentLoaded', function () {
     const poSearchForm = document.getElementById('poSearchForm');
     const poSearchInput = poSearchForm?.querySelector('input[name="search"]');
     if (poSearchForm && poSearchInput) {
-        let previousSearchValue = poSearchInput.value;
+        let searchTimer;
         poSearchInput.addEventListener('input', function () {
-            const currentSearchValue = poSearchInput.value;
-            if (previousSearchValue !== '' && currentSearchValue === '') {
+            window.clearTimeout(searchTimer);
+            searchTimer = window.setTimeout(function () {
                 poSearchForm.requestSubmit();
-            }
-            previousSearchValue = currentSearchValue;
+            }, 300);
         });
+
     }
+
+    document.querySelectorAll('[data-auto-dismiss]').forEach(function (toast) {
+        const dismiss = function () {
+            toast.classList.add('is-hiding');
+            window.setTimeout(function () { toast.remove(); }, 180);
+        };
+        toast.querySelector('.purchase-toast-close')?.addEventListener('click', dismiss);
+        window.setTimeout(dismiss, 5000);
+    });
 
     document.addEventListener('keydown', function (event) {
         if (event.target.matches('input[type="number"]') && event.key === '-') event.preventDefault();
@@ -1141,6 +1150,21 @@ document.addEventListener('DOMContentLoaded', function () {
     // =========================================================================
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
+
+    document.querySelectorAll('.po-clickable-row').forEach(function (row) {
+        const showDetails = function () {
+            row.querySelector('.view-po-btn')?.click();
+        };
+        row.addEventListener('click', function (event) {
+            if (event.target.closest('button, a, input, select, textarea, [data-open-modal]')) return;
+            showDetails();
+        });
+        row.addEventListener('keydown', function (event) {
+            if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
+            event.preventDefault();
+            showDetails();
+        });
+    });
 
     document.querySelectorAll('.view-po-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {

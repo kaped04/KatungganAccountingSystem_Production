@@ -1949,17 +1949,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
 /*
 |--------------------------------------------------------------------------
-| QUERY PURCHASE ORDERS (Tabs: Open, Approved, Pending, Cancelled)
+| QUERY PURCHASE ORDERS (Tabs: All, Pending, Cancelled)
 |--------------------------------------------------------------------------
 */
 $activeTab = trim($_GET['tab'] ?? 'all');
-if (!in_array($activeTab, ['all', 'approved', 'pending', 'cancelled'], true)) $activeTab = 'all';
+if (!in_array($activeTab, ['all', 'pending', 'cancelled'], true)) $activeTab = 'all';
 
 $search = trim($_GET['search'] ?? '');
-$filterPaymentStatus = trim($_GET['payment_status'] ?? '');
-if (!$canViewPurchaseFinancials) {
-    $filterPaymentStatus = '';
-}
 
 $pendingItemCondition = static function (string $itemAlias): string {
     return "COALESCE({$itemAlias}.quantity_received, 0) <= 0.0001
@@ -1989,17 +1985,13 @@ $hasPendingItems = "EXISTS (
 $where = ['1=1'];
 $params = [];
 
-if ($activeTab === 'approved') {
-    $where[] = "po.status = 'Approved'";
-    $where[] = $hasPendingItems;
-} elseif ($activeTab === 'pending') {
+if ($activeTab === 'pending') {
     $where[] = "po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered')";
     $where[] = "({$hasPendingItems} OR po.status = 'Pending Excess Approval')";
 } elseif ($activeTab === 'cancelled') {
     $where[] = "po.status IN ('Cancelled', 'Rejected')";
 } else {
-    $where[] = "po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered', 'Approved')";
-    $where[] = "({$hasPendingItems} OR po.status = 'Pending Excess Approval')";
+    $where[] = "po.status NOT IN ('Received', 'Fully Received', 'Over-Received')";
 }
 
 if ($search !== '') {
@@ -2007,6 +1999,13 @@ if ($search !== '') {
     $where[] = "(
         po.po_number LIKE :search_po_number
         OR po.supplier_name LIKE :search_po_supplier
+        OR EXISTS (
+            SELECT 1
+            FROM purchase_order_items search_poi
+            JOIN inventory_items search_ii ON search_ii.id = search_poi.inventory_item_id
+            WHERE search_poi.purchase_order_id = po.id
+                AND search_ii.name LIKE :search_item_name
+        )
         OR EXISTS (
             SELECT 1
             FROM stock_receipts sr
@@ -2020,54 +2019,13 @@ if ($search !== '') {
     )";
     $params[':search_po_number'] = $searchPattern;
     $params[':search_po_supplier'] = $searchPattern;
+    $params[':search_item_name'] = $searchPattern;
     $params[':search_receipt_supplier'] = $searchPattern;
     $params[':search_receipt_item_supplier'] = $searchPattern;
 }
 
 $whereSql = implode(' AND ', $where);
 
-$financialSelect = $canViewPurchaseFinancials
-    ? "SUM(CASE WHEN poi.unit_cost IS NOT NULL THEN poi.quantity_ordered * poi.unit_cost ELSE 0 END) AS priced_subtotal,
-        SUM(CASE WHEN poi.unit_cost IS NOT NULL THEN poi.quantity_received * poi.unit_cost ELSE 0 END) AS accepted_goods_value,
-        SUM(CASE WHEN poi.unit_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_count,
-        COALESCE(MAX(rcv_agg.total_received_cost), 0) AS total_received_cost,
-        COALESCE(MAX(rcv_agg.receipts_count), 0) AS receipts_count,
-        COALESCE(MAX(rcv_agg.priced_receipts_count), 0) AS priced_receipts_count,
-        inv.id AS invoice_id, inv.invoice_number, inv.amount AS invoice_amount,
-        inv.status AS invoice_status, COALESCE(pay_agg.total_paid, 0) AS total_paid"
-    : "0 AS priced_subtotal, 0 AS accepted_goods_value, COUNT(poi.id) AS unpriced_count,
-        0 AS total_received_cost, 0 AS receipts_count, 0 AS priced_receipts_count,
-        NULL AS invoice_id, NULL AS invoice_number, 0 AS invoice_amount,
-        NULL AS invoice_status, 0 AS total_paid";
-$financialJoins = $canViewPurchaseFinancials
-    ? "LEFT JOIN supplier_invoices inv ON inv.purchase_order_id = po.id
-       LEFT JOIN (SELECT invoice_id, SUM(amount) AS total_paid FROM supplier_payments GROUP BY invoice_id) pay_agg ON pay_agg.invoice_id = inv.id
-       LEFT JOIN (
-           SELECT 
-               sr.purchase_order_id,
-               COUNT(sr.id) AS receipts_count,
-               SUM(CASE 
-                   WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) 
-                   THEN COALESCE(sr.total_receipt_cost, item_totals.items_cost, 0)
-                   ELSE 0 
-               END) AS total_received_cost,
-               SUM(CASE 
-                   WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) 
-                        AND (sr.total_receipt_cost IS NOT NULL OR item_totals.items_cost IS NOT NULL)
-                   THEN 1
-                   ELSE 0
-               END) AS priced_receipts_count
-           FROM stock_receipts sr
-           LEFT JOIN (
-               SELECT receipt_id, SUM(total_cost) AS items_cost
-               FROM stock_receipt_items
-               WHERE total_cost IS NOT NULL AND total_cost > 0
-               GROUP BY receipt_id
-           ) item_totals ON item_totals.receipt_id = sr.id
-           WHERE (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
-           GROUP BY sr.purchase_order_id
-       ) rcv_agg ON rcv_agg.purchase_order_id = po.id"
-    : '';
 $supplierJoins = "LEFT JOIN (
     SELECT
         sr.purchase_order_id,
@@ -2082,9 +2040,6 @@ $supplierJoins = "LEFT JOIN (
         AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
     GROUP BY sr.purchase_order_id
 ) received_suppliers ON received_suppliers.purchase_order_id = po.id";
-$poGroupBy = $canViewPurchaseFinancials
-    ? 'po.id, inv.id, received_suppliers.actual_supplier_names'
-    : 'po.id, received_suppliers.actual_supplier_names';
 
 $poQuery = "
     SELECT 
@@ -2097,22 +2052,16 @@ $poQuery = "
         po.status AS po_status,
         po.remarks,
         po.created_by,
-        GROUP_CONCAT(
-            DISTINCT CASE WHEN {$pendingOrderItemCondition} THEN ii.name END
-            ORDER BY ii.name SEPARATOR ', '
-        ) AS pending_item_names,
+        GROUP_CONCAT(DISTINCT ii.name ORDER BY ii.name SEPARATOR ', ') AS item_names,
         COUNT(DISTINCT CASE WHEN {$pendingOrderItemCondition} THEN poi.id END) AS pending_item_count,
-        COUNT(poi.id) AS item_count,
-        {$financialSelect},
-        COALESCE(SUM(poi.quantity_received), 0) AS total_received,
-        COALESCE(SUM(poi.quantity_ordered), 0) AS total_ordered
+        COUNT(DISTINCT poi.inventory_item_id) AS unique_item_count,
+        COALESCE(SUM(poi.quantity_received), 0) AS total_received
     FROM purchase_orders po
     {$supplierJoins}
     LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
     LEFT JOIN inventory_items ii ON ii.id = poi.inventory_item_id
-    {$financialJoins}
     WHERE {$whereSql}
-    GROUP BY {$poGroupBy}
+    GROUP BY po.id, received_suppliers.actual_supplier_names
     ORDER BY po.order_date DESC, po.id DESC
 ";
 
@@ -2121,74 +2070,33 @@ $stmt->execute($params);
 $rawOrders = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $purchaseOrders = [];
-$metricTotalSpend = 0.00;
-$metricOutstandingPayables = 0.00;
-
 foreach ($rawOrders as $order) {
-    $computedPaymentStatus = $canViewPurchaseFinancials ? 'Uninvoiced' : '';
-    if ($order['invoice_id']) {
-        $invAmount = (float) $order['invoice_amount'];
-        $paid = (float) $order['total_paid'];
-        if ($paid >= $invAmount - 0.009) {
-            $computedPaymentStatus = 'Paid';
-        } elseif ($paid > 0.001) {
-            $computedPaymentStatus = 'Partially Paid';
-        } else {
-            $computedPaymentStatus = 'Unpaid';
-        }
-    }
-    $order['computed_payment_status'] = $computedPaymentStatus;
-
-    if ($filterPaymentStatus !== '' && $computedPaymentStatus !== $filterPaymentStatus) {
-        continue;
-    }
-
-    $isFullyPriced = ((int)$order['unpriced_count'] === 0 && (int)$order['item_count'] > 0);
-    $order['is_fully_priced'] = $isFullyPriced;
-
     $purchaseOrders[] = $order;
-    $poSpend = 0.0;
-    if ((int)($order['receipts_count'] ?? 0) > 0 && (float)($order['total_received_cost'] ?? 0) > 0) {
-        $poSpend = (float)$order['total_received_cost'];
-    } else {
-        $poSpend = (float)$order['priced_subtotal'];
-    }
-    $metricTotalSpend += $poSpend;
-    if ($order['invoice_id']) {
-        $metricOutstandingPayables += max(0.0, (float) $order['invoice_amount'] - (float) $order['total_paid']);
-    }
 }
 
 // Server-side pagination for Purchase Orders
-$poPerPageChoice = (int)($_GET['per_page'] ?? 25);
+$poPerPageChoice = (int)($_GET['per_page'] ?? 10);
 $poPage = (int)($_GET['page'] ?? 1);
 $poPagination = app_paginate(count($purchaseOrders), $poPage, $poPerPageChoice);
 $pagedPurchaseOrders = array_slice($purchaseOrders, $poPagination['offset'], $poPagination['per_page']);
 $poTabQueryParams = $_GET;
 unset($poTabQueryParams['page']);
+unset($poTabQueryParams['payment_status']);
+$poTabQueryParams['tab'] = $activeTab;
 $poTabQueryParams['per_page'] = $poPagination['per_page'];
 
 $tabCountStmt = $pdo->query("SELECT
-    SUM(CASE WHEN po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered', 'Approved')
-        AND ({$hasPendingItems} OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS open_count,
-    SUM(CASE WHEN po.status = 'Approved' AND {$hasPendingItems} THEN 1 ELSE 0 END) AS approved_count,
     SUM(CASE WHEN po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered')
         AND ({$hasPendingItems} OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS pending_count,
     SUM(CASE WHEN po.status IN ('Cancelled', 'Rejected') THEN 1 ELSE 0 END) AS cancelled_count,
-    COUNT(*) AS total_count
+    SUM(CASE WHEN po.status NOT IN ('Received', 'Fully Received', 'Over-Received') THEN 1 ELSE 0 END) AS total_count
     FROM purchase_orders po");
 $tabCountsRow = $tabCountStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 $tabCounts = [
-    'open' => (int)($tabCountsRow['open_count'] ?? 0),
-    'approved' => (int)($tabCountsRow['approved_count'] ?? 0),
     'pending' => (int)($tabCountsRow['pending_count'] ?? 0),
     'cancelled' => (int)($tabCountsRow['cancelled_count'] ?? 0),
     'total' => (int)($tabCountsRow['total_count'] ?? 0),
 ];
-$poSummary = $pdo->query("SELECT COALESCE(SUM(poi.quantity_ordered), 0) AS total_quantity,
-    COALESCE(SUM(CASE WHEN poi.unit_cost IS NOT NULL THEN poi.quantity_ordered * poi.unit_cost ELSE 0 END), 0) AS total_amount
-    FROM purchase_order_items poi")->fetch(PDO::FETCH_ASSOC) ?: ['total_quantity' => 0, 'total_amount' => 0];
-
 // Unpaid/Partially paid supplier invoices for Record Payment modal
 $unpaidInvoices = [];
 if ($canRecordPayment) {
@@ -2309,35 +2217,23 @@ if ($canViewPurchaseFinancials) {
         </header>
 
         <?php if ($successMessage !== ''): ?>
-            <div class="notice notice-success" role="status"><?= pi_h($successMessage) ?></div>
+            <div class="purchase-toast purchase-toast-success" role="status" data-auto-dismiss>
+                <span><?= pi_h($successMessage) ?></span>
+                <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
+            </div>
         <?php endif; ?>
         <?php if ($errorMessage !== ''): ?>
-            <div class="notice notice-error" role="alert"><?= pi_h($errorMessage) ?></div>
+            <div class="purchase-toast purchase-toast-error" role="alert" data-auto-dismiss>
+                <span><?= pi_h($errorMessage) ?></span>
+                <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
+            </div>
         <?php endif; ?>
-
-        <!-- Summary Metric Cards -->
-        <div class="summary-grid">
-            <div class="summary-card">
-                <div class="summary-label">Total Purchase Orders</div>
-                <div class="summary-value"><?= number_format($tabCounts['total']) ?></div>
-                <div class="summary-note">Total Quantity: <?= pi_h(pi_qty($poSummary['total_quantity'])) ?></div>
-                <div class="summary-note">Total Amount: <?= $canViewPurchaseFinancials ? '₱' . number_format((float)$poSummary['total_amount'], 2) : '—' ?></div>
-            </div>
-            <div class="summary-card">
-                <div class="summary-label">Open Orders</div>
-                <div class="summary-value" style="color: #b45309;"><?= number_format($tabCounts['open']) ?></div>
-                <div class="summary-note">Active orders awaiting delivery</div>
-            </div>
-        </div>
 
         <!-- Purchase Order status filters -->
         <div class="filter-tabs-container">
             <div class="filter-tabs">
                 <a href="purchases.php?<?= pi_h(http_build_query(array_merge($poTabQueryParams, ['tab' => 'all']))) ?>" class="filter-tab <?= $activeTab === 'all' ? 'active' : '' ?>">
-                    Open <span class="tab-badge"><?= $tabCounts['open'] ?></span>
-                </a>
-                <a href="purchases.php?<?= pi_h(http_build_query(array_merge($poTabQueryParams, ['tab' => 'approved']))) ?>" class="filter-tab <?= $activeTab === 'approved' ? 'active' : '' ?>">
-                    Approved <span class="tab-badge"><?= $tabCounts['approved'] ?></span>
+                    All <span class="tab-badge"><?= $tabCounts['total'] ?></span>
                 </a>
                 <a href="purchases.php?<?= pi_h(http_build_query(array_merge($poTabQueryParams, ['tab' => 'pending']))) ?>" class="filter-tab <?= $activeTab === 'pending' ? 'active' : '' ?>">
                     Pending <span class="tab-badge"><?= $tabCounts['pending'] ?></span>
@@ -2347,30 +2243,15 @@ if ($canViewPurchaseFinancials) {
                 </a>
             </div>
 
-            <!-- Search box & Payment status filter -->
+            <!-- Purchase order search -->
             <form method="GET" action="purchases.php" class="tab-search-form" id="poSearchForm">
                 <input type="hidden" name="tab" value="<?= pi_h($activeTab) ?>">
                 <input type="hidden" name="per_page" value="<?= (int)$poPagination['per_page'] ?>">
                 <input type="hidden" name="page" value="1">
                 <div class="search-input">
                     <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                    <input type="search" name="search" value="<?= pi_h($search) ?>" placeholder="Search PO # or Store / Supplier...">
+                    <input type="search" name="search" value="<?= pi_h($search) ?>" placeholder="Search PO number, supplier, or item...">
                 </div>
-
-                <?php if ($canViewPurchaseFinancials): ?>
-                <select name="payment_status" style="width: auto; min-height: 34px; padding: 4px 8px; font-size: 11px;">
-                    <option value="">All Payments</option>
-                    <option value="Uninvoiced" <?= $filterPaymentStatus === 'Uninvoiced' ? 'selected' : '' ?>>Uninvoiced</option>
-                    <option value="Unpaid" <?= $filterPaymentStatus === 'Unpaid' ? 'selected' : '' ?>>Unpaid</option>
-                    <option value="Partially Paid" <?= $filterPaymentStatus === 'Partially Paid' ? 'selected' : '' ?>>Partially Paid</option>
-                    <option value="Paid" <?= $filterPaymentStatus === 'Paid' ? 'selected' : '' ?>>Paid</option>
-                </select>
-                <?php endif; ?>
-
-                <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-                <?php if ($search !== '' || $filterPaymentStatus !== ''): ?>
-                    <a href="purchases.php?tab=<?= pi_h($activeTab) ?><?= $poPagination['per_page'] !== 25 ? '&per_page=' . $poPagination['per_page'] : '' ?>" class="btn btn-secondary btn-sm">Clear</a>
-                <?php endif; ?>
             </form>
         </div>
 
@@ -2382,19 +2263,17 @@ if ($canViewPurchaseFinancials) {
                         <tr>
                             <th class="col-po-no">PO Number</th>
                             <th class="col-date">Order Date</th>
-                            <th class="col-supplier">Supplier / Store</th>
-                            <th class="col-product">Pending Product / Item</th>
-                            <th class="col-items-count" style="text-align: center;">Pending Items</th>
-                            <?php if ($canViewPurchaseFinancials): ?><th class="numeric col-total" style="text-align: right;">Total (₱)</th><?php endif; ?>
+                            <th class="col-supplier">Supplier</th>
+                            <th class="col-product">Item</th>
+                            <th class="col-items-count" style="text-align: center;">Item Quantity</th>
                             <th class="col-status" style="text-align: center;">Status</th>
-                            <?php if ($canViewPurchaseFinancials): ?><th class="col-payment" style="text-align: center;">Payment</th><?php endif; ?>
                             <th class="col-actions" style="text-align: right;">Action</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($pagedPurchaseOrders)): ?>
                             <tr>
-                                <td colspan="<?= $canViewPurchaseFinancials ? 9 : 7 ?>" class="empty-state">
+                                <td colspan="7" class="empty-state">
                                     <?php if ($search !== ''): ?>
                                         No purchase orders match &ldquo;<?= pi_h($search) ?>&rdquo; in the selected status tab.
                                     <?php else: ?>
@@ -2406,11 +2285,9 @@ if ($canViewPurchaseFinancials) {
                             <?php foreach ($pagedPurchaseOrders as $po): ?>
                                 <?php
                                 $status = $po['po_status'];
-                                $pendingItemNames = trim((string)($po['pending_item_names'] ?? ''));
-                                if ($pendingItemNames === '' && $status === 'Pending Excess Approval') {
-                                    $pendingItemNames = 'Awaiting excess approval';
-                                }
+                                $itemNames = trim((string)($po['item_names'] ?? ''));
                                 $pendingItemCount = (int)($po['pending_item_count'] ?? 0);
+                                $uniqueItemCount = (int)($po['unique_item_count'] ?? 0);
                                 $actualSupplierNames = trim((string)($po['actual_supplier_names'] ?? ''));
                                 $supplierDisplay = $actualSupplierNames !== '' ? $actualSupplierNames : $po['display_supplier'];
                                 $badgeClass = 'status-draft';
@@ -2422,12 +2299,8 @@ if ($canViewPurchaseFinancials) {
                                 elseif ($status === 'Closed') $badgeClass = 'status-draft';
                                 elseif ($status === 'Cancelled' || $status === 'Rejected') $badgeClass = 'status-rejected';
 
-                                $payPill = 'status-other';
-                                if ($po['computed_payment_status'] === 'Paid') $payPill = 'status-fully-received';
-                                elseif ($po['computed_payment_status'] === 'Partially Paid') $payPill = 'status-pending-approval';
-                                elseif ($po['computed_payment_status'] === 'Unpaid') $payPill = 'status-rejected';
                                 ?>
-                                <tr>
+                                <tr class="po-clickable-row" data-po-id="<?= (int)$po['id'] ?>" tabindex="0" aria-label="View purchase order details for <?= pi_h($po['po_number']) ?>">
                                     <td class="col-po-no">
                                         <button type="button" class="link-btn view-po-btn" data-po-id="<?= (int) $po['id'] ?>">
                                             <strong><?= pi_h($po['po_number']) ?></strong>
@@ -2439,54 +2312,18 @@ if ($canViewPurchaseFinancials) {
                                         <?php if ($actualSupplierNames !== '' && $po['display_supplier'] !== '—' && $actualSupplierNames !== $po['display_supplier']): ?>
                                             <div class="description-sub">PO supplier: <?= pi_h($po['display_supplier']) ?></div>
                                         <?php endif; ?>
-                                        <?php if (!empty($po['remarks'])): ?>
-                                            <div class="description-sub"><?= pi_h($po['remarks']) ?></div>
-                                        <?php endif; ?>
                                     </td>
                                     <td class="col-product">
-                                        <div class="col-items" title="<?= pi_h($pendingItemNames ?: '—') ?>"><?= pi_h($pendingItemNames ?: '—') ?></div>
+                                        <div class="col-items" title="<?= pi_h($itemNames ?: '—') ?>"><?= pi_h($itemNames ?: '—') ?></div>
                                     </td>
                                     <td class="col-items-count" style="text-align: center;">
-                                        <?php if ($pendingItemCount > 0): ?>
-                                            <?= number_format($pendingItemCount) ?>
-                                        <?php elseif ($status === 'Pending Excess Approval'): ?>
-                                            <span title="Awaiting excess delivery review">Review</span>
-                                        <?php else: ?>
-                                            0
-                                        <?php endif; ?>
+                                        <?= number_format($uniqueItemCount) ?>
                                     </td>
-                                    <?php if ($canViewPurchaseFinancials): ?><td class="numeric col-total">
-                                        <?php 
-                                        $rcvCount = (int)($po['receipts_count'] ?? 0);
-                                        $rcvCost = (float)($po['total_received_cost'] ?? 0);
-                                        $pricedRcvCount = (int)($po['priced_receipts_count'] ?? 0);
-                                        $subtotal = (float)($po['priced_subtotal'] ?? 0);
-                                        ?>
-                                        <?php if ($rcvCount > 0): ?>
-                                            <?php if ($rcvCost > 0.0001 || $pricedRcvCount > 0): ?>
-                                                <strong><?= pi_money($rcvCost) ?></strong>
-                                            <?php else: ?>
-                                                <span class="muted-text">—</span>
-                                            <?php endif; ?>
-                                        <?php elseif ($po['is_fully_priced'] && $subtotal > 0): ?>
-                                            <strong><?= pi_money($subtotal) ?></strong>
-                                        <?php elseif ($subtotal > 0): ?>
-                                            <strong><?= pi_money($subtotal) ?></strong>
-                                            <small class="description-sub" style="color: #b45309;">(Inc)</small>
-                                        <?php else: ?>
-                                            <span class="muted-text">—</span>
-                                        <?php endif; ?>
-                                    </td><?php endif; ?>
                                     <td class="col-status" style="text-align: center;">
                                         <span class="status-pill <?= $badgeClass ?>">
                                             <?= pi_h($status) ?>
                                         </span>
                                     </td>
-                                    <?php if ($canViewPurchaseFinancials): ?><td class="col-payment" style="text-align: center;">
-                                        <span class="status-pill <?= $payPill ?>">
-                                            <?= pi_h($po['computed_payment_status']) ?>
-                                        </span>
-                                    </td><?php endif; ?>
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="table-actions">
                                             <?php 
@@ -2500,32 +2337,11 @@ if ($canViewPurchaseFinancials) {
                                                 </button>
                                             <?php endif; ?>
 
-                                            <!-- Compact 3-dot contextual menu for secondary/contextual actions -->
-                                            <div class="action-dropdown-wrap">
-                                                <button type="button" class="btn-dots action-menu-trigger" aria-label="Order actions" title="More actions" aria-expanded="false">
-                                                    &#8942;
+                                            <?php if ($canCancelPo && $status === 'Pending' && (float)$po['total_received'] <= 0.0001): ?>
+                                                <button type="button" class="btn btn-danger btn-sm open-cancel-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" title="Cancel Purchase Order">
+                                                    Cancel
                                                 </button>
-                                                <div class="action-menu-dropdown">
-                                                    <button type="button" class="action-menu-item view-po-btn" data-po-id="<?= (int) $po['id'] ?>">
-                                                        View Details
-                                                    </button>
-                                                    <?php if ($canReceiveOrder): ?>
-                                                        <button type="button" class="action-menu-item open-receive-modal-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" data-supplier="<?= pi_h($po['display_supplier']) ?>" data-date="<?= pi_date($po['order_date']) ?>" data-items="<?= $pendingItemCount ?>">
-                                                            Receive Items
-                                                        </button>
-                                                    <?php endif; ?>
-                                                    <?php if ($canClosePo && in_array($status, ['Partially Received', 'Received', 'Approved', 'Ordered'], true)): ?>
-                                                        <button type="button" class="action-menu-item open-close-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>">
-                                                            Close Order
-                                                        </button>
-                                                    <?php endif; ?>
-                                                    <?php if ($canCancelPo && $status === 'Pending' && (float)$po['total_received'] <= 0.0001): ?>
-                                                        <button type="button" class="action-menu-item danger-text open-cancel-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>">
-                                                            Cancel PO
-                                                        </button>
-                                                    <?php endif; ?>
-                                                </div>
-                                            </div>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                 </tr>
@@ -2536,7 +2352,7 @@ if ($canViewPurchaseFinancials) {
             </div>
 
             <!-- Standard Pagination Bar -->
-            <?= app_render_pagination($poPagination, 'purchases.php', $_GET, 'purchase orders') ?>
+            <?= app_render_pagination($poPagination, 'purchases.php', $poTabQueryParams, 'purchase orders') ?>
         </section>
     </main>
 </div>

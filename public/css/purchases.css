@@ -74,8 +74,27 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     gap: 8px;
 }
 
-.tab-search-form .search-input {
-    width: 260px;
+#poSearchForm {
+    flex: 0 0 280px;
+    width: 280px;
+    min-width: 280px;
+    max-width: 280px;
+}
+
+#poSearchForm .search-input {
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+#poSearchForm .search-input input[type="search"] {
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 /* 6.2 Status Badges (Strict PRD Definitions) */
@@ -800,7 +819,7 @@ body.purchases-page .modal-footer .btn,
    ========================================================================== */
 .po-table-wrap {
     width: 100% !important;
-    overflow-x: auto !important; /* Allow clean horizontal scroll on narrow screens */
+    overflow: visible !important;
     border: 1px solid var(--border) !important;
     border-radius: 8px !important;
     background: #fff !important;
@@ -809,8 +828,8 @@ body.purchases-page .modal-footer .btn,
 
 #poTable {
     width: 100% !important;
-    min-width: 1100px !important; /* Prevents action button wrapping or column cramping on narrow screens */
-    table-layout: auto !important; /* Naturally balances columns based on content */
+    min-width: 0 !important;
+    table-layout: fixed !important;
     border-collapse: collapse !important;
     white-space: normal !important;
     margin: 0 !important;
@@ -818,24 +837,34 @@ body.purchases-page .modal-footer .btn,
 
 #poTable thead th {
     background: var(--primary-light) !important;
-    color: var(--primary) !important;
-    font-size: 11.5px !important;
+    color: #0b2f6b !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
     font-weight: 700 !important;
     text-transform: uppercase !important;
     letter-spacing: 0.4px !important;
-    padding: 10px 12px !important;
+    padding: 8px 6px !important;
     border-bottom: 1.5px solid var(--border) !important;
     vertical-align: middle !important;
-    white-space: nowrap !important;
+    white-space: normal !important;
+}
+
+#poTable thead th.col-date,
+#poTable thead th.col-items-count {
+    color: #0b2f6b !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
 }
 
 #poTable tbody td {
-    padding: 9px 12px !important;
+    padding: 9px 10px !important;
     font-size: 12.5px !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
     vertical-align: middle !important;
     border-bottom: 1px solid #edf1f7 !important;
     line-height: 1.4 !important;
     color: #1e293b !important;
+    overflow-wrap: anywhere !important;
 }
 
 #poTable tbody tr:hover {
@@ -844,8 +873,8 @@ body.purchases-page .modal-footer .btn,
 
 /* Balanced Column Widths & Content Styling */
 #poTable .col-po-no {
-    min-width: 125px !important;
-    white-space: nowrap !important;
+    width: 12% !important;
+    min-width: 0 !important;
 }
 
 #poTable .col-po-no .link-btn {
@@ -862,15 +891,19 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-date {
-    min-width: 100px !important;
-    white-space: nowrap !important;
+    width: 12% !important;
+    min-width: 0 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
     color: #475569 !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
     font-size: 12.5px !important;
 }
 
 #poTable .col-supplier {
-    min-width: 160px !important;
-    max-width: 250px !important;
+    width: 17% !important;
+    min-width: 0 !important;
+    max-width: none !important;
 }
 
 #poTable .col-supplier .description-main {
@@ -879,7 +912,7 @@ body.purchases-page .modal-footer .btn,
     color: #0f172a !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
-    white-space: normal !important;
+    white-space: nowrap !important;
     line-height: 1.35 !important;
 }
 
@@ -888,12 +921,13 @@ body.purchases-page .modal-footer .btn,
     color: #64748b !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
-    white-space: normal !important;
+    white-space: nowrap !important;
     margin-top: 2px !important;
 }
 
 #poTable .col-product {
-    min-width: 210px !important;
+    width: 25% !important;
+    min-width: 0 !important;
 }
 
 #poTable .col-product .col-items {
@@ -902,33 +936,25 @@ body.purchases-page .modal-footer .btn,
     line-height: 1.4 !important;
     word-break: break-word !important;
     display: -webkit-box !important;
-    -webkit-line-clamp: 2 !important;
+    -webkit-line-clamp: 1 !important;
     -webkit-box-orient: vertical !important;
     overflow: hidden !important;
 }
 
 #poTable .col-items-count {
-    min-width: 65px !important;
+    width: 8% !important;
+    min-width: 0 !important;
     text-align: center !important;
     white-space: nowrap !important;
     font-weight: 600 !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
     font-size: 12.5px !important;
 }
 
-#poTable .col-total {
-    min-width: 110px !important;
-    text-align: right !important;
-    white-space: nowrap !important;
-    font-size: 13px !important;
-    font-weight: 700 !important;
-    color: #0f172a !important;
-}
-
-#poTable .col-status,
-#poTable .col-payment {
-    min-width: 105px !important;
+#poTable .col-status {
+    width: 10% !important;
+    min-width: 0 !important;
     text-align: center !important;
-    white-space: nowrap !important;
 }
 
 #poTable .status-pill {
@@ -936,15 +962,15 @@ body.purchases-page .modal-footer .btn,
     padding: 3px 9px !important;
     font-weight: 600 !important;
     border-radius: 12px !important;
-    white-space: nowrap !important;
+    white-space: normal !important;
     display: inline-block !important;
 }
 
 /* Actions Column: Guaranteed Single Horizontal Row */
 #poTable th.col-actions,
 #poTable td.col-actions {
-    min-width: 275px !important;
-    width: 1% !important; /* Size exactly to button contents, give remaining width to content columns */
+    width: 16% !important;
+    min-width: 0 !important;
     text-align: right !important;
     white-space: nowrap !important;
     padding-right: 12px !important;
@@ -959,7 +985,7 @@ body.purchases-page .modal-footer .btn,
     justify-content: flex-end !important;
     gap: 5px !important;
     white-space: nowrap !important;
-    min-width: max-content !important;
+    min-width: 0 !important;
     min-height: 30px !important;
 }
 
@@ -1020,9 +1046,27 @@ body.purchases-page .modal-footer .btn,
 
 /* Summary Cards on Main PO View (Strictly Scoped) */
 body.purchases-page .summary-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)) !important;
     gap: 16px !important;
     margin-bottom: 18px !important;
+}
+
+body.purchases-page .shared-app-header {
+    min-height: 48px;
+    margin-bottom: 12px;
+}
+
+body.purchases-page .page-header {
+    margin-bottom: 10px;
+}
+
+body.purchases-page .filter-tabs-container {
+    margin-bottom: 10px;
+}
+
+body.purchases-page .filter-tab {
+    padding-top: 6px;
+    padding-bottom: 6px;
 }
 
 body.purchases-page .summary-card {
@@ -1047,6 +1091,68 @@ body.purchases-page .summary-card .summary-value {
 body.purchases-page .summary-card .summary-note {
     font-size: 11.5px !important;
     color: var(--muted) !important;
+}
+
+.po-clickable-row {
+    cursor: pointer;
+}
+
+.po-clickable-row:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.purchase-toast {
+    position: fixed;
+    z-index: 3000;
+    top: 20px;
+    left: 50%;
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    width: min(460px, calc(100vw - 32px));
+    padding: 14px 16px;
+    transform: translateX(-50%);
+    border: 1px solid;
+    border-radius: 10px;
+    box-shadow: 0 12px 30px rgb(15 23 42 / 18%);
+    font-size: 13px;
+    line-height: 1.5;
+    animation: purchase-toast-enter 180ms ease-out;
+}
+
+.purchase-toast-success {
+    color: #166534;
+    background: #f0fdf4;
+    border-color: #bbf7d0;
+}
+
+.purchase-toast-error {
+    color: #991b1b;
+    background: #fef2f2;
+    border-color: #fecaca;
+}
+
+.purchase-toast-close {
+    flex: 0 0 auto;
+    margin: -4px -5px 0 auto;
+    padding: 0 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 21px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.purchase-toast.is-hiding {
+    opacity: 0;
+    transition: opacity 180ms ease;
+}
+
+@keyframes purchase-toast-enter {
+    from { opacity: 0; transform: translate(-50%, -8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
 }
 
 /* ==========================================================================

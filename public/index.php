@@ -491,7 +491,6 @@ if ($canViewAudit) {
         <header class="page-header">
             <div>
                 <h1 class="page-title"><?= $isStaff ? 'Dashboard' : ($isManager ? 'Dashboard' : ($isAccounting ? 'Dashboard' : 'Dashboard')) ?></h1>
-                <p class="page-description"><?= $isStaff ? 'Your shift status and permitted inventory tasks.' : ($isManager ? 'Shift review, purchase delivery, and inventory tasks.' : ($isAccounting ? 'Financial summaries based on your report access.' : 'Authorized resort operations and financial overview.')) ?></p>
             </div>
         </header>
 
@@ -504,23 +503,11 @@ if ($canViewAudit) {
             </a>
             <?php endif; ?>
             <?php if (($isAdmin || $isManager) && $canViewShifts): ?>
-            <a href="collections.php" class="summary-card">
-                <div class="summary-label">Open Shift Reports</div>
-                <div class="summary-value summary-value-info"><?= number_format($openShifts) ?></div>
-                <div class="summary-note">Operational count</div>
-            </a>
             <?php if ($canReviewShifts): ?>
             <a href="<?= ($isManager && $canReviewShifts) ? '#shift-review-queue' : 'collections.php' ?>" class="summary-card">
                 <div class="summary-label">Submitted Shifts</div>
                 <div class="summary-value summary-value-warning"><?= number_format($submittedShifts) ?></div>
                 <div class="summary-note">Awaiting review</div>
-            </a>
-            <?php endif; ?>
-            <?php if ($isAdmin): ?>
-            <a href="#cash-handover-queue" class="summary-card">
-                <div class="summary-label">Checked Shifts</div>
-                <div class="summary-value <?= $checkedShifts > 0 ? 'summary-value-warning' : 'summary-value-success' ?>"><?= number_format($checkedShifts) ?></div>
-                <div class="summary-note">Awaiting cash handover</div>
             </a>
             <?php endif; ?>
             <?php endif; ?>

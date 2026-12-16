@@ -807,7 +807,6 @@ if (($_GET['export'] ?? '') === 'excel') {
 $metricQuery = $pdo->query("
     SELECT
         COUNT(*) AS total_tracked,
-        COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock > reorder_level THEN 1 ELSE 0 END), 0) AS in_stock,
         COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock <= reorder_level THEN 1 ELSE 0 END), 0) AS low_stock,
         COALESCE(SUM(CASE WHEN current_stock <= 0.0001 THEN 1 ELSE 0 END), 0) AS out_of_stock
     FROM (
@@ -830,7 +829,6 @@ $metricQuery = $pdo->query("
 ");
 $inventoryMetrics = $metricQuery->fetch(PDO::FETCH_ASSOC);
 $totalTrackedSKUs = (int)$inventoryMetrics['total_tracked'];
-$metricInStock = (int)$inventoryMetrics['in_stock'];
 $metricLowStock = (int)$inventoryMetrics['low_stock'];
 $metricOutOfStock = (int)$inventoryMetrics['out_of_stock'];
 
@@ -908,9 +906,9 @@ if ($canEditInventory && !$isStaff) {
     <link rel="stylesheet" href="css/sidebar.css">
     <link rel="stylesheet" href="css/collections.css?v=20261111_07">
     <link rel="stylesheet" href="css/purchases.css">
-    <link rel="stylesheet" href="css/inventory.css?v=20261118_04">
+    <link rel="stylesheet" href="css/inventory.css?v=<?= filemtime(__DIR__ . '/css/inventory.css') ?>">
 </head>
-<body>
+<body class="inventory-page">
 
 <div class="page-layout">
     <?php require_once __DIR__ . '/../app/sidebar.php'; ?>
@@ -944,33 +942,31 @@ if ($canEditInventory && !$isStaff) {
         </header>
 
         <?php if ($successMessage !== ''): ?>
-            <div class="notice notice-success" role="status"><?= nl2br(pi_h($successMessage)) ?></div>
+            <div class="purchase-toast purchase-toast-success" role="status" data-auto-dismiss>
+                <span><?= nl2br(pi_h($successMessage)) ?></span>
+                <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
+            </div>
         <?php endif; ?>
         <?php if ($errorMessage !== '' && !$reopenDeleteModal): ?>
-            <div class="notice notice-error" role="alert"><?= pi_h($errorMessage) ?></div>
+            <div class="purchase-toast purchase-toast-error" role="alert" data-auto-dismiss>
+                <span><?= pi_h($errorMessage) ?></span>
+                <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
+            </div>
         <?php endif; ?>
 
         <!-- Summary Metrics -->
         <div class="summary-grid">
             <div class="summary-card">
-                <div class="summary-label">Total Tracked SKUs</div>
+                <div class="summary-label">Total Items</div>
                 <div class="summary-value"><?= number_format($totalTrackedSKUs) ?></div>
-                <div class="summary-note">Active catalog specifications</div>
-            </div>
-            <div class="summary-card">
-                <div class="summary-label">In Stock</div>
-                <div class="summary-value" style="color: #065f46;"><?= number_format($metricInStock) ?></div>
-                <div class="summary-note">Healthy on-hand stock</div>
             </div>
             <div class="summary-card">
                 <div class="summary-label">Low Stock Alert</div>
                 <div class="summary-value" style="color: #b45309;"><?= number_format($metricLowStock) ?></div>
-                <div class="summary-note">&le; Minimum level</div>
             </div>
             <div class="summary-card">
                 <div class="summary-label">Out of Stock</div>
                 <div class="summary-value" style="color: #9f1239;"><?= number_format($metricOutOfStock) ?></div>
-                <div class="summary-note">Immediate purchase needed</div>
             </div>
         </div>
 
@@ -1032,18 +1028,23 @@ if ($canEditInventory && !$isStaff) {
                     <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite">Select one item.</span>
                 </div>
             <?php endif; ?>
-            <div class="table-wrap">
-                <table class="data-table" id="inventoryTable">
+            <div class="table-wrap inventory-table-wrap">
+                <table class="data-table inventory-catalog-table <?= ($canEditInventory || $canDeleteInventory) ? 'inventory-has-selection' : '' ?>" id="inventoryTable">
                     <thead>
                         <tr>
                             <?php if ($canEditInventory || $canDeleteInventory): ?><th class="inventory-select-column action-column" scope="col"><input type="checkbox" id="selectVisibleInventoryItems" aria-label="Select all inventory items on this page"></th><?php endif; ?>
-                            <th>Item Name</th>
-                            <th>Category</th>
-                            <th class="numeric">Current Stock</th>
-                            <th>Status</th>
-                            <th class="action-column" style="display: flex; align-items: center; justify-content: space-between; white-space: nowrap;">Actions <a href="inventory.php?export=excel" class="btn inventory-download-btn" title="Download all inventory items as an Excel file" aria-label="Download all inventory items as an Excel file" style="height: 30px; padding: 0 10px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; color: #334155;">
-                                <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: block;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg><span>Download</span>
-                            </a></th>
+                            <th class="col-item-name">Item Name</th>
+                            <th class="col-category">Category</th>
+                            <th class="numeric col-stock">Current Stock</th>
+                            <th class="col-stock-status">Status</th>
+                            <th class="action-column col-actions">
+                                <div class="inventory-action-header">
+                                    <span>Actions</span>
+                                    <a href="inventory.php?export=excel" class="btn inventory-download-btn" title="Download all inventory items as an Excel file" aria-label="Download all inventory items as an Excel file">
+                                        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg><span>Download</span>
+                                    </a>
+                                </div>
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1064,31 +1065,23 @@ if ($canEditInventory && !$isStaff) {
                                     <?php if ($canEditInventory || $canDeleteInventory): ?>
                                         <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && ($deleteFormOld['item_id'] ?? '') === (string)$it['id'])) ? 'checked' : '' ?>></td>
                                     <?php endif; ?>
-                                    <td>
-                                        <button type="button" class="link-btn open-history-btn item-name-link" data-item-id="<?= (int) $it['id'] ?>" style="background: none; border: none; padding: 0; cursor: pointer; text-align: left; color: var(--primary); font-weight: 600; font-size: 14px;">
+                                    <td class="col-item-name">
+                                        <button type="button" class="link-btn open-history-btn item-name-link" data-item-id="<?= (int) $it['id'] ?>">
                                             <?= pi_h($it['name']) ?>
                                         </button>
                                     </td>
-                                    <td><span class="category-tag"><?= pi_h($it['category']) ?></span></td>
-                                    <td class="numeric"><?= pi_qty($it['current_stock'], $it['unit']) ?></td>
-                                    <td><span class="stock-status-badge <?= $stockPill ?>">
-                                        <?php if ($it['stock_status'] !== 'In Stock'): ?>
-                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 3h.01"/></svg>
-                                        <?php else: ?>
-                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>
-                                        <?php endif; ?>
+                                    <td class="col-category"><span class="category-tag"><?= pi_h($it['category']) ?></span></td>
+                                    <td class="numeric col-stock"><?= pi_qty($it['current_stock'], $it['unit']) ?></td>
+                                    <td class="col-stock-status"><span class="stock-status-badge <?= $stockPill ?>">
                                         <?= pi_h($it['stock_status']) ?>
                                     </span></td>
-                                    <td class="table-actions action-column">
+                                    <td class="table-actions action-column col-actions">
                                         <?php if ($canStockOut): ?>
                                             <button type="button" class="inventory-action-btn stock-out-action quick-out-btn" data-item-id="<?= (int) $it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float) $it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float) $it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
                                                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10m0-9v9H8"/></svg><span>- Out</span>
                                             </button>
                                         <?php endif; ?>
 
-                                        <button type="button" class="inventory-action-btn history-action open-history-btn" data-item-id="<?= (int) $it['id'] ?>" title="Price &amp; Movement History">
-                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5m4-1v5l3 2"/></svg><span>History</span>
-                                        </button>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -1561,6 +1554,6 @@ if ($canEditInventory && !$isStaff) {
 </div>
 
 <script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/inventory.js?v=20261124_02" defer></script>
+<script src="js/inventory.js?v=<?= filemtime(__DIR__ . '/js/inventory.js') ?>" defer></script>
 </body>
 </html>

@@ -4,6 +4,39 @@
  */
 
 document.addEventListener('DOMContentLoaded', function () {
+    function dismissInventoryToast(toast) {
+        toast.classList.add('is-hiding');
+        window.setTimeout(function () { toast.remove(); }, 180);
+    }
+
+    document.querySelectorAll('[data-auto-dismiss]').forEach(function (toast) {
+        toast.querySelector('.purchase-toast-close')?.addEventListener('click', function () {
+            dismissInventoryToast(toast);
+        });
+        window.setTimeout(function () { dismissInventoryToast(toast); }, 5000);
+    });
+
+    function showInventoryToast(message) {
+        const toast = document.createElement('div');
+        toast.className = 'purchase-toast purchase-toast-error';
+        toast.setAttribute('role', 'alert');
+
+        const text = document.createElement('span');
+        text.textContent = message;
+        const closeButton = document.createElement('button');
+        closeButton.type = 'button';
+        closeButton.className = 'purchase-toast-close';
+        closeButton.setAttribute('aria-label', 'Dismiss notification');
+        closeButton.textContent = '×';
+        closeButton.addEventListener('click', function () {
+            dismissInventoryToast(toast);
+        });
+
+        toast.append(text, closeButton);
+        document.body.appendChild(toast);
+        window.setTimeout(function () { dismissInventoryToast(toast); }, 5000);
+    }
+
     document.addEventListener('keydown', function (event) {
         if (event.target.matches('input[type="number"]') && event.key === '-') event.preventDefault();
     }, true);
@@ -85,6 +118,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const inventorySearchResults = document.getElementById('inventorySearchResults');
     const inventorySearchForm = inventorySearch?.closest('form');
     let inventorySearchTimer = null;
+    let inventoryFilterTimer = null;
     let inventorySearchController = null;
     if (inventorySearch && inventorySearchResults && inventorySearchForm) {
         document.body.appendChild(inventorySearchResults);
@@ -104,7 +138,11 @@ document.addEventListener('DOMContentLoaded', function () {
         inventorySearch.addEventListener('input', function () {
             const term = this.value.trim();
             clearTimeout(inventorySearchTimer);
+            clearTimeout(inventoryFilterTimer);
             if (inventorySearchController) inventorySearchController.abort();
+            inventoryFilterTimer = window.setTimeout(function () {
+                inventorySearchForm.requestSubmit();
+            }, 350);
             if (!term) {
                 hideInventorySuggestions();
                 return;
@@ -151,6 +189,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             result.append(details, pick);
                             result.addEventListener('mousedown', event => event.preventDefault());
                             result.addEventListener('click', function () {
+                                clearTimeout(inventoryFilterTimer);
                                 inventorySearch.value = item.name;
                                 hideInventorySuggestions();
                                 if (inventorySearchForm.elements.page) inventorySearchForm.elements.page.value = '1';
@@ -176,6 +215,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (firstResult) firstResult.click();
                 else inventorySearchForm.requestSubmit();
             }
+        });
+
+        inventorySearchForm.addEventListener('submit', function () {
+            clearTimeout(inventoryFilterTimer);
+            if (inventorySearchController) inventorySearchController.abort();
+            hideInventorySuggestions();
         });
 
         document.addEventListener('pointerdown', function (event) {
@@ -440,14 +485,14 @@ document.addEventListener('DOMContentLoaded', function () {
         const row = checkbox.closest('.inventory-item-row');
         const itemId = checkbox.value;
         if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
-            alert('The selected inventory item is no longer available. Refresh the list and select it again.');
+            showInventoryToast('The selected inventory item is no longer available. Refresh the list and select it again.');
             return;
         }
 
         editSelectedItemButton.disabled = true;
         editSelectedItemButton.textContent = 'Loading…';
         loadEditItem(itemId).catch(function (error) {
-            alert(error.message || 'Error connecting to server.');
+            showInventoryToast(error.message || 'Error connecting to server.');
         }).finally(function () {
             editSelectedItemButton.textContent = 'Edit Item';
             updateInventorySelection();
@@ -464,7 +509,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const row = checkbox.closest('.inventory-item-row');
         const itemId = checkbox.value;
         if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
-            alert('The selected inventory item is no longer available. Refresh the list and select it again.');
+            showInventoryToast('The selected inventory item is no longer available. Refresh the list and select it again.');
             return;
         }
 
@@ -997,7 +1042,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     btnExportInvCsv?.addEventListener('click', function () {
         if (invRows.length === 0) {
-            alert('Please click Generate to prepare the report before exporting.');
+            showInventoryToast('Please click Generate to prepare the report before exporting.');
             return;
         }
 
