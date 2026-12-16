@@ -4,8 +4,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const addModalButton = document.getElementById('openAddCollectionModal');
     const form = document.getElementById('addCollectionForm');
     const selectedReportId = document.getElementById('selectedReportId');
+    const selectedCollectionId = document.getElementById('selectedCollectionId');
     const businessDate = document.getElementById('business_date');
     const shiftSelect = document.getElementById('shift');
+    const departmentSelect = document.getElementById('department');
+    const otherDepartmentField = document.getElementById('otherDepartmentField');
+    const otherDepartmentInput = document.getElementById('otherDepartment');
     const reportRows = Array.from(document.querySelectorAll('[data-report-row]'));
     const saveReportButton = form?.querySelector('button[type="submit"]');
 
@@ -231,38 +235,41 @@ document.addEventListener('DOMContentLoaded', function () {
         const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
 
         const diff = Math.round((subtotal - payTotal) * 100) / 100;
-        const isBalanced = (subtotal > 0 && Math.abs(diff) < 0.009);
+        const totalPaidEl = card.querySelector('.receipt-total-paid');
+        const balanceDueEl = card.querySelector('.receipt-balance-due');
+        const isPaid = subtotal > 0 && Math.abs(diff) < 0.009;
+        const isOverpaid = diff < -0.009;
+        const status = isOverpaid ? 'Overpayment not allowed' : (isPaid ? 'Paid' : (payTotal > 0 ? 'Partially Paid' : 'Unpaid'));
+
+        if (totalPaidEl) totalPaidEl.textContent = money(Math.round(payTotal * 100));
+        if (balanceDueEl) balanceDueEl.textContent = isOverpaid
+            ? 'Over by ' + money(Math.round(Math.abs(diff) * 100))
+            : money(Math.round(Math.max(diff, 0) * 100));
 
         const pill = card.querySelector('.receipt-balance-pill');
         const reconcile = card.querySelector('.receipt-payment-reconciliation');
 
         if (pill) {
             pill.className = 'receipt-balance-pill';
-            if (subtotal <= 0) {
-                pill.classList.add('badge-unbalanced');
-                pill.textContent = 'Unpaid';
-            } else if (isBalanced) {
+            if (isOverpaid) {
+                pill.classList.add('badge-error');
+                pill.textContent = status;
+            } else if (isPaid) {
                 pill.classList.add('badge-balanced');
-                pill.textContent = '\u2713 Balanced';
-            } else if (diff > 0) {
+                pill.textContent = status;
+            } else if (payTotal > 0 && subtotal > 0) {
                 pill.classList.add('badge-unbalanced');
-                pill.textContent = 'Short: \u20B1' + diff.toFixed(2);
+                pill.textContent = status;
             } else {
                 pill.classList.add('badge-unbalanced');
-                pill.textContent = 'Over: \u20B1' + Math.abs(diff).toFixed(2);
+                pill.textContent = 'Unpaid';
             }
         }
 
         if (reconcile) {
-            if (subtotal <= 0) {
-                reconcile.innerHTML = '<span style="color:#64748b; font-size:12px;">Enter amounts</span>';
-            } else if (isBalanced) {
-                reconcile.innerHTML = '<span style="color:#059669; font-weight:600; font-size:12px;">\u2713 Balanced (\u20B1' + subtotal.toFixed(2) + ')</span>';
-            } else if (diff > 0) {
-                reconcile.innerHTML = '<span style="color:#dc2626; font-weight:600; font-size:12px;">Short: \u20B1' + diff.toFixed(2) + '</span>';
-            } else {
-                reconcile.innerHTML = '<span style="color:#dc2626; font-weight:600; font-size:12px;">Over: \u20B1' + Math.abs(diff).toFixed(2) + '</span>';
-            }
+            reconcile.textContent = 'Total Paid: ' + money(Math.round(payTotal * 100))
+                + ' · Balance Due: ' + (isOverpaid ? 'Over by ' + money(Math.round(Math.abs(diff) * 100)) : money(Math.round(Math.max(diff, 0) * 100)));
+            reconcile.style.color = isOverpaid ? '#dc2626' : (isPaid ? '#059669' : '#64748b');
         }
     }
 
@@ -280,7 +287,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const catSelect = clone.querySelector('.category-select');
         const othersWrap = clone.querySelector('.others-extra-wrap');
-        const otherSelect = clone.querySelector('.item-other-select');
         const otherDesc = clone.querySelector('.item-other-description');
         const amountInput = clone.querySelector('.category-amount-input');
         const removeBtn = clone.querySelector('.btn-remove-category');
@@ -296,45 +302,16 @@ document.addEventListener('DOMContentLoaded', function () {
         function syncOthersState() {
             const isOthers = catSelect?.value === 'Others';
             if (othersWrap) othersWrap.style.display = isOthers ? 'flex' : 'none';
-            if (isOthers) {
-                if (otherSelect && otherDesc) {
-                    if (otherSelect.value === 'Custom') {
-                        otherDesc.style.display = 'block';
-                        otherDesc.hidden = false;
-                        otherDesc.required = true;
-                    } else {
-                        otherDesc.style.display = 'none';
-                        otherDesc.hidden = true;
-                        otherDesc.required = false;
-                        if (otherSelect.value) {
-                            otherDesc.value = otherSelect.value;
-                        }
-                    }
-                }
-            } else {
-                if (otherDesc) {
-                    otherDesc.style.display = 'none';
-                    otherDesc.hidden = true;
-                    otherDesc.required = false;
-                    otherDesc.value = '';
-                }
+            if (otherDesc) {
+                otherDesc.style.display = isOthers ? 'block' : 'none';
+                otherDesc.hidden = !isOthers;
+                otherDesc.required = isOthers;
+                if (!isOthers) otherDesc.value = '';
             }
         }
 
         if (itemData.category === 'Others' && itemData.other_revenue_description) {
-            const knownSub = ['Corkage', 'Event Rental', 'Photoshoot', 'Day Pass'];
-            if (knownSub.includes(itemData.other_revenue_description)) {
-                if (otherSelect) otherSelect.value = itemData.other_revenue_description;
-                if (otherDesc) otherDesc.value = itemData.other_revenue_description;
-            } else {
-                if (otherSelect) otherSelect.value = 'Custom';
-                if (otherDesc) {
-                    otherDesc.value = itemData.other_revenue_description;
-                    otherDesc.hidden = false;
-                    otherDesc.style.display = 'block';
-                    otherDesc.required = true;
-                }
-            }
+            if (otherDesc) otherDesc.value = itemData.other_revenue_description;
         }
 
         syncOthersState();
@@ -343,26 +320,6 @@ document.addEventListener('DOMContentLoaded', function () {
             syncOthersState();
             const card = clone.closest('.receipt-card');
             if (card) updateReceiptCard(card);
-            updateSaveReportButton();
-        });
-
-        otherSelect?.addEventListener('change', function () {
-            if (otherSelect.value === 'Custom') {
-                if (otherDesc) {
-                    otherDesc.style.display = 'block';
-                    otherDesc.hidden = false;
-                    otherDesc.required = true;
-                    otherDesc.value = '';
-                    otherDesc.focus();
-                }
-            } else {
-                if (otherDesc) {
-                    otherDesc.style.display = 'none';
-                    otherDesc.hidden = true;
-                    otherDesc.required = false;
-                    otherDesc.value = otherSelect.value;
-                }
-            }
             updateSaveReportButton();
         });
 
@@ -393,7 +350,6 @@ document.addEventListener('DOMContentLoaded', function () {
             if (totalRows <= 1) {
                 // Reset this single row
                 if (catSelect) catSelect.value = '';
-                if (otherSelect) otherSelect.value = '';
                 if (otherDesc) { otherDesc.value = ''; otherDesc.style.display = 'none'; }
                 if (amountInput) amountInput.value = '';
                 syncOthersState();
@@ -576,11 +532,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function checkServerDuplicates(numbers) {
         if (!numbers || numbers.length === 0) return;
-        const reportId = selectedReportId?.value || '';
+        const date = businessDate?.value || '';
         const params = new URLSearchParams();
         params.set('action', 'check_control_number');
         params.set('control_numbers', numbers.join(','));
-        if (reportId) params.set('report_id', reportId);
+        params.set('date', date);
+        if (selectedCollectionId?.value) params.set('collection_id', selectedCollectionId.value);
 
         fetch('collections.php?' + params.toString())
             .then(function (res) { return res.json(); })
@@ -594,7 +551,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         paperControlError.style.display = 'block';
                     }
                     // Highlight duplicate card
-                    const dupCard = receiptCardsContainer.querySelector('[data-control-number="' + data.duplicate_number + '"]');
+                    const dupCard = Array.from(receiptCardsContainer.querySelectorAll('.receipt-card')).find(function (card) {
+                        return card.dataset.controlNumber === data.duplicate_number;
+                    });
                     if (dupCard) dupCard.classList.add('card-error');
                     if (saveReportButton) saveReportButton.disabled = true;
                 } else {
@@ -611,7 +570,12 @@ document.addEventListener('DOMContentLoaded', function () {
                     updateSaveReportButton();
                 }
             })
-            .catch(function () {});
+            .catch(function () {
+                if (paperControlError) {
+                    paperControlError.textContent = 'Unable to check this control number right now. The server will still validate it when saved.';
+                    paperControlError.style.display = 'block';
+                }
+            });
     }
 
     function syncReceiptCards() {
@@ -696,6 +660,8 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!rawValue || parsed.error || parsed.numbers.length !== 1 || controlNumberInput?.dataset.serverDuplicate === 'true') {
             invalid = true;
         }
+        if (!businessDate?.value || !departmentSelect?.value) invalid = true;
+        if (departmentSelect?.value === 'Others' && !otherDepartmentInput?.value.trim()) invalid = true;
 
         const cards = receiptCardsContainer?.querySelectorAll('.receipt-card') || [];
         if (cards.length !== 1) invalid = true;
@@ -711,7 +677,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 invalid = true;
                 break;
             }
-            if (Math.abs(subtotal - payTotal) >= 0.009) {
+            if (payTotal - subtotal > 0.009) {
                 invalid = true;
                 break;
             }
@@ -820,9 +786,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             }
 
-            if (Math.abs(subtotal - payTotal) >= 0.009) {
+            if (payTotal - subtotal > 0.009) {
                 event.preventDefault();
-                showValidationToast('Receipt #' + ctrlNum + ' payment total (\u20B1' + payTotal.toFixed(2) + ') must match receipt total (\u20B1' + subtotal.toFixed(2) + ').');
+                showValidationToast('Receipt #' + ctrlNum + ' total paid (\u20B1' + payTotal.toFixed(2) + ') cannot exceed the receipt total (\u20B1' + subtotal.toFixed(2) + ').');
                 card.querySelector('[data-pay-type="cash"]')?.focus();
                 card.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 return;
@@ -833,6 +799,7 @@ document.addEventListener('DOMContentLoaded', function () {
     addModalButton?.addEventListener('click', function () {
         if (form) form.reset();
         if (selectedReportId) selectedReportId.value = '';
+        if (selectedCollectionId) selectedCollectionId.value = '';
         if (businessDate) {
             businessDate.readOnly = false;
             const now = new Date();
@@ -846,6 +813,12 @@ document.addEventListener('DOMContentLoaded', function () {
             shiftSelect.disabled = false;
             shiftSelect.value = '';
         }
+        if (departmentSelect) departmentSelect.value = '';
+        if (otherDepartmentInput) {
+            otherDepartmentInput.value = '';
+            otherDepartmentInput.required = false;
+        }
+        if (otherDepartmentField) otherDepartmentField.hidden = true;
         if (controlNumberInput) {
             controlNumberInput.value = '';
             controlNumberInput.classList.remove('input-error');
@@ -892,7 +865,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 card.querySelectorAll('.receipt-item-row').forEach(function (row) {
                     const catSelect = row.querySelector('.category-select');
                     const othersWrap = row.querySelector('.others-extra-wrap');
-                    const otherSelect = row.querySelector('.item-other-select');
                     const otherDesc = row.querySelector('.item-other-description');
                     const amountInput = row.querySelector('.category-amount-input');
                     const removeBtn = row.querySelector('.btn-remove-category');
@@ -900,52 +872,17 @@ document.addEventListener('DOMContentLoaded', function () {
                     function syncOthersState() {
                         const isOthers = catSelect?.value === 'Others';
                         if (othersWrap) othersWrap.style.display = isOthers ? 'flex' : 'none';
-                        if (isOthers) {
-                            if (otherSelect && otherDesc) {
-                                if (otherSelect.value === 'Custom') {
-                                    otherDesc.style.display = 'block';
-                                    otherDesc.hidden = false;
-                                    otherDesc.required = true;
-                                } else {
-                                    otherDesc.style.display = 'none';
-                                    otherDesc.hidden = true;
-                                    otherDesc.required = false;
-                                    if (otherSelect.value) otherDesc.value = otherSelect.value;
-                                }
-                            }
-                        } else {
-                            if (otherDesc) {
-                                otherDesc.style.display = 'none';
-                                otherDesc.hidden = true;
-                                otherDesc.required = false;
-                                otherDesc.value = '';
-                            }
+                        if (otherDesc) {
+                            otherDesc.style.display = isOthers ? 'block' : 'none';
+                            otherDesc.hidden = !isOthers;
+                            otherDesc.required = isOthers;
+                            if (!isOthers) otherDesc.value = '';
                         }
                     }
 
                     catSelect?.addEventListener('change', function () {
                         syncOthersState();
                         updateReceiptCard(card);
-                        updateSaveReportButton();
-                    });
-
-                    otherSelect?.addEventListener('change', function () {
-                        if (otherSelect.value === 'Custom') {
-                            if (otherDesc) {
-                                otherDesc.style.display = 'block';
-                                otherDesc.hidden = false;
-                                otherDesc.required = true;
-                                otherDesc.value = '';
-                                otherDesc.focus();
-                            }
-                        } else {
-                            if (otherDesc) {
-                                otherDesc.style.display = 'none';
-                                otherDesc.hidden = true;
-                                otherDesc.required = false;
-                                otherDesc.value = otherSelect.value;
-                            }
-                        }
                         updateSaveReportButton();
                     });
 
@@ -965,7 +902,6 @@ document.addEventListener('DOMContentLoaded', function () {
                         const totalRows = itemsList.querySelectorAll('.receipt-item-row').length;
                         if (totalRows <= 1) {
                             if (catSelect) catSelect.value = '';
-                            if (otherSelect) otherSelect.value = '';
                             if (otherDesc) { otherDesc.value = ''; otherDesc.style.display = 'none'; }
                             if (amountInput) amountInput.value = '';
                             syncOthersState();
@@ -1005,6 +941,19 @@ document.addEventListener('DOMContentLoaded', function () {
     controlNumberInput?.addEventListener('blur', function () {
         syncReceiptCards();
     });
+    businessDate?.addEventListener('change', function () {
+        syncReceiptCards();
+    });
+    departmentSelect?.addEventListener('change', function () {
+        const needsOtherDepartment = departmentSelect.value === 'Others';
+        if (otherDepartmentField) otherDepartmentField.hidden = !needsOtherDepartment;
+        if (otherDepartmentInput) {
+            otherDepartmentInput.required = needsOtherDepartment;
+            if (!needsOtherDepartment) otherDepartmentInput.value = '';
+        }
+        updateSaveReportButton();
+    });
+    otherDepartmentInput?.addEventListener('input', updateSaveReportButton);
     syncReceiptCards();
 
     // Clickable shift rows and shift modal triggers

@@ -1,6 +1,8 @@
 <?php
 require_once __DIR__ . '/../app/auth.php';
 
+auth_send_no_store_headers();
+
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
     http_response_code(405);
     header('Allow: POST');

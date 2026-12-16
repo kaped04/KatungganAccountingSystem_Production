@@ -230,6 +230,10 @@ function auth_start_session(): void
         return;
     }
 
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    ini_set('session.use_trans_sid', '0');
+
     $https = auth_is_https();
     session_set_cookie_params([
         'lifetime' => 0,
@@ -242,6 +246,17 @@ function auth_start_session(): void
 }
 
 auth_start_session();
+
+function auth_send_no_store_headers(): void
+{
+    if (headers_sent()) {
+        return;
+    }
+
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: Thu, 01 Jan 1970 00:00:00 GMT');
+}
 
 /** Remove identity keys from pre-shared-login sessions so they cannot authenticate. */
 function auth_clear_identity(): void
@@ -337,6 +352,7 @@ function auth_safe_redirect_target(?string $target, string $fallback = 'index.ph
 
 function auth_require_login(PDO $pdo): array
 {
+    auth_send_no_store_headers();
     $user = auth_current_user($pdo);
     if ($user !== null) {
         // Enforce mandatory password change on first login / after reset

@@ -817,9 +817,10 @@ function pi_update_po_status(PDO $pdo, int $poId): string
         $cancelled = (float) ($it['quantity_cancelled'] ?? 0);
 
         $ordered = $it['quantity_ordered'] !== null ? (float)$it['quantity_ordered'] : null;
-        $fulfilled = $ordered === null
-            ? ($received > 0.0001 || $cancelled > 0.0001)
-            : ($received + $cancelled >= $ordered - 0.0001);
+        $fulfilled = $received > 0.0001
+            || ($ordered === null
+                ? $cancelled > 0.0001
+                : $cancelled >= $ordered - 0.0001);
         if ($fulfilled) {
             $fulfilledItemsCount++;
         } elseif ($received > 0.0001 || $cancelled > 0.0001) {

@@ -20,6 +20,10 @@ function userCan(
         return false;
     }
 
+    if (strcasecmp((string)$user['role'], 'Admin') === 0) {
+        return true;
+    }
+
     try {
         $overrideCheck = $pdo->prepare("
             SELECT 1
@@ -38,6 +42,7 @@ function userCan(
             return true;
         }
 
+        // Per-user rows form an allowlist for that account, not just one module.
         $overrideExists = $pdo->prepare("
             SELECT 1 FROM app_user_permissions WHERE user_id = :user_id LIMIT 1
         ");
@@ -106,4 +111,34 @@ function auth_user_can(PDO $pdo, string $moduleName, string $permissionName): bo
 {
     $user = auth_current_user($pdo);
     return $user !== null && userCan($pdo, (int)$user['role_id'], $moduleName, $permissionName);
+}
+
+/** Choose a safe default page that the signed-in user can access. */
+function auth_default_landing_page(PDO $pdo): ?string
+{
+    $destinations = [
+        ['Dashboard', 'view', 'index.php'],
+        ['Collections & Revenue', 'view', 'collections.php'],
+        ['Purchase & Payables', 'view', 'purchases.php'],
+        ['Inventory', 'view', 'inventory.php'],
+        ['Expenses', 'view', 'expenses.php'],
+    ];
+
+    foreach ($destinations as [$module, $permission, $path]) {
+        if (auth_user_can($pdo, $module, $permission)) {
+            return $path;
+        }
+    }
+
+    return null;
+}
+
+function auth_resolve_login_redirect(PDO $pdo, string $target): string
+{
+    $targetPage = basename((string)(parse_url($target, PHP_URL_PATH) ?: ''));
+    if ($targetPage !== 'index.php' || auth_user_can($pdo, 'Dashboard', 'view')) {
+        return $target;
+    }
+
+    return auth_default_landing_page($pdo) ?? $target;
 }

@@ -191,8 +191,8 @@ if ($canViewInventory) {
     $invAlertStmt = $pdo->query(
         "SELECT ii.id, ii.item_code, ii.name, ii.unit, ii.reorder_level,
             COALESCE(SUM(CASE
-                WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'Positive Adjustment') THEN sm.quantity_added
-                WHEN sm.movement_type IN ('Stock Out', 'Negative Adjustment') THEN -sm.quantity_removed
+               WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+               WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
                 WHEN sm.movement_type = 'Reversal' THEN sm.quantity_added - sm.quantity_removed
                 ELSE 0 END), 0.000) AS current_stock
          FROM inventory_items ii LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id

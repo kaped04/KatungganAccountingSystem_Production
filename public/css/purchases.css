@@ -1080,15 +1080,16 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #receiveItemsModal .modal-dialog.modal-wide {
-    max-width: none !important;
-    width: calc(100vw + 15px) !important;
-    max-height: 100vh !important;
-    border-radius: 0 !important;
+    max-width: 960px !important;
+    width: min(960px, calc(100vw - 32px)) !important;
+    max-height: calc(100vh - 32px) !important;
+    border-radius: 12px !important;
 }
 
 #receiveItemsModal {
-    width: 100vw !important;
-    padding: 0 !important;
+    width: 100% !important;
+    padding: 16px !important;
+    box-sizing: border-box !important;
 }
 
 #receiveItemsModal .modal-body {

@@ -50,6 +50,7 @@ try {
     $staffPerms = [
         'anne' => [
             'Collections & Revenue' => ['view','add','edit','export'],
+            'Daily Sales / Shift Summary' => ['submit'],
         ],
         'jaryl' => [
             'Purchase & Payables' => ['view','add','edit','receive_delivery','record_payment','export'],
@@ -57,6 +58,7 @@ try {
         ],
         'kim' => [
             'Collections & Revenue' => ['view','add','edit','export'],
+            'Daily Sales / Shift Summary' => ['submit'],
             'Purchase & Payables' => ['view','add','edit','receive_delivery','record_payment','export'],
             'Expenses' => ['view','add','edit','export'],
             'Inventory' => ['view','add','edit','stock_in','stock_out','receive_delivery','export'],
@@ -95,6 +97,14 @@ try {
               AND module_name NOT IN ('User Accounts','Settings','Audit Log')
         ");
         $copyPerm->execute([$managerId, 1]);
+
+        $grantReviewPermission = $pdo->prepare(
+            "INSERT IGNORE INTO app_role_permissions (role_id, module_name, permission_name)
+             VALUES (?, 'Daily Sales / Shift Summary', ?)"
+        );
+        foreach (['check', 'return'] as $permission) {
+            $grantReviewPermission->execute([$managerId, $permission]);
+        }
 
         $pdo->prepare("
             INSERT IGNORE INTO app_role_permissions(role_id,module_name,permission_name)

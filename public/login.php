@@ -1,11 +1,12 @@
 <?php
 require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
+require_once __DIR__ . '/../app/permissions.php';
 
 $user = auth_current_user($pdo);
 if ($user !== null) {
     $target = auth_safe_redirect_target((string)($_GET['next'] ?? 'index.php'));
-    header('Location: ' . $target);
+    header('Location: ' . auth_resolve_login_redirect($pdo, $target));
     exit;
 }
 
@@ -135,7 +136,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             exit;
                         }
 
-                        header('Location: ' . $next);
+                        header('Location: ' . auth_resolve_login_redirect($pdo, $next));
                         exit;
                     }
                 } else {

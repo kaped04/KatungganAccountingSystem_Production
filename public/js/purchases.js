@@ -732,7 +732,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         // 5. Total Cost (₱)
                         html += '<td style="text-align: center; vertical-align: middle;">';
                         if (isReceived) {
-                            html += '<span class="text-muted" style="font-size: 13px;">—</span>';
+                            html += '<span style="font-size: 13px; font-weight: 600;">' + escapeHtml(poi.received_cost_display || '—') + '</span>';
                         } else {
                             html += '<input type="number" step="0.01" min="0" name="confirmed_cost[' + poi.id + ']" value="" placeholder="₱ Cost" class="rcv-cost-input" style="width: 100%; max-width: 92px; height: 32px !important; min-height: 32px !important; text-align: center; font-size: 12px; margin: 0 auto; display: block; border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; box-sizing: border-box;" title="Actual total purchase cost for received quantity">';
                         }
@@ -741,7 +741,10 @@ document.addEventListener('DOMContentLoaded', function () {
                         // 6. Store/Supplier (optional)
                         html += '<td style="vertical-align: middle;">';
                         if (isReceived) {
-                            html += '<span class="text-muted" style="font-size: 12px;">—</span>';
+                            const receivedSuppliers = String(poi.received_suppliers || '').trim();
+                            html += receivedSuppliers
+                                ? '<span style="font-size: 12px;">' + escapeHtml(receivedSuppliers) + '</span>'
+                                : '<span class="text-muted" style="font-size: 12px;">—</span>';
                         } else {
                             html += '<input type="text" name="item_suppliers[' + poi.id + ']" placeholder="Same as actual supplier" class="rcv-supplier-input" style="width: 100%; min-width: 0; height: 32px !important; min-height: 32px !important; font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; box-sizing: border-box;">';
                         }
@@ -749,7 +752,20 @@ document.addEventListener('DOMContentLoaded', function () {
 
                         html += '<td style="vertical-align: middle;">';
                         if (isReceived) {
-                            html += '<span class="text-muted" style="font-size: 12px;">—</span>';
+                            const receivedInvoices = String(poi.received_invoice_numbers || '').trim();
+                            const receiptReferences = String(poi.received_receipt_references || '').trim();
+                            if (receivedInvoices || receiptReferences) {
+                                html += '<div style="font-size: 12px;">';
+                                if (receivedInvoices) {
+                                    html += '<div>Invoice: <strong>' + escapeHtml(receivedInvoices) + '</strong></div>';
+                                }
+                                if (receiptReferences) {
+                                    html += '<small class="text-muted">Receipt ref: ' + escapeHtml(receiptReferences) + '</small>';
+                                }
+                                html += '</div>';
+                            } else {
+                                html += '<span class="text-muted" style="font-size: 12px;">—</span>';
+                            }
                         } else {
                             html += '<input type="text" name="item_invoice_numbers[' + poi.id + ']" placeholder="Use default above" class="rcv-invoice-number-input" style="width: 100%; min-width: 0; height: 32px !important; min-height: 32px !important; font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; box-sizing: border-box;">';
                         }

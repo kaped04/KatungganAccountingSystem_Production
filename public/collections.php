@@ -47,9 +47,10 @@ function parseControlNumberInput(string $input): array
 if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
     header('Content-Type: application/json; charset=UTF-8');
     $rawInput = trim((string)($_GET['control_number'] ?? ($_GET['control_numbers'] ?? '')));
-    $excludeReportId = filter_var($_GET['report_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+    $collectionIdToExclude = filter_var($_GET['collection_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+    $collectionDate = trim((string)($_GET['date'] ?? ''));
 
-    if ($rawInput === '') {
+    if ($rawInput === '' || !validDateValue($collectionDate)) {
         echo json_encode(['exists' => false]);
         exit;
     }
@@ -68,15 +69,15 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
     }
 
     $placeholders = implode(',', array_fill(0, count($numbersToCheck), '?'));
-    $sql = "SELECT c.id, c.control_number, r.business_date, r.shift, c.revenue_category 
+    $sql = "SELECT c.id, c.control_number, c.transaction_date
              FROM collections c 
              LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id
-             WHERE c.control_number IN ($placeholders)";
-    $params = $numbersToCheck;
+             WHERE c.transaction_date = ? AND c.control_number IN ($placeholders)";
+    $params = array_merge([$collectionDate], $numbersToCheck);
 
-    if ($excludeReportId > 0) {
-        $sql .= " AND (c.daily_sales_report_id IS NULL OR c.daily_sales_report_id <> ?)";
-        $params[] = $excludeReportId;
+    if ($collectionIdToExclude > 0) {
+        $sql .= " AND c.id <> ?";
+        $params[] = $collectionIdToExclude;
     }
     $sql .= " LIMIT 1";
 
@@ -85,14 +86,10 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
     $found = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if ($found) {
-        $info = $found['revenue_category'];
-        if (!empty($found['business_date'])) {
-            $info .= " ({$found['business_date']} {$found['shift']} Shift)";
-        }
         echo json_encode([
             'exists' => true,
             'duplicate_number' => $found['control_number'],
-            'message' => "Control number \"{$found['control_number']}\" is already used by an existing collection: {$info}."
+            'message' => "Control number \"{$found['control_number']}\" is already used on {$collectionDate}. Enter a different control number for this date."
         ]);
     } else {
         echo json_encode(['exists' => false]);
@@ -154,6 +151,7 @@ $paperCategories = [
     'Event',
     'Others'
 ];
+$collectionDepartments = ['Kitchen', 'Bar', 'Housekeeping', 'Maintenance', 'Front Desk', 'Others'];
 $editorRows = [];
 
 $standardCategories = [
@@ -195,6 +193,12 @@ function validDateValue($date)
     $parsed = DateTime::createFromFormat('!Y-m-d', $date);
 
     return $parsed !== false && $parsed->format('Y-m-d') === $date;
+}
+
+function isDuplicateReceiptNumberException(PDOException $exception): bool
+{
+    return (int)($exception->errorInfo[1] ?? 0) === 1062
+        && strpos($exception->getMessage(), 'uq_collections_date_control_number') !== false;
 }
 
 function receiptSelectionVisibilityFilter(array $authUser): array
@@ -565,15 +569,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'submit');
     } elseif ($postedAction === 'check_shift') {
-        if (!in_array($authUser['role'], ['Manager'], true)) {
+        if (!in_array($authUser['role'], ['Manager', 'Admin'], true)) {
             http_response_code(403);
-            exit('Only a Manager can review and verify shift reports.');
+            exit('Only a Manager or Administrator can review and verify shift reports.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'check');
     } elseif ($postedAction === 'return_shift') {
-        if (!in_array($authUser['role'], ['Manager'], true)) {
+        if (!in_array($authUser['role'], ['Manager', 'Admin'], true)) {
             http_response_code(403);
-            exit('Only a Manager can return shift reports for correction.');
+            exit('Only a Manager or Administrator can return shift reports for correction.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'return');
     } elseif ($postedAction === 'confirm_cash') {
@@ -1013,6 +1017,8 @@ if (
     $openAddModal = true;
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
+    $department = trim((string)($_POST['department'] ?? ''));
+    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $controlNumberInput = trim((string)($_POST['control_number_input'] ?? ''));
     $submittedReceipts = $_POST['receipts'] ?? null;
     $submittedRows = $_POST['rows'] ?? null;
@@ -1065,6 +1071,18 @@ if (
         $errorMessage = 'Please select a valid business date.';
     } elseif ($errorMessage === '' && $currentReport === null && !in_array($shift, ['Opening', 'Closing'], true)) {
         $errorMessage = 'Please select Opening or Closing.';
+    }
+
+    if ($errorMessage === '') {
+        if (!in_array($department, $collectionDepartments, true)) {
+            $errorMessage = 'Please select a valid department.';
+        } elseif ($department === 'Others') {
+            if ($otherDepartment === '' || strlen($otherDepartment) > 90) {
+                $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
+            } else {
+                $department = 'Others: ' . $otherDepartment;
+            }
+        }
     }
 
     $normalizedReceipts = [];
@@ -1206,8 +1224,8 @@ if (
         $online = round((float)$onlineStr, 2);
         $paymentTotal = round($cash + $card + $online, 2);
 
-        if (number_format($paymentTotal, 2, '.', '') !== number_format($receiptTotal, 2, '.', '')) {
-            $errorMessage = "Receipt {$controlNumber}: Payment total (₱" . number_format($paymentTotal, 2) . ") does not match receipt total (₱" . number_format($receiptTotal, 2) . "). Difference: ₱" . number_format(abs($receiptTotal - $paymentTotal), 2) . ".";
+        if ($paymentTotal > $receiptTotal) {
+            $errorMessage = "Receipt {$controlNumber}: Total paid (₱" . number_format($paymentTotal, 2) . ") cannot exceed the receipt total (₱" . number_format($receiptTotal, 2) . ").";
             break;
         }
 
@@ -1218,6 +1236,7 @@ if (
 
         $normalizedReceipts[] = [
             'control_number' => $controlNumber,
+            'department' => $department,
             'items' => $normalizedItems,
             'total' => $receiptTotal,
             'cash_amount' => $cash,
@@ -1310,7 +1329,11 @@ if (
             }
 
             $findDuplicateControl = $pdo->prepare(
-                'SELECT id FROM collections WHERE control_number = :cn AND id <> :ex_id LIMIT 1'
+                'SELECT id FROM collections
+                 WHERE transaction_date = :receipt_date
+                   AND control_number = :cn
+                   AND id <> :ex_id
+                 LIMIT 1'
             );
 
             // Map existing collections for this report by control number
@@ -1325,12 +1348,12 @@ if (
 
             $insertCollection = $pdo->prepare("
                 INSERT INTO collections (
-                    daily_sales_report_id, transaction_date, control_number, batch_reference,
+                    daily_sales_report_id, transaction_date, department, control_number, batch_reference,
                     revenue_category, other_revenue_description, amount,
                     cash_amount, card_amount, online_amount, bank_transfer_amount,
                     payment_method, remarks, entered_by, status
                 ) VALUES (
-                    :report_id, :transaction_date, :control_number, :batch_reference,
+                    :report_id, :transaction_date, :department, :control_number, :batch_reference,
                     :revenue_category, :other_description, :amount,
                     :cash_amount, :card_amount, :online_amount, 0.00,
                     :payment_method, :remarks, :entered_by, 'Posted'
@@ -1340,6 +1363,7 @@ if (
             $updateCollection = $pdo->prepare("
                 UPDATE collections
                 SET transaction_date = :transaction_date,
+                    department = :department,
                     control_number = :control_number,
                     batch_reference = COALESCE(:batch_reference, batch_reference),
                     revenue_category = :revenue_category,
@@ -1373,14 +1397,22 @@ if (
             ");
 
             $ledgerDraftCreated = false;
+            $hasBalanceDue = false;
 
             foreach ($normalizedReceipts as $rec) {
+                if (round($rec['total'] - $rec['cash_amount'] - $rec['card_amount'] - $rec['online_amount'], 2) > 0) {
+                    $hasBalanceDue = true;
+                }
                 $ctrl = $rec['control_number'];
                 $existingId = $existingByControl[$ctrl] ?? 0;
 
-                $findDuplicateControl->execute([':cn' => $ctrl, ':ex_id' => $existingId]);
+                $findDuplicateControl->execute([
+                    ':receipt_date' => $businessDate,
+                    ':cn' => $ctrl,
+                    ':ex_id' => $existingId,
+                ]);
                 if ($findDuplicateControl->fetchColumn()) {
-                    throw new RuntimeException("Control number \"{$ctrl}\" is already used by another collection.");
+                    throw new RuntimeException("Control number \"{$ctrl}\" is already used on {$businessDate}. Enter a different control number for this date.");
                 }
 
                 $primaryCat = count($rec['items']) === 1 ? $rec['items'][0]['category'] : 'Multiple';
@@ -1391,6 +1423,7 @@ if (
                 $params = [
                     ':report_id' => $savedReportId,
                     ':transaction_date' => $businessDate,
+                    ':department' => $rec['department'],
                     ':control_number' => $ctrl,
                     ':batch_reference' => null,
                     ':revenue_category' => $primaryCat,
@@ -1472,7 +1505,9 @@ if (
             }
 
             $pdo->commit();
-            if ($ledgerDraftCreated) {
+            if ($hasBalanceDue) {
+                $_SESSION['collections_ledger_notice'] = 'The receipt was saved with an outstanding balance. Under the existing General Ledger posting rule, its draft cannot be posted until payment equals the receipt total.';
+            } elseif ($ledgerDraftCreated) {
                 $_SESSION['collections_ledger_notice'] = 'New collection receipts are queued as General Ledger drafts and will not affect the P&L until an authorized user posts them.';
             }
             header('Location: collections.php?report_id=' . $savedReportId . '&saved=1');
@@ -1487,7 +1522,9 @@ if (
                 $pdo->rollBack();
             }
             error_log('Daily collection report save failed: ' . $exception->getMessage());
-            $errorMessage = 'Unable to save the daily collection report. Please verify the entries and try again.';
+            $errorMessage = isDuplicateReceiptNumberException($exception)
+                ? "That control number is already used on {$businessDate}. Enter a different control number for this date."
+                : 'Unable to save the daily collection report. Please verify the entries and try again.';
         }
     }
 }
@@ -1508,6 +1545,8 @@ if (
 
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
+    $department = trim((string)($_POST['department'] ?? ''));
+    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $transactionDate = trim($_POST['transaction_date'] ?? '');
     $controlNumber = trim($_POST['control_number'] ?? '');
     $revenueCategory = trim($_POST['revenue_category'] ?? '');
@@ -1520,6 +1559,10 @@ if (
         $errorMessage = 'Please select a valid business date.';
     } elseif (!in_array($shift, ['Opening', 'Closing'], true)) {
         $errorMessage = 'Please select Opening or Closing.';
+    } elseif (!in_array($department, $collectionDepartments, true)) {
+        $errorMessage = 'Please select a valid department.';
+    } elseif ($department === 'Others' && ($otherDepartment === '' || strlen($otherDepartment) > 90)) {
+        $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
     } elseif (!validDateValue($transactionDate) || $transactionDate !== $businessDate) {
         $errorMessage = 'The transaction date must match the business date.';
     } elseif ($controlNumber === '' || preg_match('/^\d+\s*-\s*\d+$/D', $controlNumber) || !preg_match('/^[A-Za-z0-9-]+$/', $controlNumber)) {
@@ -1625,23 +1668,28 @@ if (
             }
 
             $duplicateControl = $pdo->prepare(
-                'SELECT COUNT(*) FROM collections WHERE control_number = :control_number'
+                'SELECT COUNT(*) FROM collections
+                 WHERE transaction_date = :transaction_date AND control_number = :control_number'
             );
-            $duplicateControl->execute([':control_number' => $controlNumber]);
+            $duplicateControl->execute([
+                ':transaction_date' => $transactionDate,
+                ':control_number' => $controlNumber,
+            ]);
             if ((int) $duplicateControl->fetchColumn() > 0) {
                 throw new RuntimeException(
-                    'That control number already exists. Please use a unique control number.'
+                    "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
                 );
             }
+            if ($department === 'Others') $department = 'Others: ' . $otherDepartment;
 
             $insertCollection = $pdo->prepare(
                 "INSERT INTO collections (
-                    daily_sales_report_id, transaction_date, control_number,
+                    daily_sales_report_id, transaction_date, department, control_number,
                     revenue_category, room_transaction_type, other_revenue_description, amount,
                     cash_amount, card_amount, online_amount, bank_transfer_amount,
                     payment_method, remarks, entered_by
                 ) VALUES (
-                    :report_id, :transaction_date, :control_number,
+                    :report_id, :transaction_date, :department, :control_number,
                     :revenue_category, :room_transaction_type, :other_description, :amount,
                     :cash_amount, :card_amount, :online_amount, :bank_transfer_amount,
                     'Multiple', :remarks, :entered_by
@@ -1650,6 +1698,7 @@ if (
             $insertCollection->execute([
                 ':report_id' => $newReportId,
                 ':transaction_date' => $transactionDate,
+                ':department' => $department,
                 ':control_number' => $controlNumber,
                 ':revenue_category' => $revenueCategory,
                 ':room_transaction_type' => null,
@@ -1714,7 +1763,9 @@ if (
                 $pdo->rollBack();
             }
             error_log('Shift and first collection creation failed: ' . $exception->getMessage());
-            $errorMessage = 'Unable to create the shift and first transaction. Please verify the details and try again.';
+            $errorMessage = isDuplicateReceiptNumberException($exception)
+                ? "That control number is already used on {$transactionDate}. Enter a different control number for this date."
+                : 'Unable to create the shift and first transaction. Please verify the details and try again.';
         }
     }
 } elseif (
@@ -1724,6 +1775,8 @@ if (
     $openAddModal = true;
 
     $transactionDate = trim($_POST['transaction_date'] ?? '');
+    $department = trim((string)($_POST['department'] ?? ''));
+    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $controlNumber = trim($_POST['control_number'] ?? '');
     $revenueCategory = trim($_POST['revenue_category'] ?? '');
     $otherDescription = trim($_POST['other_revenue_description'] ?? '');
@@ -1748,6 +1801,10 @@ if (
         $errorMessage = 'This Daily Sales Report is not open for new collections.';
     } elseif ($transactionDate !== $currentReport['business_date']) {
         $errorMessage = 'The transaction date must match the report business date.';
+    } elseif (!in_array($department, $collectionDepartments, true)) {
+        $errorMessage = 'Please select a valid department.';
+    } elseif ($department === 'Others' && ($otherDepartment === '' || strlen($otherDepartment) > 90)) {
+        $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
     }
 
     if ($errorMessage === '') {
@@ -1850,18 +1907,21 @@ if (
             $duplicateStatement = $pdo->prepare(
                 "SELECT COUNT(*)
                  FROM collections
-                 WHERE control_number = :control_number"
+                 WHERE transaction_date = :transaction_date
+                   AND control_number = :control_number"
             );
 
             $duplicateStatement->execute([
+                ':transaction_date' => $transactionDate,
                 ':control_number' => $controlNumber
             ]);
 
             if ((int) $duplicateStatement->fetchColumn() > 0) {
                 throw new RuntimeException(
-                    'That control number already exists. Please use a unique control number.'
+                    "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
                 );
             }
+            if ($department === 'Others') $department = 'Others: ' . $otherDepartment;
 
             $savedCategory = $revenueCategory;
 
@@ -1873,6 +1933,7 @@ if (
                 "INSERT INTO collections (
                     daily_sales_report_id,
                     transaction_date,
+                    department,
                     control_number,
                     revenue_category,
                     other_revenue_description,
@@ -1887,6 +1948,7 @@ if (
                 ) VALUES (
                     :report_id,
                     :transaction_date,
+                    :department,
                     :control_number,
                     :revenue_category,
                     :other_description,
@@ -1904,6 +1966,7 @@ if (
             $insertStatement->execute([
                 ':report_id' => $reportId,
                 ':transaction_date' => $transactionDate,
+                ':department' => $department,
                 ':control_number' => $controlNumber,
                 ':revenue_category' => $savedCategory,
                 ':other_description' => $savedOtherDescription,
@@ -1938,7 +2001,9 @@ if (
             }
 
             error_log('Collection insert failed: ' . $exception->getMessage());
-            $errorMessage = 'Unable to save the collection. Please check the information and try again.';
+            $errorMessage = isDuplicateReceiptNumberException($exception)
+                ? "That control number is already used on {$transactionDate}. Enter a different control number for this date."
+                : 'Unable to save the collection. Please check the information and try again.';
         }
     }
 }
@@ -2026,15 +2091,14 @@ try {
                       FROM daily_sales_reports';
     if (strcasecmp((string)$authUser['role'], 'Staff') === 0) {
         $reportListSql .= ' WHERE prepared_by = :owner';
-        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, shift ASC, id DESC');
+        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
         $reportListStatement->execute([':owner' => $authUser['username']]);
     } elseif (strcasecmp((string)$authUser['role'], 'Admin') === 0) {
-        // Admin only receives/views reports once manager has checked them, or already received, or created by admin
-        $reportListSql .= " WHERE status IN ('Checked', 'Cash Received') OR prepared_by = :admin_owner";
-        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, shift ASC, id DESC');
+        $reportListSql .= " WHERE status IN ('Submitted', 'Checked', 'Cash Received') OR prepared_by = :admin_owner";
+        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
         $reportListStatement->execute([':admin_owner' => $authUser['username']]);
     } else {
-        $reportListStatement = $pdo->query($reportListSql . ' ORDER BY business_date DESC, shift ASC, id DESC');
+        $reportListStatement = $pdo->query($reportListSql . ' ORDER BY business_date DESC, id DESC');
     }
     $shiftReports = $reportListStatement->fetchAll(PDO::FETCH_ASSOC);
 
@@ -2042,6 +2106,7 @@ try {
             c.id,
             c.daily_sales_report_id,
             c.transaction_date,
+            c.department,
             c.control_number,
             c.revenue_category,
             c.room_transaction_type,
@@ -2068,8 +2133,7 @@ try {
             ':entered_by' => mb_substr($authUser['name'], 0, 50),
         ]);
     } elseif (strcasecmp((string)$authUser['role'], 'Admin') === 0) {
-        // Admin only sees transactions from checked or cash received reports, or reports created by admin, or entered by admin, or unlinked
-        $collectionsSql .= " WHERE r.status IN ('Checked', 'Cash Received') OR r.prepared_by = :admin_owner OR c.daily_sales_report_id IS NULL OR c.entered_by = :entered_by";
+        $collectionsSql .= " WHERE r.status IN ('Submitted', 'Checked', 'Cash Received') OR r.prepared_by = :admin_owner OR c.daily_sales_report_id IS NULL OR c.entered_by = :entered_by";
         $collectionsStatement = $pdo->prepare($collectionsSql . ' ORDER BY c.transaction_date DESC, c.id DESC');
         $collectionsStatement->execute([
             ':admin_owner' => $authUser['username'],
@@ -2183,11 +2247,175 @@ foreach ($shiftReports as $report) {
 
 $defaultDate = $currentReport['business_date'] ?? date('Y-m-d');
 $selectedReportId = $reportId !== null ? (int) $reportId : 0;
+$registerDate = trim((string)($_GET['register_date'] ?? date('Y-m-d')));
+$registerError = '';
+if (!validDateValue($registerDate)) {
+    $registerError = 'Select a valid date to view the Daily Collection Register.';
+    $registerDate = date('Y-m-d');
+}
+$registerDepartment = trim((string)($_GET['register_department'] ?? ''));
+$registerShift = trim((string)($_GET['register_shift'] ?? ''));
+$registerPaymentStatus = trim((string)($_GET['register_payment_status'] ?? ''));
+$registerDepartmentOptions = $collectionDepartments;
+$registerRows = [];
+$registerSummary = [
+    'receipt_count' => 0,
+    'revenue_total' => 0.0,
+    'cash_total' => 0.0,
+    'card_total' => 0.0,
+    'online_total' => 0.0,
+    'paid_total' => 0.0,
+    'balance_total' => 0.0,
+];
+$registerDepartmentTotals = [];
+$registerCategoryTotals = [];
+
+$registerRevenueExpr = 'COALESCE((SELECT SUM(cri.amount) FROM collection_revenue_items cri WHERE cri.collection_id = c.id), c.amount)';
+$registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0))';
+$registerBalanceExpr = "({$registerRevenueExpr} - {$registerPaidExpr})";
+$registerPaymentStatusExpr = "CASE WHEN {$registerPaidExpr} = 0 AND {$registerRevenueExpr} > 0 THEN 'Unpaid' WHEN {$registerPaidExpr} > 0 AND {$registerPaidExpr} < {$registerRevenueExpr} THEN 'Partially Paid' ELSE 'Paid' END";
+$registerWhere = ["c.transaction_date = :register_date", "c.status = 'Posted'"];
+$registerParams = [':register_date' => $registerDate];
+
+try {
+    $departmentOptionsStatement = $pdo->query("SELECT DISTINCT department FROM collections WHERE department IS NOT NULL AND department <> '' ORDER BY department");
+    foreach ($departmentOptionsStatement->fetchAll(PDO::FETCH_COLUMN) as $savedDepartment) {
+        $registerDepartmentOptions[] = (string)$savedDepartment;
+    }
+    $registerDepartmentOptions = array_values(array_unique($registerDepartmentOptions));
+    sort($registerDepartmentOptions, SORT_NATURAL | SORT_FLAG_CASE);
+
+    if ($registerDepartment !== '') {
+        if ($registerDepartment === 'Others') {
+            $registerWhere[] = "c.department LIKE 'Others:%'";
+        } elseif (in_array($registerDepartment, $registerDepartmentOptions, true)) {
+            $registerWhere[] = 'c.department = :register_department';
+            $registerParams[':register_department'] = $registerDepartment;
+        } else {
+            $registerError = 'The selected department filter is not valid.';
+            $registerDepartment = '';
+        }
+    }
+    if ($registerShift !== '') {
+        if (in_array($registerShift, ['Opening', 'Closing'], true)) {
+            $registerWhere[] = 'r.shift = :register_shift';
+            $registerParams[':register_shift'] = $registerShift;
+        } else {
+            $registerError = 'The selected shift filter is not valid.';
+            $registerShift = '';
+        }
+    }
+    if ($registerPaymentStatus !== '') {
+        if (in_array($registerPaymentStatus, ['Paid', 'Partially Paid', 'Unpaid'], true)) {
+            $registerWhere[] = "{$registerPaymentStatusExpr} = :register_payment_status";
+            $registerParams[':register_payment_status'] = $registerPaymentStatus;
+        } else {
+            $registerError = 'The selected payment status filter is not valid.';
+            $registerPaymentStatus = '';
+        }
+    }
+
+    $registerVisibility = receiptSelectionVisibilityFilter($authUser);
+    if ($registerVisibility['sql'] !== '') {
+        $registerWhere[] = $registerVisibility['sql'];
+        $registerParams += $registerVisibility['params'];
+    }
+    $registerWhereSql = implode(' AND ', $registerWhere);
+    $registerFromSql = ' FROM collections c LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id ';
+
+    $registerRowsStatement = $pdo->prepare(
+        "SELECT c.id, c.control_number, c.department, c.entered_by,
+                c.revenue_category, c.other_revenue_description,
+                COALESCE(r.shift, '') AS shift,
+                {$registerRevenueExpr} AS revenue_total,
+                COALESCE(c.cash_amount, 0) AS cash_amount,
+                COALESCE(c.card_amount, 0) AS card_amount,
+                COALESCE(c.online_amount, 0) AS online_amount,
+                {$registerPaidExpr} AS paid_total,
+                {$registerBalanceExpr} AS balance_due,
+                {$registerPaymentStatusExpr} AS payment_status
+         {$registerFromSql}
+         WHERE {$registerWhereSql}
+         ORDER BY CASE WHEN c.control_number REGEXP '^[0-9]+$' THEN 0 ELSE 1 END,
+                  CASE WHEN c.control_number REGEXP '^[0-9]+$' THEN CAST(c.control_number AS DECIMAL(65,0)) END,
+                  c.control_number"
+    );
+    $registerRowsStatement->execute($registerParams);
+    $registerRows = $registerRowsStatement->fetchAll(PDO::FETCH_ASSOC);
+
+    $registerSummaryStatement = $pdo->prepare(
+        "SELECT COUNT(*) AS receipt_count,
+                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total,
+                COALESCE(SUM(COALESCE(c.cash_amount, 0)), 0) AS cash_total,
+                COALESCE(SUM(COALESCE(c.card_amount, 0)), 0) AS card_total,
+                COALESCE(SUM(COALESCE(c.online_amount, 0)), 0) AS online_total,
+                COALESCE(SUM({$registerPaidExpr}), 0) AS paid_total,
+                COALESCE(SUM({$registerBalanceExpr}), 0) AS balance_total
+         {$registerFromSql}
+         WHERE {$registerWhereSql}"
+    );
+    $registerSummaryStatement->execute($registerParams);
+    $registerSummary = array_merge($registerSummary, $registerSummaryStatement->fetch(PDO::FETCH_ASSOC) ?: []);
+
+    $registerDepartmentStatement = $pdo->prepare(
+        "SELECT COALESCE(NULLIF(c.department, ''), 'Not assigned') AS department,
+                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
+         {$registerFromSql}
+         WHERE {$registerWhereSql}
+         GROUP BY COALESCE(NULLIF(c.department, ''), 'Not assigned')
+         ORDER BY department"
+    );
+    $registerDepartmentStatement->execute($registerParams);
+    $registerDepartmentTotals = $registerDepartmentStatement->fetchAll(PDO::FETCH_ASSOC);
+
+    $registerCategoryStatement = $pdo->prepare(
+        "SELECT CASE WHEN cri.category = 'Others' AND NULLIF(TRIM(cri.other_description), '') IS NOT NULL
+                     THEN CONCAT('Others: ', cri.other_description) ELSE cri.category END AS category,
+                SUM(cri.amount) AS revenue_total
+         FROM collections c
+         LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id
+         JOIN collection_revenue_items cri ON cri.collection_id = c.id
+         WHERE {$registerWhereSql}
+         GROUP BY category"
+    );
+    $registerCategoryStatement->execute($registerParams);
+    $registerCategoryTotalsByName = [];
+    foreach ($registerCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $categoryTotal) {
+        $categoryName = (string)$categoryTotal['category'];
+        $registerCategoryTotalsByName[$categoryName] = (float)$categoryTotal['revenue_total'];
+    }
+
+    $legacyCategoryStatement = $pdo->prepare(
+        "SELECT CASE WHEN c.revenue_category = 'Others' AND NULLIF(TRIM(c.other_revenue_description), '') IS NOT NULL
+                     THEN CONCAT('Others: ', c.other_revenue_description) ELSE c.revenue_category END AS category,
+                SUM(c.amount) AS revenue_total
+         {$registerFromSql}
+         WHERE {$registerWhereSql}
+           AND NOT EXISTS (SELECT 1 FROM collection_revenue_items cri WHERE cri.collection_id = c.id)
+         GROUP BY category"
+    );
+    $legacyCategoryStatement->execute($registerParams);
+    foreach ($legacyCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $legacyCategoryTotal) {
+        $categoryName = (string)$legacyCategoryTotal['category'];
+        $registerCategoryTotalsByName[$categoryName] = ($registerCategoryTotalsByName[$categoryName] ?? 0.0)
+            + (float)$legacyCategoryTotal['revenue_total'];
+    }
+    uksort($registerCategoryTotalsByName, 'strnatcasecmp');
+    foreach ($registerCategoryTotalsByName as $categoryName => $categoryTotal) {
+        $registerCategoryTotals[] = ['category' => $categoryName, 'revenue_total' => $categoryTotal];
+    }
+} catch (PDOException $exception) {
+    error_log('Daily collection register query failed: ' . $exception->getMessage());
+    $registerError = 'Unable to load the Daily Collection Register.';
+}
+
 $postValues = $_POST;
 $paperCategoryOptions = $paperCategories;
 
 $editorReceipts = [];
 $editorControlNumberInput = $_POST['control_number_input'] ?? '';
+$editorDepartment = trim((string)($_POST['department'] ?? ''));
+$editorOtherDepartment = trim((string)($_POST['other_department'] ?? ''));
 
 if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ?? null)) {
     foreach (array_slice($_POST['receipts'], 0, 1) as $postedReceipt) {
@@ -2222,6 +2450,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
         if ($transaction['status'] !== 'Posted' || (int)$transaction['id'] !== $editingCollectionId) continue;
         $ctrl = (string)$transaction['control_number'];
         $editorControlNumberInput = $ctrl;
+        $editorDepartment = (string)($transaction['department'] ?? '');
         $items = [];
         if (!empty($allRevenueItems[(int)$transaction['id']])) {
             foreach ($allRevenueItems[(int)$transaction['id']] as $ri) {
@@ -2253,6 +2482,10 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
 
 $editorBusinessDate = $_POST['business_date'] ?? $defaultDate;
 $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
+if (strpos($editorDepartment, 'Others: ') === 0) {
+    $editorOtherDepartment = substr($editorDepartment, 8);
+    $editorDepartment = 'Others';
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -2266,7 +2499,7 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261124_02">
+    <link rel="stylesheet" href="css/collections.css?v=20261216_01">
 </head>
 <body>
 
@@ -2474,11 +2707,11 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                 <p class="empty-state">No transactions recorded for this shift.</p>
                             <?php else: ?>
                                 <div class="table-wrap">
-                                    <table class="data-table transaction-table">
+                                    <table class="data-table transaction-table shift-transaction-table">
                                         <thead>
                                             <tr>
                                                 <th>Control Number</th>
-                                                <th>Category</th>
+                                                <th class="shift-category-heading">Category</th>
                                                 <th class="numeric">Cash</th>
                                                 <th class="numeric">Card</th>
                                                 <th class="numeric">Online</th>
@@ -2520,20 +2753,19 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                                             <a class="btn btn-secondary btn-sm" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor" style="margin-left: 6px; padding: 3px 8px; font-size: 11px;">Edit Receipt</a>
                                                         <?php endif; ?>
                                                     </td>
-                                                    <td>
+                                                    <td class="shift-category-cell">
                                                         <?php
                                                         $txItems = $allRevenueItems[(int)$transaction['id']] ?? [];
                                                         if (count($txItems) > 1): ?>
-                                                            <div class="multi-cat-wrap">
-                                                                <span class="status-pill status-report-open" style="font-size: 11px; padding: 2px 7px; width: fit-content; background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0;">Multiple (<?= count($txItems) ?>)</span>
-                                                                <div class="cat-breakdown-tags">
-                                                                    <?php foreach ($txItems as $it): ?>
-                                                                        <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
-                                                                    <?php endforeach; ?>
-                                                                </div>
+                                                            <div class="cat-breakdown-tags">
+                                                                <?php foreach ($txItems as $it): ?>
+                                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
+                                                                <?php endforeach; ?>
                                                             </div>
                                                         <?php else: ?>
-                                                            <strong><?= escapeHtml($category) ?></strong>
+                                                            <strong><?= escapeHtml($txItems
+                                                                ? ($txItems[0]['category'] === 'Others' ? ($txItems[0]['other_description'] ?: 'Others') : $txItems[0]['category'])
+                                                                : ($category === 'Multiple' ? 'Revenue breakdown unavailable' : $category)) ?></strong>
                                                         <?php endif; ?>
                                                         <?php if ($transaction['revenue_category'] === 'Room' && ($transaction['room_transaction_type'] ?? '') === 'Guest Deposit'): ?>
                                                             <span class="status-pill status-report-open" style="font-size: 11px; padding: 2px 7px; margin-left: 4px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;">Guest Deposit</span>
@@ -2589,7 +2821,7 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                 </div>
                                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
                                     <?php if ($report['status'] === 'Open'): ?>
-                                        <?php if (in_array($authUser['role'], ['Staff', 'Manager', 'Admin'], true)): ?>
+                                        <?php if ($authUser['role'] !== 'Admin' && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')): ?>
                                             <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Submit this <?= escapeHtml($report['shift']) ?> Shift Summary with <?= formatAmount($totals['cash_amount']) ?> cash handover for review?');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="submit_shift">
@@ -2609,7 +2841,9 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                                 </span>
                                             <?php endif; ?>
                                         </div>
-                                        <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true)): ?>
+                                        <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true)
+                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
+                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'return')): ?>
                                             <form method="post" action="collections.php" style="margin: 0; display: inline-flex;" onsubmit="return confirm('Verify and check this shift summary? A notification will be sent to Admin to confirm physical receipt of <?= formatAmount($totals['cash_amount']) ?> cash.');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="check_shift">
@@ -2700,7 +2934,7 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                     </div>
                 </div>
                 <div class="table-wrap">
-                    <table class="data-table transaction-table">
+                    <table class="data-table transaction-table legacy-transaction-table">
                         <thead>
                             <tr>
                                 <th>Date</th><th>Control Number</th><th>Category</th>
@@ -2726,20 +2960,17 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                             <span class="batch-tag" title="Batch Reference: <?= escapeHtml($transaction['batch_reference']) ?>">Batch</span>
                                         <?php endif; ?>
                                     </td>
-                                    <td>
+                                    <td class="legacy-category-cell">
                                         <?php
                                         $txItems = $allRevenueItems[(int)$transaction['id']] ?? [];
                                         if (count($txItems) > 1): ?>
-                                            <div class="multi-cat-wrap">
-                                                <span class="status-pill status-report-open" style="font-size: 11px; padding: 2px 7px; width: fit-content; background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0;">Multiple (<?= count($txItems) ?>)</span>
-                                                <div class="cat-breakdown-tags">
-                                                    <?php foreach ($txItems as $it): ?>
-                                                        <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
-                                                    <?php endforeach; ?>
-                                                </div>
+                                            <div class="cat-breakdown-tags">
+                                                <?php foreach ($txItems as $it): ?>
+                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
+                                                <?php endforeach; ?>
                                             </div>
                                         <?php else: ?>
-                                            <?= escapeHtml($legacyCategory) ?>
+                                            <?= escapeHtml($legacyCategory === 'Multiple' ? 'Revenue breakdown unavailable' : $legacyCategory) ?>
                                         <?php endif; ?>
                                     </td>
                                     <td class="numeric"><?= formatAmount($transaction['cash_amount']) ?></td>
@@ -2755,27 +2986,169 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                 </div>
             </section>
         <?php endif; ?>
+        <?php if ($canViewCollections): ?>
+            <section class="panel daily-register-panel" aria-labelledby="dailyRegisterTitle">
+                <div class="panel-header">
+                    <div>
+                        <h2 class="panel-title" id="dailyRegisterTitle">Daily Collection Register</h2>
+                        <p class="muted-text">Receipts recorded for the selected date, subject to your existing collection visibility.</p>
+                    </div>
+                </div>
+                <?php if ($registerError !== ''): ?>
+                    <div class="notice notice-error" role="alert" style="margin: 16px 20px 0;"><?= escapeHtml($registerError) ?></div>
+                <?php endif; ?>
+                <form method="get" action="collections.php" class="daily-register-filters">
+                    <div class="filter-field">
+                        <label for="registerDate">Date</label>
+                        <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
+                    </div>
+                    <div class="filter-field">
+                        <label for="registerDepartment">Department</label>
+                        <select id="registerDepartment" name="register_department">
+                            <option value="">All departments</option>
+                            <?php foreach ($registerDepartmentOptions as $departmentOption): ?>
+                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="filter-field">
+                        <label for="registerShift">Shift</label>
+                        <select id="registerShift" name="register_shift">
+                            <option value="">All shifts</option>
+                            <option value="Opening" <?= $registerShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
+                            <option value="Closing" <?= $registerShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
+                        </select>
+                    </div>
+                    <div class="filter-field">
+                        <label for="registerPaymentStatus">Payment status</label>
+                        <select id="registerPaymentStatus" name="register_payment_status">
+                            <option value="">All statuses</option>
+                            <?php foreach (['Paid', 'Partially Paid', 'Unpaid'] as $paymentStatusOption): ?>
+                                <option value="<?= escapeHtml($paymentStatusOption) ?>" <?= $registerPaymentStatus === $paymentStatusOption ? 'selected' : '' ?>><?= escapeHtml($paymentStatusOption) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn-primary">Apply filters</button>
+                </form>
+
+                <div class="register-summary-grid">
+                    <div class="register-summary-card"><span>Receipts</span><strong><?= (int)$registerSummary['receipt_count'] ?></strong></div>
+                    <div class="register-summary-card"><span>Total Revenue</span><strong><?= formatAmount($registerSummary['revenue_total']) ?></strong></div>
+                    <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
+                    <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
+                    <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
+                    <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
+                    <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
+                </div>
+
+                <div class="table-wrap">
+                    <table class="data-table daily-register-table">
+                        <thead>
+                            <tr>
+                                <th>Control Number</th>
+                                <th>Department</th>
+                                <th>Shift</th>
+                                <th class="numeric">Revenue Total</th>
+                                <th class="numeric">Total Paid</th>
+                                <th class="numeric">Balance Due</th>
+                                <th>Payment Status</th>
+                                <th>Encoded By</th>
+                                <th>Revenue Breakdown</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php if (!$registerRows): ?>
+                                <tr><td colspan="9" class="empty-state">No receipts found for the selected filters.</td></tr>
+                            <?php else: ?>
+                                <?php foreach ($registerRows as $registerRow): ?>
+                                    <?php
+                                    $registerItems = $allRevenueItems[(int)$registerRow['id']] ?? [];
+                                    $registerStatusClass = $registerRow['payment_status'] === 'Paid'
+                                        ? 'register-status-paid'
+                                        : ($registerRow['payment_status'] === 'Partially Paid' ? 'register-status-partial' : 'register-status-unpaid');
+                                    ?>
+                                    <tr>
+                                        <td><strong><?= escapeHtml($registerRow['control_number']) ?></strong></td>
+                                        <td><?= escapeHtml($registerRow['department'] ?: 'Not assigned') ?></td>
+                                        <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
+                                        <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
+                                        <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
+                                        <td class="numeric"><?= formatAmount($registerRow['balance_due']) ?></td>
+                                        <td><span class="register-status <?= $registerStatusClass ?>"><?= escapeHtml($registerRow['payment_status']) ?></span></td>
+                                        <td><?= escapeHtml($registerRow['entered_by'] ?: '—') ?></td>
+                                        <td>
+                                            <details class="register-breakdown">
+                                                <summary>View categories</summary>
+                                                <ul>
+                                                    <?php if ($registerItems): ?>
+                                                        <?php foreach ($registerItems as $registerItem): ?>
+                                                            <li><span><?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : $registerItem['category']) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
+                                                        <?php endforeach; ?>
+                                                    <?php else: ?>
+                                                        <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ?: 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
+                                                    <?php endif; ?>
+                                                </ul>
+                                            </details>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="register-breakdown-grid">
+                    <section>
+                        <h3>Revenue by Department</h3>
+                        <?php if (!$registerDepartmentTotals): ?>
+                            <p class="empty-state">No department revenue for this selection.</p>
+                        <?php else: ?>
+                            <ul><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
+                                <li><span><?= escapeHtml($departmentTotal['department']) ?></span><strong><?= formatAmount($departmentTotal['revenue_total']) ?></strong></li>
+                            <?php endforeach; ?></ul>
+                        <?php endif; ?>
+                    </section>
+                    <section>
+                        <h3>Revenue by Category</h3>
+                        <?php if (!$registerCategoryTotals): ?>
+                            <p class="empty-state">No category revenue for this selection.</p>
+                        <?php else: ?>
+                            <ul><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
+                                <li><span><?= escapeHtml($categoryTotal['category'] ?: 'Uncategorized') ?></span><strong><?= formatAmount($categoryTotal['revenue_total']) ?></strong></li>
+                            <?php endforeach; ?></ul>
+                        <?php endif; ?>
+                    </section>
+                </div>
+            </section>
+        <?php endif; ?>
     </main>
 </div>
 
 <div class="modal <?= $openAddModal ? 'show' : '' ?>" id="addCollectionModal" aria-hidden="<?= $openAddModal ? 'false' : 'true' ?>">
     <div class="modal-dialog modal-paper" id="reportEditor">
-        <form method="POST" action="collections.php<?= $currentReport !== null ? '?report_id=' . (int) $currentReport['id'] : '' ?>" id="addCollectionForm">
+        <form method="POST" action="collections.php<?= $currentReport !== null ? '?report_id=' . (int) $currentReport['id'] . ($editingCollectionId !== null ? '&amp;collection_id=' . (int)$editingCollectionId : '') : '' ?>" id="addCollectionForm">
             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
             <input type="hidden" name="action" value="save_report">
             <input type="hidden" name="report_id" id="selectedReportId" value="<?= $currentReport !== null ? (int) $currentReport['id'] : '' ?>">
+            <input type="hidden" name="collection_id" id="selectedCollectionId" value="<?= $editingCollectionId !== null ? (int)$editingCollectionId : '' ?>">
 
             <div class="modal-header paper-report-heading">
                 <div>
                     <p class="paper-resort-name">Katunggan Cove Resort</p>
                     <h2><?= $authUser['role'] === 'Admin' ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
-                    <p>Enter the control number printed on each receipt, then record the amounts for the selected category.</p>
+                    <p>Enter receipt details, revenue categories, and the payments received for this receipt.</p>
+                    <div class="paper-encoder-meta"><span>Encoded by</span><strong><?= escapeHtml($authUser['name']) ?></strong></div>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
 
             <div class="modal-body">
                 <div class="paper-control-error" id="paperControlError" role="alert" style="display: none; background: #fee2e2; border: 1.5px solid #ef4444; color: #991b1b; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; font-weight: 500;"></div>
+                <section class="receipt-info-section" aria-labelledby="receiptInfoTitle">
+                    <div class="receipt-section-heading">
+                        <h3 id="receiptInfoTitle">Receipt Information</h3>
+                        <span>Date, shift, department and control number</span>
+                    </div>
                 <div class="paper-report-meta">
                     <div class="form-field">
                         <label for="business_date">Date *</label>
@@ -2798,7 +3171,16 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                             <input type="hidden" name="shift" value="<?= escapeHtml($currentReport['shift']) ?>">
                         <?php endif; ?>
                     </div>
-                    <div class="form-field control-number-field" style="grid-column: span 2;">
+                    <div class="form-field">
+                        <label for="department">Department *</label>
+                        <select id="department" name="department" required>
+                            <option value="">Select department</option>
+                            <?php foreach ($collectionDepartments as $departmentOption): ?>
+                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $editorDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-field control-number-field">
                         <label for="control_number_input">Control Number * <span class="control-mode-pill" id="controlModePill">Individual Receipt</span></label>
                         <input type="text"
                                id="control_number_input"
@@ -2809,7 +3191,12 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                autocomplete="off"
                                required>
                     </div>
+                    <div class="form-field" id="otherDepartmentField" <?= $editorDepartment === 'Others' ? '' : 'hidden' ?>>
+                        <label for="otherDepartment">Specify Department *</label>
+                        <input type="text" id="otherDepartment" name="other_department" maxlength="90" value="<?= escapeHtml($editorOtherDepartment) ?>" <?= $editorDepartment === 'Others' ? 'required' : '' ?>>
+                    </div>
                 </div>
+                </section>
 
                 <div class="receipt-cards-container" id="receiptCardsContainer" data-categories="<?= escapeHtml(json_encode($paperCategoryOptions)) ?>">
                     <?php foreach ($editorReceipts as $recIndex => $receipt): ?>
@@ -2838,13 +3225,25 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                         <span class="receipt-subtotal-label">Receipt Total:</span>
                                         <strong class="receipt-subtotal-amount">₱<?= number_format($recSubtotal, 2) ?></strong>
                                     </div>
+                                    <div class="receipt-subtotal-wrap">
+                                        <span class="receipt-subtotal-label">Total Paid:</span>
+                                        <strong class="receipt-total-paid">₱<?= number_format($payTotal, 2) ?></strong>
+                                    </div>
+                                    <div class="receipt-subtotal-wrap">
+                                        <span class="receipt-subtotal-label">Balance Due:</span>
+                                        <strong class="receipt-balance-due">₱<?= number_format(max(0, $recSubtotal - $payTotal), 2) ?></strong>
+                                    </div>
                                     <span class="receipt-balance-pill <?= $isBalanced ? 'badge-balanced' : 'badge-unbalanced' ?>">
-                                        <?= $isBalanced ? '✓ Balanced' : ($recSubtotal > 0 ? 'Diff: ₱' . number_format(abs($recSubtotal - $payTotal), 2) : 'Unpaid') ?>
+                                        <?= $isBalanced ? 'Paid' : ($payTotal > 0 ? 'Partially Paid' : 'Unpaid') ?>
                                     </span>
                                 </div>
                             </div>
                             <div class="receipt-card-body">
                                 <div class="receipt-items-container">
+                                    <div class="receipt-section-heading receipt-section-heading-inline">
+                                        <h3>Revenue Breakdown</h3>
+                                        <span>Enter one or more categories for this receipt</span>
+                                    </div>
                                     <div class="receipt-items-header">
                                         <span>Revenue Category</span>
                                         <span style="text-align: right;">Amount (₱)</span>
@@ -2863,21 +3262,14 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                                         <?php endforeach; ?>
                                                     </select>
                                                     <div class="others-extra-wrap" style="<?= $item['category'] === 'Others' ? '' : 'display:none;' ?>">
-                                                        <select class="item-other-select" aria-label="Others subcategory">
-                                                            <option value="">Choose subcategory</option>
-                                                            <option value="Corkage" <?= ($item['other_revenue_description'] ?? '') === 'Corkage' ? 'selected' : '' ?>>Corkage</option>
-                                                            <option value="Event Rental" <?= ($item['other_revenue_description'] ?? '') === 'Event Rental' ? 'selected' : '' ?>>Event Rental</option>
-                                                            <option value="Photoshoot" <?= ($item['other_revenue_description'] ?? '') === 'Photoshoot' ? 'selected' : '' ?>>Photoshoot</option>
-                                                            <option value="Day Pass" <?= ($item['other_revenue_description'] ?? '') === 'Day Pass' ? 'selected' : '' ?>>Day Pass</option>
-                                                            <option value="Custom" <?= !empty($item['other_revenue_description']) && !in_array($item['other_revenue_description'], ['Corkage', 'Event Rental', 'Photoshoot', 'Day Pass'], true) ? 'selected' : '' ?>>Custom</option>
-                                                        </select>
                                                         <input type="text"
                                                                class="item-other-description"
                                                                name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][other_revenue_description]"
                                                                maxlength="255"
                                                                value="<?= escapeHtml($item['other_revenue_description'] ?? '') ?>"
-                                                               placeholder="Specify category..."
-                                                               <?= (!empty($item['other_revenue_description']) && in_array($item['other_revenue_description'], ['Corkage', 'Event Rental', 'Photoshoot', 'Day Pass'], true)) ? 'hidden' : '' ?>>
+                                                               placeholder="Enter your other revenue category..."
+                                                               aria-label="Specify other revenue category"
+                                                               <?= $item['category'] === 'Others' ? 'required' : 'hidden' ?>>
                                                     </div>
                                                 </div>
                                                 <div class="category-amount-wrap">
@@ -2965,19 +3357,19 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                 <!-- Receipt Collection Summary -->
                 <div class="batch-summary-bar" id="batchSummaryBar" hidden>
                     <div class="batch-summary-stat">
-                        <span class="stat-label">Total Cash</span>
+                        <span class="stat-label">Receipt Cash</span>
                         <strong class="stat-value" id="summaryCashTotal">₱0.00</strong>
                     </div>
                     <div class="batch-summary-stat">
-                        <span class="stat-label">Total Card</span>
+                        <span class="stat-label">Receipt Card</span>
                         <strong class="stat-value" id="summaryCardTotal">₱0.00</strong>
                     </div>
                     <div class="batch-summary-stat">
-                        <span class="stat-label">Total Online</span>
+                        <span class="stat-label">Receipt Online</span>
                         <strong class="stat-value" id="summaryOnlineTotal">₱0.00</strong>
                     </div>
                     <div class="batch-summary-stat highlight-total">
-                        <span class="stat-label">Combined Total</span>
+                        <span class="stat-label">Receipt Revenue Total</span>
                         <strong class="stat-value" id="summaryGrandTotal">₱0.00</strong>
                     </div>
                 </div>
@@ -2993,19 +3385,12 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                 <?php endforeach; ?>
                             </select>
                             <div class="others-extra-wrap" style="display:none;">
-                                <select class="item-other-select" aria-label="Others subcategory">
-                                    <option value="">Choose subcategory</option>
-                                    <option value="Corkage">Corkage</option>
-                                    <option value="Event Rental">Event Rental</option>
-                                    <option value="Photoshoot">Photoshoot</option>
-                                    <option value="Day Pass">Day Pass</option>
-                                    <option value="Custom">Custom</option>
-                                </select>
                                 <input type="text"
                                        class="item-other-description"
                                        name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][other_revenue_description]"
                                        maxlength="255"
-                                       placeholder="Specify category..."
+                                       placeholder="Enter your other revenue category..."
+                                       aria-label="Specify other revenue category"
                                        hidden>
                             </div>
                         </div>
@@ -3039,6 +3424,14 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
                                 <div class="receipt-subtotal-wrap">
                                     <span class="receipt-subtotal-label">Receipt Total:</span>
                                     <strong class="receipt-subtotal-amount">₱0.00</strong>
+                                </div>
+                                <div class="receipt-subtotal-wrap">
+                                    <span class="receipt-subtotal-label">Total Paid:</span>
+                                    <strong class="receipt-total-paid">₱0.00</strong>
+                                </div>
+                                <div class="receipt-subtotal-wrap">
+                                    <span class="receipt-subtotal-label">Balance Due:</span>
+                                    <strong class="receipt-balance-due">₱0.00</strong>
                                 </div>
                                 <span class="receipt-balance-pill badge-unbalanced">Unpaid</span>
                             </div>
@@ -3516,6 +3909,6 @@ $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/collections.js?v=20261126_01" defer></script>
+<script src="js/collections.js?v=20261216_01" defer></script>
 </body>
 </html>

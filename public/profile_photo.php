@@ -5,10 +5,11 @@ declare(strict_types=1);
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/profile_photos.php';
 
-$userId = filter_var($_SESSION['auth_user_id'] ?? null, FILTER_VALIDATE_INT);
-$sessionUserId = filter_var($_SESSION['user_id'] ?? null, FILTER_VALIDATE_INT);
-$filename = $_SESSION['user_profile_photo'] ?? null;
-if (!$userId || !$sessionUserId || (int)$userId !== (int)$sessionUserId || !is_string($filename) || !profile_photo_filename_is_valid($filename)) {
+require_once __DIR__ . '/../app/database.php';
+
+$authUser = auth_require_login($pdo);
+$filename = $authUser['profile_photo_path'];
+if (!is_string($filename) || !profile_photo_filename_is_valid($filename)) {
     http_response_code(404);
     exit;
 }
@@ -34,7 +35,7 @@ if ($mime === null) {
 $etag = '"' . hash('sha256', $filename) . '"';
 header('Content-Type: ' . $mime);
 header('X-Content-Type-Options: nosniff');
-header('Cache-Control: private, max-age=3600, must-revalidate');
+header('Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0');
 header('ETag: ' . $etag);
 if (trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? '')) === $etag) {
     http_response_code(304);

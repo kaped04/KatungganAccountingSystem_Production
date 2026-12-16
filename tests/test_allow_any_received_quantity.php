@@ -81,22 +81,26 @@ function simulate_receive_transaction(
     }
 
     $totalCost = 0.0;
+    $invoiceNumber = null;
     foreach ($itemsToReceive as $item) {
         $totalCost += (float)($item['total_cost'] ?? 0.0);
+        if ($invoiceNumber === null && !empty($item['invoice_number'])) {
+            $invoiceNumber = (string)$item['invoice_number'];
+        }
     }
 
     $insReceipt = $pdo->prepare("
         INSERT INTO stock_receipts (
             receipt_reference, purchase_order_id, receipt_date, received_by, remarks,
-            has_excess, approval_status, receipt_key, is_direct_purchase, supplier_name,
+            has_excess, approval_status, receipt_key, is_direct_purchase, supplier_name, invoice_number,
             total_receipt_cost, cost_status, payment_status, created_at
         ) VALUES (
             ?, ?, NOW(), 'Kitchen Dock [Admin]', ?,
-            0, 'Received', ?, 0, ?,
+            0, 'Received', ?, 0, ?, ?,
             ?, 'Valued', 'Paid', NOW()
         )
     ");
-    $insReceipt->execute([$receiptRef, $poId, $remarks, $receiptKey, $po['supplier_name'], $totalCost]);
+    $insReceipt->execute([$receiptRef, $poId, $remarks, $receiptKey, $po['supplier_name'], $invoiceNumber, $totalCost]);
     $receiptId = (int)$pdo->lastInsertId();
 
     $insDetail = $pdo->prepare("
@@ -191,11 +195,16 @@ function get_api_po_details(PDO $pdo, int $poId): array {
 
     $sriTotStmt = $pdo->prepare("
         SELECT 
-            COALESCE(SUM(quantity_delivered), 0) AS total_delivered,
-            COALESCE(SUM(quantity_accepted), 0) AS total_accepted,
-            COALESCE(SUM(quantity_received), 0) AS total_received
-        FROM stock_receipt_items
-        WHERE purchase_order_item_id = ?
+            COALESCE(SUM(sri.quantity_delivered), 0) AS total_delivered,
+            COALESCE(SUM(sri.quantity_accepted), 0) AS total_accepted,
+            COALESCE(SUM(sri.quantity_received), 0) AS total_received,
+            SUM(sri.total_cost) AS total_received_cost,
+            GROUP_CONCAT(DISTINCT NULLIF(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, '')), '') SEPARATOR ', ') AS received_suppliers,
+            GROUP_CONCAT(DISTINCT NULLIF(sr.invoice_number, '') SEPARATOR ', ') AS received_invoice_numbers,
+            GROUP_CONCAT(DISTINCT NULLIF(sr.receipt_reference, '') SEPARATOR ', ') AS received_receipt_references
+        FROM stock_receipt_items sri
+        JOIN stock_receipts sr ON sr.id = sri.receipt_id
+        WHERE sri.purchase_order_item_id = ?
     ");
 
     foreach ($items as &$it) {
@@ -208,6 +217,10 @@ function get_api_po_details(PDO $pdo, int $poId): array {
                 : (($sriTot && (float)$sriTot['total_accepted'] > 0) ? (float)$sriTot['total_accepted'] : $it['quantity_received'])
         );
         $it['quantity_received'] = $dbReceivedQty;
+        $it['total_received_cost'] = $sriTot['total_received_cost'] !== null ? (float)$sriTot['total_received_cost'] : null;
+        $it['received_suppliers'] = (string)($sriTot['received_suppliers'] ?? '');
+        $it['received_invoice_numbers'] = (string)($sriTot['received_invoice_numbers'] ?? '');
+        $it['received_receipt_references'] = (string)($sriTot['received_receipt_references'] ?? '');
         $it['remaining_qty'] = null;
 
         if ($dbReceivedQty > 0.0001) {
@@ -247,7 +260,7 @@ $sc1Pass = (
     && (float)$itemData1['quantity_received'] == 5.0
     && $itemData1['item_status'] === 'Received'
     && $itemData1['remaining_qty'] === null
-    && in_array($res1['new_po_status'], ['Received', 'Partially Received'], true)
+    && $res1['new_po_status'] === 'Received'
 );
 run_test("1. Ordered 10 kg, receive 5 kg", $sc1Pass, "Accepted 5 kg, added 5 kg to inventory (stock: {$stockAfter1} kg), item status: Received, PO status: {$res1['new_po_status']}");
 
@@ -528,19 +541,24 @@ $po11 = create_test_po($pdo, "PO-SC11-{$suffix}", 'Preliminary Supplier');
 $poi11 = add_test_poi($pdo, $po11, $item11, 10.0, 100.0);
 
 $res11 = simulate_receive_transaction($pdo, $po11, [
-    $poi11 => ['qty' => 4.0, 'total_cost' => 80.0, 'supplier' => 'Final Supplier']
+    $poi11 => ['qty' => 4.0, 'total_cost' => 80.0, 'supplier' => 'Final Supplier', 'invoice_number' => 'INV-SC11-' . $suffix]
 ]);
 
 $planned11 = $pdo->prepare('SELECT quantity_ordered, quantity_received, unit_cost, line_total FROM purchase_order_items WHERE id = ?');
 $planned11->execute([$poi11]);
 $plannedDetails11 = $planned11->fetch(PDO::FETCH_ASSOC);
 $actual11 = $pdo->prepare("
-    SELECT sri.quantity_received, sri.unit_cost, sri.total_cost, sri.supplier_name
+    SELECT sri.quantity_received, sri.unit_cost, sri.total_cost, sri.supplier_name,
+           sr.invoice_number, sr.receipt_reference
     FROM stock_receipt_items sri
+    JOIN stock_receipts sr ON sr.id = sri.receipt_id
     WHERE sri.purchase_order_item_id = ?
 ");
 $actual11->execute([$poi11]);
 $actualDetails11 = $actual11->fetch(PDO::FETCH_ASSOC);
+$apiDetails11 = get_api_po_details($pdo, $po11)['items'][0];
+$purchaseApiSource = file_get_contents(__DIR__ . '/../public/purchases.php');
+$purchaseUiSource = file_get_contents(__DIR__ . '/../public/js/purchases.js');
 
 $sc11Pass = (
     (float)$plannedDetails11['quantity_ordered'] === 10.0
@@ -551,8 +569,19 @@ $sc11Pass = (
     && (float)$actualDetails11['unit_cost'] === 20.0
     && (float)$actualDetails11['total_cost'] === 80.0
     && $actualDetails11['supplier_name'] === 'Final Supplier'
+    && $actualDetails11['invoice_number'] === 'INV-SC11-' . $suffix
+    && $actualDetails11['receipt_reference'] !== ''
+    && $apiDetails11['total_received_cost'] === 80.0
+    && $apiDetails11['received_suppliers'] === 'Final Supplier'
+    && $apiDetails11['received_invoice_numbers'] === 'INV-SC11-' . $suffix
+    && $apiDetails11['received_receipt_references'] === $actualDetails11['receipt_reference']
+    && strpos($purchaseApiSource, "'received_cost_display'") !== false
+    && strpos($purchaseUiSource, 'poi.received_cost_display') !== false
+    && strpos($purchaseUiSource, 'poi.received_suppliers') !== false
+    && strpos($purchaseUiSource, 'poi.received_invoice_numbers') !== false
+    && strpos($purchaseUiSource, 'poi.received_receipt_references') !== false
 );
-run_test("11. Preserve the PO plan while recording actual supplier, quantity, and cost", $sc11Pass, "PO retains 10 kg at ₱100/kg; receipt records 4 kg at ₱80 total from Final Supplier");
+run_test("11. Preserve receipt metadata for the received item", $sc11Pass, "PO plan stays unchanged; actual cost, supplier, invoice, and receipt reference remain available for display");
 
 echo "\n====================================================================\n";
 echo "TEST RESULTS: Total Passed: {$passCount} | Total Failed: {$failCount}\n";

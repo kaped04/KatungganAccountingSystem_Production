@@ -23,7 +23,7 @@ For new deployments or complete clean setups, use the consolidated deployment sc
 1. Open phpMyAdmin or your MySQL client.
 2. Ensure the database `katunggan_accounting` is created with `utf8mb4_unicode_ci`.
 3. Import `database/deploy_full_schema.sql`.
-4. Import `database/migrations/027_department_roles_and_users.sql`, then `database/migrations/028_department_access_hardening.sql`.
+4. Import `database/migrations/027_department_roles_and_users.sql`, `database/migrations/028_department_access_hardening.sql`, and `database/migrations/029_daily_collection_register.sql`.
 5. Open the application in your browser and visit `/public/setup.php` to securely create your initial Administrator account.
 6. Sign in as an Administrator and create each employee account individually in Settings > User Accounts, using a distinct administrator-controlled temporary password for each account.
 
@@ -51,6 +51,7 @@ The `migrations/` folder preserves the incremental schema evolution scripts:
 | `013_default_payment_method_mappings.sql` | Configures payment method GL mappings (Cash, Card, GCash, Bank Transfer, Check) |
 | `027_department_roles_and_users.sql` | Adds Receptionist, Inventory Staff, and Pantry Staff roles |
 | `028_department_access_hardening.sql` | Reconciles department roles to least-privilege grants |
+| `029_daily_collection_register.sql` | Adds collection department attribution and enforces control-number uniqueness per collection date |
 
 *Note: Existing deployments should take a verified backup and apply only missing migrations. Never re-import the full schema over an active database. Staff passwords are never seeded in SQL.*
 

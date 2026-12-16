@@ -459,6 +459,41 @@ try {
     $guardRedirectedDirectHttps = auth_guard_https_redirect(['trusted_proxies' => [], 'force_https' => false], false);
     assertTest($guardRedirectedDirectHttps === false, 'Scenario 35', 'Direct HTTPS on production host does not redirect');
 
+    // Scenario 36: Protected pages disable browser caching after sign-out.
+    $authSource = file_get_contents(__DIR__ . '/../app/auth.php');
+    $hasPrivateResponseHeaders = strpos($authSource, 'auth_send_no_store_headers();') !== false
+        && strpos($authSource, "Cache-Control: no-store, no-cache, must-revalidate, max-age=0") !== false
+        && strpos($authSource, 'auth_send_no_store_headers();', strpos($authSource, 'function auth_require_login')) !== false;
+    assertTest($hasPrivateResponseHeaders, 'Scenario 36', 'Central login guard sends no-store headers on protected responses');
+
+    // Scenario 37: All internal module entry points use the centralized login guard.
+    $protectedPages = [
+        'index.php', 'collections.php', 'purchases.php', 'inventory.php', 'expenses.php',
+        'general_ledger.php', 'chart_of_accounts.php', 'settings.php', 'change_password.php',
+        'notification_action.php', 'profile_photo.php', 'financial_reports.php',
+        'guest_deposits.php', 'reports.php',
+    ];
+    $allProtectedPagesGuarded = true;
+    foreach ($protectedPages as $page) {
+        $pageSource = file_get_contents(__DIR__ . '/../public/' . $page);
+        if ($pageSource === false || strpos($pageSource, 'auth_require_login($pdo)') === false) {
+            $allProtectedPagesGuarded = false;
+            break;
+        }
+    }
+    assertTest($allProtectedPagesGuarded, 'Scenario 37', 'Dashboard and internal module routes validate authentication on entry');
+
+    // Scenario 38: Session IDs are strict, login rotates the session, and logout destroys it.
+    $loginSource = file_get_contents(__DIR__ . '/../public/login.php');
+    $logoutSource = file_get_contents(__DIR__ . '/../public/logout.php');
+    $secureSessionLifecycle = strpos($authSource, "ini_set('session.use_strict_mode', '1')") !== false
+        && strpos($authSource, "ini_set('session.use_only_cookies', '1')") !== false
+        && strpos($authSource, "ini_set('session.use_trans_sid', '0')") !== false
+        && strpos($loginSource, 'session_regenerate_id(true)') !== false
+        && strpos($logoutSource, 'session_destroy()') !== false
+        && strpos($logoutSource, 'auth_send_no_store_headers()') !== false;
+    assertTest($secureSessionLifecycle, 'Scenario 38', 'Session IDs rotate on login and session/cookie state is invalidated on logout');
+
     // Restore original $_SERVER state
     $_SERVER = $origServer;
     if ($origEnvForce !== false) {
