@@ -581,9 +581,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'return');
     } elseif ($postedAction === 'confirm_cash') {
-        if (!in_array($authUser['role'], ['Admin'], true)) {
+        if (!in_array($authUser['role'], ['Admin', 'Manager'], true)) {
             http_response_code(403);
-            exit('Only an Administrator can confirm receipt of cash handover.');
+            exit('Only an Administrator or authorized Manager can confirm receipt of cash handover.');
+        }
+        if ($authUser['role'] === 'Manager' && !auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')) {
+            http_response_code(403);
+            exit('Manager permission to review shift summaries is required to confirm cash handover.');
         }
     } elseif (in_array($postedAction, ['gd_service_earned', 'gd_cancel', 'gd_request_refund', 'gd_review_refund', 'gd_disburse_refund'], true)) {
         // Authorized within specific action blocks
@@ -619,9 +623,13 @@ if (
         http_response_code(403);
         exit('Only a Manager or Administrator can review and verify a shift report.');
     }
-    if ($action === 'confirm_cash' && !in_array($authUser['role'], ['Admin'], true)) {
+    if ($action === 'confirm_cash' && !in_array($authUser['role'], ['Admin', 'Manager'], true)) {
         http_response_code(403);
-        exit('Only an Administrator can confirm receipt of cash handover.');
+        exit('Only an Administrator or authorized Manager can confirm receipt of cash handover.');
+    }
+    if ($action === 'confirm_cash' && $authUser['role'] === 'Manager' && !auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')) {
+        http_response_code(403);
+        exit('Manager permission to review shift summaries is required to confirm cash handover.');
     }
 
     $returnReason = trim((string)($_POST['return_reason'] ?? ''));
@@ -681,13 +689,21 @@ if (
             $update->execute([$authUser['name'], $reportIdForAction]);
             pi_audit($pdo, 'Check Shift Report', 'daily_sales_reports', $reportIdForAction);
 
-            // Notify Admin to confirm physical cash receipt
+            // Notify Admin and Managers eligible to confirm physical cash receipt.
             notifications_create(
                 $pdo,
                 'Admin',
                 null,
                 'Confirm Cash Handover',
-                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. Please confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
+                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. An eligible Manager or Admin may confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
+                "collections.php?report_id={$reportIdForAction}"
+            );
+            notifications_create(
+                $pdo,
+                'Manager',
+                null,
+                'Confirm Cash Handover',
+                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. An eligible Manager or Admin may confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
                 "collections.php?report_id={$reportIdForAction}"
             );
 
@@ -698,7 +714,7 @@ if (
                     null,
                     $staffUserId,
                     'Shift Summary Verified',
-                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. Forwarded to Admin for cash handover confirmation.",
+                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. Forwarded for cash handover confirmation.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
@@ -717,7 +733,23 @@ if (
             }
         } elseif ($action === 'confirm_cash') {
             if ($report['status'] !== 'Checked' || empty($report['checked_by'])) {
-                throw new RuntimeException('Only a shift summary checked and verified by a Manager can be received by Admin.');
+                throw new RuntimeException('Only a checked shift summary can be confirmed as received.');
+            }
+            if ($authUser['role'] === 'Manager') {
+                if (strcasecmp(trim((string)$report['checked_by']), trim((string)$authUser['name'])) === 0) {
+                    throw new RuntimeException('A different Manager must verify the shift before you can confirm its cash handover.');
+                }
+                $managerChecker = $pdo->prepare("
+                    SELECT 1
+                    FROM app_users checker
+                    JOIN app_roles checker_role ON checker_role.id = checker.role_id
+                    WHERE checker.full_name = ? AND checker_role.name = 'Manager'
+                    LIMIT 1
+                ");
+                $managerChecker->execute([(string)$report['checked_by']]);
+                if (!$managerChecker->fetchColumn()) {
+                    throw new RuntimeException('A Manager must verify the shift before a different Manager can confirm its cash handover.');
+                }
             }
             $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Cash Received', cash_received_by=?, cash_handover_amount=?, cash_received_at=NOW() WHERE id=? AND status='Checked'");
             $update->execute([$authUser['name'], $shiftCashAmount, $reportIdForAction]);
@@ -726,13 +758,15 @@ if (
                 'checked_by' => $report['checked_by']
             ]);
 
-            // Notify Manager
+            $receiverIdentity = $authUser['role'] . ' ' . $authUser['name'];
+
+            // Notify Managers and Staff that the handover was received.
             notifications_create(
                 $pdo,
                 'Manager',
                 null,
                 'Cash Handover Confirmed',
-                "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for {$report['shift']} Shift on {$report['business_date']}.",
+                "{$receiverIdentity} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for {$report['shift']} Shift on {$report['business_date']}.",
                 "collections.php?report_id={$reportIdForAction}"
             );
 
@@ -743,7 +777,7 @@ if (
                     null,
                     $staffUserId,
                     'Cash Handover Confirmed',
-                    "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for your {$report['shift']} Shift on {$report['business_date']}.",
+                    "{$receiverIdentity} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for your {$report['shift']} Shift on {$report['business_date']}.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
@@ -2087,6 +2121,13 @@ $openAddModal = $openAddModal || (
 
 try {
     $reportListSql = 'SELECT id, business_date, shift, prepared_by, checked_by,
+                             EXISTS (
+                                 SELECT 1
+                                 FROM app_users checker
+                                 JOIN app_roles checker_role ON checker_role.id = checker.role_id
+                                 WHERE checker.full_name = daily_sales_reports.checked_by
+                                   AND checker_role.name = \'Manager\'
+                             ) AS checked_by_is_manager,
                              cash_received_by, cash_received_at, cash_handover_amount, remarks, status
                       FROM daily_sales_reports';
     if (strcasecmp((string)$authUser['role'], 'Staff') === 0) {
@@ -2457,7 +2498,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                 $items[] = [
                     'category' => $ri['category'],
                     'other_revenue_description' => $ri['other_description'] ?? '',
-                    'amount' => formatAmount($ri['amount']),
+                    'amount' => number_format((float)$ri['amount'], 2, '.', ''),
                 ];
             }
         } else {
@@ -2465,16 +2506,16 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             $items[] = [
                 'category' => $cat,
                 'other_revenue_description' => $transaction['other_revenue_description'] ?? '',
-                'amount' => formatAmount($transaction['amount']),
+                'amount' => number_format((float)$transaction['amount'], 2, '.', ''),
             ];
         }
         $editorReceipts[] = [
             'id' => (int)$transaction['id'],
             'control_number' => $ctrl,
             'items' => $items,
-            'cash_amount' => formatAmount($transaction['cash_amount']),
-            'card_amount' => formatAmount($transaction['card_amount']),
-            'online_amount' => formatAmount($transaction['online_amount']),
+            'cash_amount' => number_format((float)$transaction['cash_amount'], 2, '.', ''),
+            'card_amount' => number_format((float)$transaction['card_amount'], 2, '.', ''),
+            'online_amount' => number_format((float)$transaction['online_amount'], 2, '.', ''),
             'remarks' => $transaction['remarks'] ?? '',
         ];
     }
@@ -2876,7 +2917,13 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                                 </span>
                                             <?php endif; ?>
                                         </div>
-                                        <?php if (in_array($authUser['role'], ['Admin'], true)): ?>
+                                        <?php
+                                        $managerCanConfirmCash = $authUser['role'] === 'Manager'
+                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
+                                            && !empty($report['checked_by_is_manager'])
+                                            && strcasecmp(trim((string)$report['checked_by']), trim((string)$authUser['name'])) !== 0;
+                                        ?>
+                                        <?php if ($authUser['role'] === 'Admin' || $managerCanConfirmCash): ?>
                                             <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Confirm that you have physically received <?= formatAmount($totals['cash_amount']) ?> cash handover from <?= escapeHtml($report['checked_by'] ?: 'Manager') ?> for this checked shift summary?');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="confirm_cash">
@@ -2904,7 +2951,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                                 </span>
                                             <?php endif; ?>
                                             <?php if (!empty($report['cash_received_by'])): ?>
-                                                <span class="shift-actor-badge badge-admin">
+                                                <span class="shift-actor-badge badge-receiver">
                                                     <span class="badge-label">Cash Received by:</span>
                                                     <strong class="badge-name"><?= escapeHtml($report['cash_received_by']) ?></strong>
                                                     <?php if (!empty($report['cash_received_at'])): ?>
@@ -3279,7 +3326,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                                                class="category-amount-input"
                                                                name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][amount]"
                                                                value="<?= escapeHtml($item['amount']) ?>"
-                                                               placeholder="0.00"
                                                                required>
                                                     </div>
                                                 </div>
@@ -3401,7 +3447,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                        class="category-amount-input"
                                        name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][amount]"
                                        value=""
-                                       placeholder="0.00"
                                        required>
                             </div>
                         </div>

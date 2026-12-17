@@ -306,6 +306,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
     $action = (string)($_POST['action'] ?? '');
     $requiredPermission = [
         'set_pin' => ['Settings', 'edit'],
+        'recover_admin_pin' => ['Settings', 'edit'],
         'save_permissions' => ['User Accounts', 'manage_permissions'],
         'rename_role' => ['User Accounts', 'manage_permissions'],
         'save_user' => ['User Accounts', 'manage_users'],
@@ -328,10 +329,77 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             exit('Access denied. Database Backup and Restore is accessible exclusively to the Administrator.');
         }
     }
+    if ($action === 'recover_admin_pin' && !$isAdmin) {
+        http_response_code(403);
+        exit('Access denied. Administrator access is required to reset the Admin Security PIN.');
+    }
     auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
 
     try {
-        if ($action === 'set_pin') {
+        if ($action === 'recover_admin_pin') {
+            $accountPassword = (string)($_POST['account_password'] ?? '');
+            $newPin = (string)($_POST['new_pin'] ?? '');
+            $confirmedPin = (string)($_POST['confirm_pin'] ?? '');
+
+            if (!$pinExists) {
+                throw new RuntimeException('No Admin Security PIN is currently set. Use the Set Admin PIN form instead.');
+            }
+            if ($accountPassword === '') {
+                throw new RuntimeException('Enter your administrator account password to verify your identity.');
+            }
+            if (!preg_match('/^[0-9]{6,12}$/', $newPin) || $newPin !== $confirmedPin) {
+                throw new RuntimeException('The new Admin PIN and confirmation must match and contain 6 to 12 digits.');
+            }
+
+            $userStmt = $pdo->prepare('SELECT password_hash, status, failed_login_attempts, locked_until FROM app_users WHERE id = ? LIMIT 1');
+            $userStmt->execute([(int)$authUser['id']]);
+            $userRow = $userStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$userRow || $userRow['status'] !== 'Active') {
+                throw new RuntimeException('Administrator account verification failed. Please sign in again.');
+            }
+            if (auth_is_user_locked_out($userRow['locked_until'] ?? null)) {
+                $remainingMinutes = auth_lockout_remaining_minutes($userRow['locked_until'] ?? null);
+                throw new RuntimeException("Administrator account is temporarily locked. Try again in {$remainingMinutes} minute" . ($remainingMinutes === 1 ? '' : 's') . '.');
+            }
+            if (!empty($userRow['locked_until'])) {
+                $pdo->prepare('UPDATE app_users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
+                    ->execute([(int)$authUser['id']]);
+                $userRow['failed_login_attempts'] = 0;
+            }
+
+            if (!password_verify($accountPassword, (string)$userRow['password_hash'])) {
+                $failedAttempts = (int)($userRow['failed_login_attempts'] ?? 0) + 1;
+                if ($failedAttempts >= 3) {
+                    $pdo->prepare('UPDATE app_users SET failed_login_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?')
+                        ->execute([$failedAttempts, (int)$authUser['id']]);
+                    usleep(250000);
+                    throw new RuntimeException('Administrator account is temporarily locked for 15 minutes after repeated incorrect password attempts.');
+                }
+
+                $pdo->prepare('UPDATE app_users SET failed_login_attempts = ? WHERE id = ?')
+                    ->execute([$failedAttempts, (int)$authUser['id']]);
+                usleep(250000);
+                throw new RuntimeException('Administrator account password verification failed. Please try again.');
+            }
+
+            if ($pinExists && password_verify($newPin, (string)$pinRow)) {
+                throw new RuntimeException('The new Admin PIN must be different from the current PIN.');
+            }
+
+            $newPinHash = password_hash($newPin, PASSWORD_DEFAULT);
+            $pdo->prepare("INSERT INTO app_security_settings (setting_key, setting_value) VALUES ('admin_pin_hash', ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)")
+                ->execute([$newPinHash]);
+            $pdo->prepare('UPDATE app_users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
+                ->execute([(int)$authUser['id']]);
+
+            pi_audit($pdo, 'Admin Security PIN Reset', 'app_security_settings', null, [
+                'method' => 'administrator_password_reauthentication',
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+
+            $messages[] = 'Admin Security PIN reset successfully.';
+            $pinRow = $newPinHash;
+            $pinExists = true;
+        } elseif ($action === 'set_pin') {
             if ($pinExists) {
                 $currentPin = (string)($_POST['current_pin'] ?? $_POST['admin_pin'] ?? '');
                 if ($currentPin === '' || !password_verify($currentPin, (string)$pinRow)) {
@@ -493,7 +561,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         } elseif ($action === 'reset_password') {
             $verifyPin();
             $id = (int)($_POST['id'] ?? 0);
-            $password = auth_default_temporary_password();
+            $password = (string)($_POST['temporary_password'] ?? '');
+            $passwordConfirm = (string)($_POST['temporary_password_confirm'] ?? '');
+            if (strlen($password) < 8) {
+                throw new RuntimeException('Temporary password must contain at least 8 characters.');
+            }
+            if ($password !== $passwordConfirm) {
+                throw new RuntimeException('Temporary password and confirmation do not match.');
+            }
 
             $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
             $targetQ->execute([$id]);
@@ -515,10 +590,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 'target_username' => $targetUser['username'],
                 'target_role' => $targetUser['role_name'],
                 'reset_by' => $authUser['username'],
-                'reset_to_default' => true
+                'password_set_by_admin' => true,
+                'must_change_password' => true,
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
-            $messages[] = "Password for '{$targetUser['username']}' has been reset to the default temporary password '{$password}'. The user must change it upon next login.";
+            $messages[] = "Temporary password for '{$targetUser['username']}' has been set. The user must change it upon next login.";
         } elseif ($action === 'unlock_user') {
             $verifyPin();
             $id = (int)($_POST['id'] ?? 0);
@@ -890,6 +966,66 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 </label>
                                 <button class="btn btn-primary" type="submit"><?= $pinExists ? 'Update PIN' : 'Save Security PIN' ?></button>
                             </form>
+
+                            <?php if ($pinExists && $isAdmin && auth_user_can($pdo, 'Settings', 'edit')): ?>
+                                <button type="button" class="btn btn-secondary" id="openPinRecoveryBtn" style="margin-top: 12px;">
+                                    Forgot PIN?
+                                </button>
+                                <div class="modal" id="pinRecoveryModal" role="dialog" aria-modal="true" aria-labelledby="pinRecoveryTitle" aria-hidden="true">
+                                    <div class="modal-dialog" style="max-width: 520px;">
+                                        <form method="post" id="pinRecoveryForm">
+                                            <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                            <input type="hidden" name="action" value="recover_admin_pin">
+
+                                            <div class="modal-header">
+                                                <div>
+                                                    <h2 id="pinRecoveryTitle">Reset Admin Security PIN</h2>
+                                                    <p>Verify your administrator account password to set a new PIN.</p>
+                                                </div>
+                                                <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
+                                            </div>
+
+                                            <div class="modal-body">
+                                                <label>
+                                                    Administrator Account Password
+                                                    <div class="password-field-wrapper">
+                                                        <input type="password" name="account_password" required autocomplete="current-password" placeholder="Enter your account password">
+                                                        <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
+                                                            <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                                            <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                                                        </button>
+                                                    </div>
+                                                </label>
+                                                <label>
+                                                    New Admin PIN (6–12 digits)
+                                                    <div class="password-field-wrapper">
+                                                        <input type="password" name="new_pin" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required autocomplete="new-password" placeholder="Enter new PIN">
+                                                        <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
+                                                            <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                                            <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                                                        </button>
+                                                    </div>
+                                                </label>
+                                                <label>
+                                                    Confirm New Admin PIN
+                                                    <div class="password-field-wrapper">
+                                                        <input type="password" name="confirm_pin" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required autocomplete="new-password" placeholder="Confirm new PIN">
+                                                        <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
+                                                            <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                                            <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                                                        </button>
+                                                    </div>
+                                                </label>
+                                            </div>
+
+                                            <div class="modal-footer">
+                                                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                                                <button type="submit" class="btn btn-primary">Reset Admin PIN</button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                </div>
+                            <?php endif; ?>
                         </div>
                     </section>
 
@@ -1446,7 +1582,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         <div class="modal-header">
             <div>
                 <h2 id="resetPasswordTitle">Reset User Password</h2>
-                <p id="resetPasswordSubtitle">Reset this account to the system default temporary password.</p>
+                <p id="resetPasswordSubtitle">Set a temporary password. The user must change it at next login.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
@@ -1462,9 +1598,27 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     <div id="resetUsernameDisplay" style="font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px;">—</div>
                 </div>
 
-                <div class="form-field full-width" style="margin-top: 14px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 12px 14px;">
-                    <div style="font-size: 12px; font-weight: 700; color: #9a3412;">Default Temporary Password</div>
-                    <div style="font-size: 18px; font-weight: 700; color: #7c2d12; margin-top: 4px;"><?= settings_h(auth_default_temporary_password()) ?></div>
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="resetTemporaryPassword">Temporary Password <span style="color: var(--danger);">*</span></label>
+                        <div class="password-field-wrapper">
+                            <input type="password" name="temporary_password" id="resetTemporaryPassword" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters">
+                            <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
+                                <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label for="resetTemporaryPasswordConfirm">Confirm Temporary Password <span style="color: var(--danger);">*</span></label>
+                        <div class="password-field-wrapper">
+                            <input type="password" name="temporary_password_confirm" id="resetTemporaryPasswordConfirm" required minlength="8" autocomplete="new-password" placeholder="Confirm temporary password">
+                            <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
+                                <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                                <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8s4-8 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                            </button>
+                        </div>
+                    </div>
                 </div>
 
                 <p style="font-size: 12px; color: #64748b; margin-top: 12px; line-height: 1.45;">
@@ -1751,12 +1905,18 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     const openModal = (modal) => {
         if (!modal) return;
         modal.classList.add('show');
+        if (modal.id === 'pinRecoveryModal') modal.setAttribute('aria-hidden', 'false');
         document.body.style.overflow = 'hidden';
     };
 
     const closeModal = (modal) => {
         if (!modal) return;
         modal.classList.remove('show');
+        if (modal.id === 'pinRecoveryModal' || modal.id === 'resetPasswordModal') {
+            if (modal.id === 'pinRecoveryModal') modal.setAttribute('aria-hidden', 'true');
+            const sensitiveForm = modal.querySelector('form');
+            if (sensitiveForm) sensitiveForm.reset();
+        }
         document.body.style.overflow = '';
     };
 
@@ -1779,6 +1939,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             }
         }
     });
+
+    const openPinRecoveryBtn = document.getElementById('openPinRecoveryBtn');
+    const pinRecoveryModal = document.getElementById('pinRecoveryModal');
+    const pinRecoveryPassword = pinRecoveryModal?.querySelector('[name="account_password"]');
+    if (openPinRecoveryBtn && pinRecoveryModal) {
+        openPinRecoveryBtn.addEventListener('click', () => {
+            openModal(pinRecoveryModal);
+            if (pinRecoveryPassword) setTimeout(() => pinRecoveryPassword.focus(), 50);
+        });
+    }
 
     // Add User Modal Trigger
     const openAddUserBtn = document.getElementById('openAddUserBtn');
@@ -1814,14 +1984,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
     // Reset Password Modal Trigger
     const resetPasswordModal = document.getElementById('resetPasswordModal');
+    const resetPasswordForm = document.getElementById('resetPasswordForm');
     document.querySelectorAll('.js-reset-pass').forEach((btn) => {
         btn.addEventListener('click', () => {
             const uid = btn.dataset.id;
             const uname = btn.dataset.username || '';
+            if (resetPasswordForm) resetPasswordForm.reset();
             document.getElementById('resetUserId').value = uid;
             const userDisplay = document.getElementById('resetUsernameDisplay');
             if (userDisplay) userDisplay.textContent = uname;
-            document.getElementById('resetPasswordSubtitle').textContent = `Reset account '${uname}' to the system default temporary password.`;
+            document.getElementById('resetPasswordSubtitle').textContent = `Set a temporary password for '${uname}'. The user must change it at next login.`;
             openModal(resetPasswordModal);
         });
     });
@@ -2002,7 +2174,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
             <?php if ($error): ?>
                 const errorMsg = <?= json_encode($error) ?>;
-                if (errorMsg.includes('Current Admin PIN verification failed')) {
+                const errorAction = <?= json_encode($action) ?>;
+                if (errorAction === 'recover_admin_pin') {
+                    const recoveryModal = document.getElementById('pinRecoveryModal');
+                    const recoveryPassword = recoveryModal?.querySelector('[name="account_password"]');
+                    if (recoveryModal) openModal(recoveryModal);
+                    if (recoveryPassword) setTimeout(() => recoveryPassword.focus(), 80);
+                } else if (errorMsg.includes('Current Admin PIN verification failed')) {
                     const currentPinEl = document.getElementById('currentPinInput');
                     if (currentPinEl) {
                         const pinSection = document.getElementById('admin-pin-section');

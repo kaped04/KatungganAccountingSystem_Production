@@ -1160,7 +1160,7 @@ body.purchases-page .summary-card .summary-note {
    ========================================================================== */
 #receiveModalTable {
     width: 100% !important;
-    min-width: 1120px !important;
+    min-width: 0 !important;
     table-layout: fixed !important;
     border-collapse: collapse !important;
 }
@@ -1186,8 +1186,8 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #receiveItemsModal .modal-dialog.modal-wide {
-    max-width: 960px !important;
-    width: min(960px, calc(100vw - 32px)) !important;
+    max-width: 1200px !important;
+    width: min(1200px, calc(100vw - 32px)) !important;
     max-height: calc(100vh - 32px) !important;
     border-radius: 12px !important;
 }
@@ -1203,7 +1203,7 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #receiveItemsModal .table-wrap {
-    overflow-x: auto;
+    overflow-x: hidden;
 }
 
 #receiveModalTable td {
@@ -1383,10 +1383,10 @@ body.purchases-page .summary-card .summary-note {
 
 .rcv-header-grid {
     display: grid;
-    grid-template-columns: auto auto auto;
-    justify-content: start;
+    grid-template-columns: minmax(0, 1fr) auto;
+    justify-content: stretch;
     align-items: baseline;
-    gap: 6px 36px;
+    gap: 10px 24px;
 }
 
 .rcv-header-item {
@@ -1395,32 +1395,56 @@ body.purchases-page .summary-card .summary-note {
     gap: 6px;
 }
 
+.rcv-date-header-item {
+    justify-self: end;
+}
+
+.rcv-po-header-item > strong,
+.rcv-date-header-item > span:not(.rcv-header-label),
+.rcv-supplier-header-item input {
+    font-size: 13px !important;
+    font-weight: 700 !important;
+}
+
 .rcv-header-label {
     font-weight: 700;
     color: var(--text, #1e293b);
     white-space: nowrap;
 }
 
-.rcv-header-receiver {
-    grid-column: 1 / -1;
-    margin-top: 2px;
-}
-
 .rcv-supplier-header-item {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 4px;
+    grid-column: 1 / -1;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
-.rcv-supplier-live-display {
-    color: #334155;
-    font-size: 11px;
+.rcv-supplier-header-item input {
+    width: min(360px, 100%);
+    max-width: 100%;
 }
 
 @media (max-width: 768px) {
     .rcv-header-grid {
-        grid-template-columns: 1fr;
-        gap: 5px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px 12px;
+    }
+
+    #receiveModalTable th,
+    #receiveModalTable td {
+        padding-right: 4px !important;
+        padding-left: 4px !important;
+        font-size: 10px !important;
+        overflow-wrap: anywhere;
+    }
+
+    #receiveModalTable .rcv-accepted-input,
+    #receiveModalTable .rcv-cost-input,
+    #receiveModalTable .rcv-supplier-input,
+    #receiveModalTable .rcv-invoice-number-input {
+        font-size: 10px !important;
+        padding-right: 2px !important;
+        padding-left: 2px !important;
     }
 }
 

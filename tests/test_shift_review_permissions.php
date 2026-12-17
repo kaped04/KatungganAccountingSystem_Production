@@ -42,7 +42,18 @@ try {
         }
     }
 
+    $collectionsSource = file_get_contents(__DIR__ . '/../public/collections.php');
+    $managerCashGuard = is_string($collectionsSource)
+        && str_contains($collectionsSource, 'in_array($authUser[\'role\'], [\'Admin\', \'Manager\'], true)')
+        && str_contains($collectionsSource, 'checked_by_is_manager')
+        && str_contains($collectionsSource, 'strcasecmp(trim((string)$report[\'checked_by\']), trim((string)$authUser[\'name\'])) === 0')
+        && str_contains($collectionsSource, "checker_role.name = \\'Manager\\'");
+    if (!$managerCashGuard) {
+        throw new RuntimeException('Manager cash receipt must require a different Manager to verify the shift.');
+    }
+
     echo "[PASS] Manager and Admin can check and return shift reports.\n";
+    echo "[PASS] Managers can confirm cash only when a different Manager checked the shift.\n";
 } finally {
     if ($pdo->inTransaction()) {
         $pdo->rollBack();

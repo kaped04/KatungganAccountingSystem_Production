@@ -44,11 +44,15 @@ password_test_assert(
 );
 password_test_assert(
     is_string($settingsSource)
-        && str_contains($settingsSource, '$password = auth_default_temporary_password();')
+        && str_contains($settingsSource, "\$_POST['temporary_password']")
+        && str_contains($settingsSource, "\$_POST['temporary_password_confirm']")
         && str_contains($settingsSource, 'must_change_password=1')
-        && str_contains($settingsSource, 'reset_to_default')
+        && str_contains($settingsSource, "'password_set_by_admin' => true")
+        && str_contains($settingsSource, 'id="resetTemporaryPassword"')
+        && str_contains($settingsSource, 'id="resetTemporaryPasswordConfirm"')
+        && !str_contains($settingsSource, 'reset_to_default')
         && !str_contains($settingsSource, 'reset_liza_password'),
-    'Admin reset action uses the default temporary password and no Manager reset exception'
+    'Admin reset action accepts a chosen temporary password and requires a change at next login'
 );
 password_test_assert(
     is_string($settingsSource)
