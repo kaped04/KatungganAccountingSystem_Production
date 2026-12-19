@@ -151,7 +151,7 @@ $paperCategories = [
     'Event',
     'Others'
 ];
-$collectionDepartments = ['Kitchen', 'Bar', 'Housekeeping', 'Maintenance', 'Front Desk', 'Others'];
+$collectionDepartments = ['Kitchen', 'Bar', 'Housekeeping', 'Maintenance', 'Reception', 'Others'];
 $editorRows = [];
 
 $standardCategories = [
@@ -177,6 +177,11 @@ $entryPaymentColumns = array_filter($paymentColumns, static function ($label) { 
 function escapeHtml($value)
 {
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
+function canonicalCollectionDepartment(string $department): string
+{
+    return strcasecmp(trim($department), 'Front Desk') === 0 ? 'Reception' : $department;
 }
 
 function formatAmount($value)
@@ -1051,7 +1056,7 @@ if (
     $openAddModal = true;
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
-    $department = trim((string)($_POST['department'] ?? ''));
+    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
     $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $controlNumberInput = trim((string)($_POST['control_number_input'] ?? ''));
     $submittedReceipts = $_POST['receipts'] ?? null;
@@ -1579,7 +1584,7 @@ if (
 
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
-    $department = trim((string)($_POST['department'] ?? ''));
+    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
     $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $transactionDate = trim($_POST['transaction_date'] ?? '');
     $controlNumber = trim($_POST['control_number'] ?? '');
@@ -1809,7 +1814,7 @@ if (
     $openAddModal = true;
 
     $transactionDate = trim($_POST['transaction_date'] ?? '');
-    $department = trim((string)($_POST['department'] ?? ''));
+    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
     $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
     $controlNumber = trim($_POST['control_number'] ?? '');
     $revenueCategory = trim($_POST['revenue_category'] ?? '');
@@ -2294,7 +2299,7 @@ if (!validDateValue($registerDate)) {
     $registerError = 'Select a valid date to view the Daily Collection Register.';
     $registerDate = date('Y-m-d');
 }
-$registerDepartment = trim((string)($_GET['register_department'] ?? ''));
+$registerDepartment = canonicalCollectionDepartment(trim((string)($_GET['register_department'] ?? '')));
 $registerShift = trim((string)($_GET['register_shift'] ?? ''));
 $registerPaymentStatus = trim((string)($_GET['register_payment_status'] ?? ''));
 $registerDepartmentOptions = $collectionDepartments;
@@ -2321,7 +2326,7 @@ $registerParams = [':register_date' => $registerDate];
 try {
     $departmentOptionsStatement = $pdo->query("SELECT DISTINCT department FROM collections WHERE department IS NOT NULL AND department <> '' ORDER BY department");
     foreach ($departmentOptionsStatement->fetchAll(PDO::FETCH_COLUMN) as $savedDepartment) {
-        $registerDepartmentOptions[] = (string)$savedDepartment;
+        $registerDepartmentOptions[] = canonicalCollectionDepartment((string)$savedDepartment);
     }
     $registerDepartmentOptions = array_values(array_unique($registerDepartmentOptions));
     sort($registerDepartmentOptions, SORT_NATURAL | SORT_FLAG_CASE);
@@ -2330,8 +2335,12 @@ try {
         if ($registerDepartment === 'Others') {
             $registerWhere[] = "c.department LIKE 'Others:%'";
         } elseif (in_array($registerDepartment, $registerDepartmentOptions, true)) {
-            $registerWhere[] = 'c.department = :register_department';
             $registerParams[':register_department'] = $registerDepartment;
+            if ($registerDepartment === 'Reception') {
+                $registerWhere[] = "(c.department = :register_department OR LOWER(TRIM(c.department)) = 'front desk')";
+            } else {
+                $registerWhere[] = 'c.department = :register_department';
+            }
         } else {
             $registerError = 'The selected department filter is not valid.';
             $registerDepartment = '';
@@ -2398,12 +2407,13 @@ try {
     $registerSummaryStatement->execute($registerParams);
     $registerSummary = array_merge($registerSummary, $registerSummaryStatement->fetch(PDO::FETCH_ASSOC) ?: []);
 
+    $registerDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
     $registerDepartmentStatement = $pdo->prepare(
-        "SELECT COALESCE(NULLIF(c.department, ''), 'Not assigned') AS department,
+        "SELECT {$registerDepartmentExpr} AS department,
                 COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
          {$registerFromSql}
          WHERE {$registerWhereSql}
-         GROUP BY COALESCE(NULLIF(c.department, ''), 'Not assigned')
+         GROUP BY {$registerDepartmentExpr}
          ORDER BY department"
     );
     $registerDepartmentStatement->execute($registerParams);
@@ -2455,7 +2465,7 @@ $paperCategoryOptions = $paperCategories;
 
 $editorReceipts = [];
 $editorControlNumberInput = $_POST['control_number_input'] ?? '';
-$editorDepartment = trim((string)($_POST['department'] ?? ''));
+$editorDepartment = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
 $editorOtherDepartment = trim((string)($_POST['other_department'] ?? ''));
 
 if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ?? null)) {
@@ -2491,7 +2501,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
         if ($transaction['status'] !== 'Posted' || (int)$transaction['id'] !== $editingCollectionId) continue;
         $ctrl = (string)$transaction['control_number'];
         $editorControlNumberInput = $ctrl;
-        $editorDepartment = (string)($transaction['department'] ?? '');
+        $editorDepartment = canonicalCollectionDepartment((string)($transaction['department'] ?? ''));
         $items = [];
         if (!empty($allRevenueItems[(int)$transaction['id']])) {
             foreach ($allRevenueItems[(int)$transaction['id']] as $ri) {
@@ -2857,9 +2867,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
 
                             <!-- Verification and Action Bar (Below Transactions) -->
                             <div class="shift-footer-actions" style="margin-top: 18px; padding: 14px 16px; background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
-                                <div style="display: flex; align-items: center; gap: 8px;">
-                                    <strong style="font-size: 13px; color: var(--primary);">Actions &amp; Approvals:</strong>
-                                </div>
                                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
                                     <?php if ($report['status'] === 'Open'): ?>
                                         <?php if ($authUser['role'] !== 'Admin' && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')): ?>
@@ -2875,12 +2882,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                     <?php if ($report['status'] === 'Submitted'): ?>
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-submitted" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">⏳ Submitted (Pending Review)</span>
-                                            <?php if (!empty($report['prepared_by'])): ?>
-                                                <span class="shift-actor-badge badge-staff">
-                                                    <span class="badge-label">Prepared by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['prepared_by']) ?></strong>
-                                                </span>
-                                            <?php endif; ?>
                                         </div>
                                         <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true)
                                             && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
@@ -2904,18 +2905,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                     <?php if ($report['status'] === 'Checked'): ?>
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Verified (Awaiting Cash)</span>
-                                            <?php if (!empty($report['prepared_by'])): ?>
-                                                <span class="shift-actor-badge badge-staff">
-                                                    <span class="badge-label">Prepared by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['prepared_by']) ?></strong>
-                                                </span>
-                                            <?php endif; ?>
-                                            <?php if (!empty($report['checked_by'])): ?>
-                                                <span class="shift-actor-badge badge-manager">
-                                                    <span class="badge-label">Verified by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['checked_by']) ?></strong>
-                                                </span>
-                                            <?php endif; ?>
                                         </div>
                                         <?php
                                         $managerCanConfirmCash = $authUser['role'] === 'Manager'
@@ -2938,27 +2927,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                     <?php if ($report['status'] === 'Cash Received'): ?>
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-cash-received" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Cash Received</span>
-                                            <?php if (!empty($report['prepared_by'])): ?>
-                                                <span class="shift-actor-badge badge-staff">
-                                                    <span class="badge-label">Prepared by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['prepared_by']) ?></strong>
-                                                </span>
-                                            <?php endif; ?>
-                                            <?php if (!empty($report['checked_by'])): ?>
-                                                <span class="shift-actor-badge badge-manager">
-                                                    <span class="badge-label">Verified by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['checked_by']) ?></strong>
-                                                </span>
-                                            <?php endif; ?>
-                                            <?php if (!empty($report['cash_received_by'])): ?>
-                                                <span class="shift-actor-badge badge-receiver">
-                                                    <span class="badge-label">Cash Received by:</span>
-                                                    <strong class="badge-name"><?= escapeHtml($report['cash_received_by']) ?></strong>
-                                                    <?php if (!empty($report['cash_received_at'])): ?>
-                                                        <span style="font-size: 11px; font-weight: normal; margin-left: 2px;">(<?= pi_datetime($report['cash_received_at']) ?>)</span>
-                                                    <?php endif; ?>
-                                                </span>
-                                            <?php endif; ?>
                                         </div>
                                     <?php endif; ?>
                                 </div>
@@ -3038,7 +3006,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                 <div class="panel-header">
                     <div>
                         <h2 class="panel-title" id="dailyRegisterTitle">Daily Collection Register</h2>
-                        <p class="muted-text">Receipts recorded for the selected date, subject to your existing collection visibility.</p>
+                        <p class="muted-text">Receipts recorded for the selected date, subject to your existing collection visibility. <span class="register-receipt-count"><?= (int)$registerSummary['receipt_count'] ?> shown</span></p>
                     </div>
                 </div>
                 <?php if ($registerError !== ''): ?>
@@ -3079,7 +3047,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                 </form>
 
                 <div class="register-summary-grid">
-                    <div class="register-summary-card"><span>Receipts</span><strong><?= (int)$registerSummary['receipt_count'] ?></strong></div>
                     <div class="register-summary-card"><span>Total Revenue</span><strong><?= formatAmount($registerSummary['revenue_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
@@ -3093,6 +3060,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <thead>
                             <tr>
                                 <th>Control Number</th>
+                                <th>Revenue Breakdown</th>
                                 <th>Department</th>
                                 <th>Shift</th>
                                 <th class="numeric">Revenue Total</th>
@@ -3100,7 +3068,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                 <th class="numeric">Balance Due</th>
                                 <th>Payment Status</th>
                                 <th>Encoded By</th>
-                                <th>Revenue Breakdown</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -3116,27 +3083,24 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                     ?>
                                     <tr>
                                         <td><strong><?= escapeHtml($registerRow['control_number']) ?></strong></td>
-                                        <td><?= escapeHtml($registerRow['department'] ?: 'Not assigned') ?></td>
+                                        <td class="register-breakdown-cell">
+                                            <ul class="register-breakdown-inline">
+                                                <?php if ($registerItems): ?>
+                                                    <?php foreach ($registerItems as $registerItem): ?>
+                                                        <li><span><?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : $registerItem['category']) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
+                                                    <?php endforeach; ?>
+                                                <?php else: ?>
+                                                    <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ?: 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
+                                                <?php endif; ?>
+                                            </ul>
+                                        </td>
+                                        <td><?= escapeHtml(canonicalCollectionDepartment($registerRow['department'] ?: 'Not assigned')) ?></td>
                                         <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['balance_due']) ?></td>
                                         <td><span class="register-status <?= $registerStatusClass ?>"><?= escapeHtml($registerRow['payment_status']) ?></span></td>
                                         <td><?= escapeHtml($registerRow['entered_by'] ?: '—') ?></td>
-                                        <td>
-                                            <details class="register-breakdown">
-                                                <summary>View categories</summary>
-                                                <ul>
-                                                    <?php if ($registerItems): ?>
-                                                        <?php foreach ($registerItems as $registerItem): ?>
-                                                            <li><span><?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : $registerItem['category']) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
-                                                        <?php endforeach; ?>
-                                                    <?php else: ?>
-                                                        <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ?: 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
-                                                    <?php endif; ?>
-                                                </ul>
-                                            </details>
-                                        </td>
                                     </tr>
                                 <?php endforeach; ?>
                             <?php endif; ?>

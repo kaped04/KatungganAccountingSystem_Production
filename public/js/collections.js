@@ -985,6 +985,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const successModal = document.getElementById('feedbackSuccessModal');
 
+    const dailyRegisterForm = document.querySelector('.daily-register-filters');
+    const dailyRegisterDate = document.getElementById('registerDate');
+    dailyRegisterDate?.addEventListener('change', function () {
+        dailyRegisterForm?.requestSubmit();
+    });
+
     const dateFilter = document.getElementById('reportDateFilter');
     const shiftFilter = document.getElementById('reportShiftFilter');
     const statusFilter = document.getElementById('reportStatusFilter');
