@@ -195,6 +195,50 @@ function formatAmount($value)
     return "\u{20B1}" . number_format((float) $value, 2);
 }
 
+function registerChartScale(array $rows): array
+{
+    $maxValue = max(array_map('floatval', array_column($rows, 'revenue_total')) ?: [0.0]);
+    if ($maxValue <= 0) {
+        return ['max_value' => 0.0, 'axis_max' => 1.0, 'ticks' => [0.0, 0.25, 0.5, 0.75, 1.0]];
+    }
+
+    $roughStep = $maxValue / 4;
+    $magnitude = pow(10, floor(log10($roughStep)));
+    $normalizedStep = $roughStep / $magnitude;
+    $stepMultiplier = $normalizedStep <= 1
+        ? 1
+        : ($normalizedStep <= 2 ? 2 : ($normalizedStep <= 2.5 ? 2.5 : ($normalizedStep <= 5 ? 5 : 10)));
+    $step = $magnitude * $stepMultiplier;
+    $intervalCount = (int)floor($maxValue / $step) + 1;
+    $axisMax = $step * $intervalCount;
+    $ticks = [];
+    for ($index = 0; $index <= $intervalCount; $index++) {
+        $ticks[] = $step * $index;
+    }
+
+    return ['max_value' => $maxValue, 'axis_max' => $axisMax, 'ticks' => $ticks];
+}
+
+function formatRegisterChartValue(float $value): string
+{
+    $absoluteValue = abs($value);
+    if ($absoluteValue >= 1000000000) {
+        $scaledValue = $value / 1000000000;
+        $suffix = 'b';
+    } elseif ($absoluteValue >= 1000000) {
+        $scaledValue = $value / 1000000;
+        $suffix = 'm';
+    } elseif ($absoluteValue >= 1000) {
+        $scaledValue = $value / 1000;
+        $suffix = 'k';
+    } else {
+        return "\u{20B1}" . number_format($value, $value === round($value) ? 0 : 2);
+    }
+
+    $decimals = abs($scaledValue - round($scaledValue)) < 0.00001 ? 0 : 1;
+    return "\u{20B1}" . number_format($scaledValue, $decimals) . $suffix;
+}
+
 function validDateValue($date)
 {
     if (!is_string($date) || $date === '') {
@@ -2556,7 +2600,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261221_01">
+    <link rel="stylesheet" href="css/collections.css?v=20261221_02">
 </head>
 <body>
 
@@ -3120,17 +3164,30 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <?php if (!$registerDepartmentTotals): ?>
                             <p class="empty-state">No department revenue for this selection.</p>
                         <?php else: ?>
-                        <?php $maxDepartmentRevenue = max(array_map('floatval', array_column($registerDepartmentTotals, 'revenue_total')) ?: [0.0]); ?>
-                        <ul class="register-bar-list"><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
+                        <?php $departmentChartScale = registerChartScale($registerDepartmentTotals); ?>
+                        <div class="register-bar-chart" role="list" aria-label="Revenue by department"><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
                             <?php
                             $departmentRevenue = (float)$departmentTotal['revenue_total'];
-                            $departmentBarWidth = $maxDepartmentRevenue > 0 ? min(100, max(0, $departmentRevenue / $maxDepartmentRevenue * 100)) : 0;
+                            $departmentBarWidth = min(100, max(0, $departmentRevenue / $departmentChartScale['axis_max'] * 100));
+                            $isLeadingDepartment = round($departmentRevenue, 2) === round($departmentChartScale['max_value'], 2);
                             ?>
-                            <li>
-                                <div class="register-bar-label"><span><?= escapeHtml($departmentTotal['department']) ?></span><strong><?= formatAmount($departmentRevenue) ?></strong></div>
-                                <div class="register-bar-track" aria-hidden="true"><span style="width: <?= number_format($departmentBarWidth, 2, '.', '') ?>%"></span></div>
-                            </li>
-                        <?php endforeach; ?></ul>
+                            <div class="register-bar-row" role="listitem">
+                                <span class="register-bar-name"><?= escapeHtml($departmentTotal['department']) ?></span>
+                                <div class="register-bar-plot">
+                                    <?php foreach ($departmentChartScale['ticks'] as $tick): ?>
+                                        <span class="register-bar-gridline" style="left: <?= number_format($tick / $departmentChartScale['axis_max'] * 100, 2, '.', '') ?>%" aria-hidden="true"></span>
+                                    <?php endforeach; ?>
+                                    <span class="register-bar-fill<?= $isLeadingDepartment ? ' is-leading' : '' ?>" style="width: <?= number_format($departmentBarWidth, 2, '.', '') ?>%" aria-hidden="true"></span>
+                                    <strong class="register-bar-value" style="left: <?= number_format($departmentBarWidth, 2, '.', '') ?>%" title="<?= escapeHtml(formatAmount($departmentRevenue)) ?>" aria-label="<?= escapeHtml(formatAmount($departmentRevenue)) ?>"><?= escapeHtml(formatRegisterChartValue($departmentRevenue)) ?></strong>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                            <div class="register-bar-axis" aria-hidden="true">
+                                <?php foreach ($departmentChartScale['ticks'] as $tick): ?>
+                                    <span><?= escapeHtml(formatRegisterChartValue((float)$tick)) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
                         <?php endif; ?>
                     </section>
                     <section>
@@ -3138,8 +3195,8 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <?php if (!$registerCategoryTotals): ?>
                             <p class="empty-state">No category revenue for this selection.</p>
                         <?php else: ?>
-                        <?php $maxCategoryRevenue = max(array_map('floatval', array_column($registerCategoryTotals, 'revenue_total')) ?: [0.0]); ?>
-                        <ul class="register-bar-list"><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
+                        <?php $categoryChartScale = registerChartScale($registerCategoryTotals); ?>
+                        <div class="register-bar-chart" role="list" aria-label="Revenue by category"><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
                             <?php
                             $categoryRevenue = (float)$categoryTotal['revenue_total'];
                             $categoryBarWidth = $maxCategoryRevenue > 0 ? min(100, max(0, $categoryRevenue / $maxCategoryRevenue * 100)) : 0;

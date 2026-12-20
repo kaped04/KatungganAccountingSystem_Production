@@ -2564,44 +2564,91 @@
             text-align: left;
         }
 
-        .register-breakdown-grid .register-bar-list li {
+        .register-bar-chart {
+            --register-bar-label-width: 96px;
+            --register-bar-value-width: 60px;
+            --register-bar-gap: 9px;
             display: grid;
-            gap: 7px;
-            padding: 10px 0;
+            gap: 11px;
+            margin-top: 12px;
         }
 
-        .register-bar-label {
-            display: flex;
-            align-items: baseline;
-            justify-content: space-between;
-            gap: 12px;
+        .register-bar-row {
+            display: grid;
+            grid-template-columns: minmax(0, var(--register-bar-label-width)) minmax(0, 1fr);
+            align-items: center;
+            gap: var(--register-bar-gap);
+        }
+
+        .register-bar-name {
             color: #475569;
-            font-size: 12px;
-        }
-
-        .register-bar-label span {
-            min-width: 0;
+            font-size: 11px;
+            text-align: right;
             overflow-wrap: anywhere;
         }
 
-        .register-bar-label strong {
-            color: #0f172a;
-            white-space: nowrap;
-            font-variant-numeric: tabular-nums;
+        .register-bar-plot {
+            position: relative;
+            height: 15px;
+            margin-right: var(--register-bar-value-width);
         }
 
-        .register-bar-track {
-            height: 9px;
-            overflow: hidden;
+        .register-bar-gridline {
+            position: absolute;
+            z-index: 1;
+            top: -3px;
+            bottom: -3px;
+            width: 1px;
             background: #e2e8f0;
-            border-radius: 999px;
         }
 
-        .register-bar-track span {
-            display: block;
-            height: 100%;
-            background: linear-gradient(90deg, #2563eb, #38bdf8);
-            border-radius: inherit;
+        .register-bar-fill {
+            position: absolute;
+            z-index: 2;
+            top: 2px;
+            left: 0;
+            height: 11px;
+            background: #d7dce5;
+            border-radius: 2px;
+        }
+
+        .register-bar-fill.is-leading {
+            background: #155eef;
+        }
+
+        .register-bar-value {
+            position: absolute;
+            z-index: 3;
+            top: 50%;
+            color: #334155;
+            font-size: 10px;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            transform: translate(6px, -50%);
+        }
+
+        .register-bar-axis {
+            display: flex;
+            justify-content: space-between;
+            gap: 4px;
+            margin-left: calc(var(--register-bar-label-width) + var(--register-bar-gap));
+            margin-right: var(--register-bar-value-width);
+            color: #64748b;
+            font-size: 9px;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        @media (max-width: 480px) {
+            .register-bar-chart {
+                --register-bar-label-width: 76px;
+                --register-bar-value-width: 52px;
+                --register-bar-gap: 7px;
+            }
+
+            .register-bar-axis {
+                font-size: 8px;
+            }
         }
 
         .daily-register-table {
