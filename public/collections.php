@@ -184,6 +184,12 @@ function canonicalCollectionDepartment(string $department): string
     return strcasecmp(trim($department), 'Front Desk') === 0 ? 'Reception' : $department;
 }
 
+function displayCollectionDepartment(string $department): string
+{
+    $department = canonicalCollectionDepartment($department);
+    return $department === 'Kitchen' ? 'Pantry/Kitchen' : $department;
+}
+
 function formatAmount($value)
 {
     return "\u{20B1}" . number_format((float) $value, 2);
@@ -2407,7 +2413,7 @@ try {
     $registerSummaryStatement->execute($registerParams);
     $registerSummary = array_merge($registerSummary, $registerSummaryStatement->fetch(PDO::FETCH_ASSOC) ?: []);
 
-    $registerDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
+    $registerDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' WHEN LOWER(TRIM(c.department)) IN ('kitchen', 'pantry/kitchen') THEN 'Pantry/Kitchen' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
     $registerDepartmentStatement = $pdo->prepare(
         "SELECT {$registerDepartmentExpr} AS department,
                 COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
@@ -2550,7 +2556,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261216_01">
+    <link rel="stylesheet" href="css/collections.css?v=20261221_01">
 </head>
 <body>
 
@@ -3022,7 +3028,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <select id="registerDepartment" name="register_department">
                             <option value="">All departments</option>
                             <?php foreach ($registerDepartmentOptions as $departmentOption): ?>
-                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption) ?></option>
+                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml(displayCollectionDepartment($departmentOption)) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -3094,7 +3100,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                                 <?php endif; ?>
                                             </ul>
                                         </td>
-                                        <td><?= escapeHtml(canonicalCollectionDepartment($registerRow['department'] ?: 'Not assigned')) ?></td>
+                                        <td><?= escapeHtml(displayCollectionDepartment($registerRow['department'] ?: 'Not assigned')) ?></td>
                                         <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
@@ -3114,9 +3120,17 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <?php if (!$registerDepartmentTotals): ?>
                             <p class="empty-state">No department revenue for this selection.</p>
                         <?php else: ?>
-                            <ul><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
-                                <li><span><?= escapeHtml($departmentTotal['department']) ?></span><strong><?= formatAmount($departmentTotal['revenue_total']) ?></strong></li>
-                            <?php endforeach; ?></ul>
+                        <?php $maxDepartmentRevenue = max(array_map('floatval', array_column($registerDepartmentTotals, 'revenue_total')) ?: [0.0]); ?>
+                        <ul class="register-bar-list"><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
+                            <?php
+                            $departmentRevenue = (float)$departmentTotal['revenue_total'];
+                            $departmentBarWidth = $maxDepartmentRevenue > 0 ? min(100, max(0, $departmentRevenue / $maxDepartmentRevenue * 100)) : 0;
+                            ?>
+                            <li>
+                                <div class="register-bar-label"><span><?= escapeHtml($departmentTotal['department']) ?></span><strong><?= formatAmount($departmentRevenue) ?></strong></div>
+                                <div class="register-bar-track" aria-hidden="true"><span style="width: <?= number_format($departmentBarWidth, 2, '.', '') ?>%"></span></div>
+                            </li>
+                        <?php endforeach; ?></ul>
                         <?php endif; ?>
                     </section>
                     <section>
@@ -3124,9 +3138,17 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <?php if (!$registerCategoryTotals): ?>
                             <p class="empty-state">No category revenue for this selection.</p>
                         <?php else: ?>
-                            <ul><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
-                                <li><span><?= escapeHtml($categoryTotal['category'] ?: 'Uncategorized') ?></span><strong><?= formatAmount($categoryTotal['revenue_total']) ?></strong></li>
-                            <?php endforeach; ?></ul>
+                        <?php $maxCategoryRevenue = max(array_map('floatval', array_column($registerCategoryTotals, 'revenue_total')) ?: [0.0]); ?>
+                        <ul class="register-bar-list"><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
+                            <?php
+                            $categoryRevenue = (float)$categoryTotal['revenue_total'];
+                            $categoryBarWidth = $maxCategoryRevenue > 0 ? min(100, max(0, $categoryRevenue / $maxCategoryRevenue * 100)) : 0;
+                            ?>
+                            <li>
+                                <div class="register-bar-label"><span><?= escapeHtml($categoryTotal['category'] ?: 'Uncategorized') ?></span><strong><?= formatAmount($categoryRevenue) ?></strong></div>
+                                <div class="register-bar-track" aria-hidden="true"><span style="width: <?= number_format($categoryBarWidth, 2, '.', '') ?>%"></span></div>
+                            </li>
+                        <?php endforeach; ?></ul>
                         <?php endif; ?>
                     </section>
                 </div>
@@ -3145,10 +3167,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
 
             <div class="modal-header paper-report-heading">
                 <div>
-                    <p class="paper-resort-name">Katunggan Cove Resort</p>
                     <h2><?= $authUser['role'] === 'Admin' ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
-                    <p>Enter receipt details, revenue categories, and the payments received for this receipt.</p>
-                    <div class="paper-encoder-meta"><span>Encoded by</span><strong><?= escapeHtml($authUser['name']) ?></strong></div>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -3158,11 +3177,10 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                 <section class="receipt-info-section" aria-labelledby="receiptInfoTitle">
                     <div class="receipt-section-heading">
                         <h3 id="receiptInfoTitle">Receipt Information</h3>
-                        <span>Date, shift, department and control number</span>
                     </div>
                 <div class="paper-report-meta">
                     <div class="form-field">
-                        <label for="business_date">Date *</label>
+                        <label for="business_date">Date</label>
                         <input
                             type="date"
                             id="business_date"
@@ -3172,7 +3190,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                             required>
                     </div>
                     <div class="form-field" id="shiftField">
-                        <label for="shift">Shift *</label>
+                        <label for="shift">Shift</label>
                         <select id="shift" name="shift" <?= $currentReport !== null ? 'disabled' : '' ?> required>
                             <option value="">Select shift</option>
                             <option value="Opening" <?= $editorShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
@@ -3183,16 +3201,16 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                         <?php endif; ?>
                     </div>
                     <div class="form-field">
-                        <label for="department">Department *</label>
+                        <label for="department">Department</label>
                         <select id="department" name="department" required>
                             <option value="">Select department</option>
                             <?php foreach ($collectionDepartments as $departmentOption): ?>
-                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $editorDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption) ?></option>
+                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $editorDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption === 'Kitchen' ? 'Pantry/Kitchen' : $departmentOption) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
                     <div class="form-field control-number-field">
-                        <label for="control_number_input">Control Number * <span class="control-mode-pill" id="controlModePill">Individual Receipt</span></label>
+                        <label for="control_number_input">Control Number <span class="control-mode-pill" id="controlModePill">Individual Receipt</span></label>
                         <input type="text"
                                id="control_number_input"
                                name="control_number_input"
@@ -3203,7 +3221,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                required>
                     </div>
                     <div class="form-field" id="otherDepartmentField" <?= $editorDepartment === 'Others' ? '' : 'hidden' ?>>
-                        <label for="otherDepartment">Specify Department *</label>
+                        <label for="otherDepartment">Specify Department</label>
                         <input type="text" id="otherDepartment" name="other_department" maxlength="90" value="<?= escapeHtml($editorOtherDepartment) ?>" <?= $editorDepartment === 'Others' ? 'required' : '' ?>>
                     </div>
                 </div>
@@ -3290,6 +3308,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                                                                class="category-amount-input"
                                                                name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][amount]"
                                                                value="<?= escapeHtml($item['amount']) ?>"
+                                                               placeholder="0.00"
                                                                required>
                                                     </div>
                                                 </div>
@@ -3918,6 +3937,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/collections.js?v=20261216_01" defer></script>
+<script src="js/collections.js?v=20261221_01" defer></script>
 </body>
 </html>

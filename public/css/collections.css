@@ -2564,6 +2564,46 @@
             text-align: left;
         }
 
+        .register-breakdown-grid .register-bar-list li {
+            display: grid;
+            gap: 7px;
+            padding: 10px 0;
+        }
+
+        .register-bar-label {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 12px;
+            color: #475569;
+            font-size: 12px;
+        }
+
+        .register-bar-label span {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+        .register-bar-label strong {
+            color: #0f172a;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .register-bar-track {
+            height: 9px;
+            overflow: hidden;
+            background: #e2e8f0;
+            border-radius: 999px;
+        }
+
+        .register-bar-track span {
+            display: block;
+            height: 100%;
+            background: linear-gradient(90deg, #2563eb, #38bdf8);
+            border-radius: inherit;
+        }
+
         .daily-register-table {
             min-width: 1280px;
             table-layout: fixed;
