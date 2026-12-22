@@ -101,6 +101,48 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    const collectionViewTabs = Array.from(document.querySelectorAll('[data-collection-tab]'));
+    const collectionViewPanels = Array.from(document.querySelectorAll('[data-collection-tab-panel]'));
+
+    function activateCollectionView(tab) {
+        const selectedView = tab.dataset.collectionTab;
+        collectionViewTabs.forEach(function (item) {
+            const selected = item === tab;
+            item.classList.toggle('active', selected);
+            item.setAttribute('aria-selected', String(selected));
+            item.tabIndex = selected ? 0 : -1;
+        });
+        collectionViewPanels.forEach(function (panel) {
+            const hidden = panel.dataset.collectionTabPanel !== selectedView;
+            panel.hidden = hidden;
+            panel.setAttribute('aria-hidden', String(hidden));
+        });
+    }
+
+    collectionViewTabs.forEach(function (tab, index) {
+        tab.addEventListener('click', function () {
+            activateCollectionView(tab);
+        });
+        tab.addEventListener('keydown', function (event) {
+            let nextIndex = index;
+            if (event.key === 'ArrowRight') nextIndex = (index + 1) % collectionViewTabs.length;
+            else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + collectionViewTabs.length) % collectionViewTabs.length;
+            else if (event.key === 'Home') nextIndex = 0;
+            else if (event.key === 'End') nextIndex = collectionViewTabs.length - 1;
+            else return;
+
+            event.preventDefault();
+            const nextTab = collectionViewTabs[nextIndex];
+            nextTab.focus();
+            activateCollectionView(nextTab);
+        });
+    });
+
+    const selectedCollectionViewTab = collectionViewTabs.find(function (tab) {
+        return tab.getAttribute('aria-selected') === 'true';
+    });
+    if (selectedCollectionViewTab) activateCollectionView(selectedCollectionViewTab);
+
     function money(valueInCents) {
         const val = Number(valueInCents) || 0;
         return '\u20B1' + (val / 100).toLocaleString('en-PH', {
@@ -985,10 +1027,122 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const successModal = document.getElementById('feedbackSuccessModal');
 
-    const dailyRegisterForm = document.querySelector('.daily-register-filters');
-    const dailyRegisterDate = document.getElementById('registerDate');
-    dailyRegisterDate?.addEventListener('change', function () {
-        dailyRegisterForm?.requestSubmit();
+    let dailyRegisterRequestSequence = 0;
+
+    function downloadDailyRegisterPdf(panel) {
+        const table = panel.querySelector('.daily-register-table');
+        if (!table) return;
+
+        if (!window.KatungganPlainPrint) {
+            window.alert('PDF printing is unavailable. Please reload the page and try again.');
+            return;
+        }
+
+        const tableClone = table.cloneNode(true);
+        tableClone.classList.add('report-print-table');
+        const summary = Array.from(panel.querySelectorAll('.register-summary-card')).map(function (card) {
+            return {
+                label: card.querySelector('span')?.textContent.trim() || '',
+                value: card.querySelector('strong')?.textContent.trim() || ''
+            };
+        });
+
+        window.KatungganPlainPrint({
+            title: 'DAILY COLLECTION REGISTER',
+            subtitle: 'Posted collection receipts',
+            period: panel.querySelector('#registerDate')?.value || 'Selected date',
+            orientation: 'landscape',
+            showSystem: false,
+            meta: summary,
+            tableHtml: tableClone.outerHTML
+        });
+    }
+
+    function refreshDailyRegister(event) {
+        event.preventDefault();
+        window.clearTimeout(dailyRegisterFilterTimer);
+        dailyRegisterFilterTimer = null;
+        const form = event.currentTarget;
+        const requestSequence = ++dailyRegisterRequestSequence;
+        const params = new URLSearchParams(new FormData(form));
+        params.set('register_partial', '1');
+        const requestUrl = new URL(form.action, window.location.href);
+        requestUrl.search = params.toString();
+
+        fetch(requestUrl.toString(), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (response) {
+                return response.text().then(function (markup) {
+                    if (!response.ok) throw new Error('Unable to load the Daily Collection Register.');
+                    return markup;
+                });
+            })
+            .then(function (markup) {
+                if (requestSequence !== dailyRegisterRequestSequence) return;
+                const responseDocument = new DOMParser().parseFromString(markup, 'text/html');
+                const replacement = responseDocument.getElementById('dailyRegisterResults');
+                const replacementCharts = responseDocument.getElementById('dailyRegisterCharts');
+                const currentResults = document.getElementById('dailyRegisterResults');
+                const currentCharts = document.getElementById('dailyRegisterCharts');
+                if (!replacement || !replacementCharts || !currentResults || !currentCharts) {
+                    throw new Error('The Daily Collection Register response was incomplete.');
+                }
+                currentResults.replaceWith(replacement);
+                currentCharts.replaceWith(replacementCharts);
+
+                const pageUrl = new URL(window.location.href);
+                new FormData(document.querySelector('.daily-register-filters')).forEach(function (value, key) {
+                    pageUrl.searchParams.set(key, value);
+                });
+                window.history.replaceState({}, document.title, pageUrl.toString());
+            })
+            .catch(function (error) {
+                if (requestSequence === dailyRegisterRequestSequence) {
+                    window.alert(error.message || 'Unable to refresh the Daily Collection Register.');
+                }
+            });
+    }
+
+    let dailyRegisterFilterTimer = null;
+
+    function scheduleDailyRegisterRefresh(form) {
+        window.clearTimeout(dailyRegisterFilterTimer);
+        dailyRegisterRequestSequence += 1;
+        dailyRegisterFilterTimer = window.setTimeout(function () {
+            form.requestSubmit();
+        }, 250);
+    }
+
+    function bindDailyRegisterPanel(panel) {
+        const form = panel.querySelector('.daily-register-filters');
+        form?.addEventListener('submit', refreshDailyRegister);
+        form?.querySelectorAll('[name="register_date"], [name="register_department"], [name="register_shift"], [name="register_payment_status"]').forEach(function (field) {
+            field.addEventListener('change', function () {
+                scheduleDailyRegisterRefresh(form);
+            });
+        });
+        panel.addEventListener('click', function (event) {
+            if (event.target instanceof Element && event.target.closest('#downloadDailyRegister')) {
+                downloadDailyRegisterPdf(panel);
+            }
+        });
+    }
+
+    const dailyRegisterPanel = document.getElementById('dailyRegisterPanel');
+    if (dailyRegisterPanel) bindDailyRegisterPanel(dailyRegisterPanel);
+
+    document.addEventListener('change', function (event) {
+        const periodSelect = event.target;
+        if (!(periodSelect instanceof HTMLSelectElement) || periodSelect.id !== 'registerChartPeriod') return;
+
+        const registerForm = document.querySelector('.daily-register-filters');
+        const periodInput = document.getElementById('registerChartPeriodValue');
+        if (!registerForm || !periodInput) {
+            window.alert('The Daily Collection Register filters are unavailable. Reload the page and try again.');
+            return;
+        }
+
+        periodInput.value = periodSelect.value;
+        registerForm.requestSubmit();
     });
 
     const dateFilter = document.getElementById('reportDateFilter');

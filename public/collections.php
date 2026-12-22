@@ -13,6 +13,14 @@ if (!$canViewCollections && !$canViewShifts) {
     http_response_code(403);
     exit('Access denied. You do not have permission to view collections or shift summaries.');
 }
+$isDailyRegisterPartial = ($_GET['register_partial'] ?? '') === '1';
+if ($isDailyRegisterPartial && !$canViewCollections) {
+    http_response_code(403);
+    exit('Access denied. You do not have permission to view collections.');
+}
+if ($isDailyRegisterPartial) {
+    ob_start();
+}
 $authCsrf = auth_csrf_token();
 $ledgerNotice = (string)($_SESSION['collections_ledger_notice'] ?? '');
 unset($_SESSION['collections_ledger_notice']);
@@ -237,6 +245,65 @@ function formatRegisterChartValue(float $value): string
 
     $decimals = abs($scaledValue - round($scaledValue)) < 0.00001 ? 0 : 1;
     return "\u{20B1}" . number_format($scaledValue, $decimals) . $suffix;
+}
+
+function renderRegisterRevenueChart(array $rows, string $labelKey, string $title, string $accessibleLabel): string
+{
+    ob_start();
+    ?>
+    <section class="register-chart-card">
+        <div class="register-chart-heading">
+            <h3><?= escapeHtml($title) ?></h3>
+        </div>
+        <?php if (!$rows): ?>
+            <p class="empty-state">No revenue for this selection.</p>
+        <?php else: ?>
+            <?php $chartScale = registerChartScale($rows); ?>
+            <div class="register-column-chart">
+                <div class="register-column-axis" aria-hidden="true">
+                    <?php foreach (array_reverse($chartScale['ticks']) as $tick): ?>
+                        <span><?= escapeHtml(formatRegisterChartValue((float)$tick)) ?></span>
+                    <?php endforeach; ?>
+                </div>
+                <div class="register-column-scroll">
+                    <div class="register-column-plot" style="min-width: max(100%, <?= count($rows) * 58 ?>px);">
+                        <div class="register-column-area">
+                            <?php foreach ($chartScale['ticks'] as $tick): ?>
+                                <?php $tickPosition = 100 - ($tick / $chartScale['axis_max'] * 100); ?>
+                                <span class="register-column-gridline" style="top: <?= number_format($tickPosition, 2, '.', '') ?>%" aria-hidden="true"></span>
+                            <?php endforeach; ?>
+                            <div class="register-column-bars" role="list" aria-label="<?= escapeHtml($accessibleLabel) ?>"
+                                style="grid-template-columns: repeat(<?= count($rows) ?>, minmax(48px, 1fr));">
+                                <?php foreach ($rows as $row): ?>
+                                    <?php
+                                    $label = (string)($row[$labelKey] ?? '');
+                                    $revenue = (float)$row['revenue_total'];
+                                    $barHeight = min(100, max(0, $revenue / $chartScale['axis_max'] * 100));
+                                    ?>
+                                    <div class="register-column-item" role="listitem"
+                                        aria-label="<?= escapeHtml($label . ': ' . formatAmount($revenue)) ?>">
+                                        <strong class="register-column-value"
+                                            style="bottom: calc(<?= number_format($barHeight, 2, '.', '') ?>% + 5px);"
+                                            title="<?= escapeHtml(formatAmount($revenue)) ?>">
+                                            <?= escapeHtml(formatRegisterChartValue($revenue)) ?>
+                                        </strong>
+                                        <span class="register-column-fill"
+                                            style="height: <?= number_format($barHeight, 2, '.', '') ?>%;"
+                                            aria-hidden="true"></span>
+                                        <span class="register-column-label" title="<?= escapeHtml($label) ?>">
+                                            <?= escapeHtml($label) ?>
+                                        </span>
+                                    </div>
+                                <?php endforeach; ?>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
+    </section>
+    <?php
+    return (string)ob_get_clean();
 }
 
 function validDateValue($date)
@@ -2344,10 +2411,22 @@ foreach ($shiftReports as $report) {
 $defaultDate = $currentReport['business_date'] ?? date('Y-m-d');
 $selectedReportId = $reportId !== null ? (int) $reportId : 0;
 $registerDate = trim((string)($_GET['register_date'] ?? date('Y-m-d')));
+$registerFilterRequested = count(array_intersect(
+    ['register_date', 'register_department', 'register_shift', 'register_payment_status'],
+    array_keys($_GET)
+)) > 0;
+$activeCollectionView = $canViewCollections && $registerFilterRequested ? 'daily-register' : 'shift-reports';
 $registerError = '';
 if (!validDateValue($registerDate)) {
     $registerError = 'Select a valid date to view the Daily Collection Register.';
     $registerDate = date('Y-m-d');
+}
+$registerChartPeriod = trim((string)($_GET['register_chart_period'] ?? 'monthly'));
+if (!in_array($registerChartPeriod, ['daily', 'monthly'], true)) {
+    if ($registerError === '') {
+        $registerError = 'Select a valid revenue chart period.';
+    }
+    $registerChartPeriod = 'monthly';
 }
 $registerDepartment = canonicalCollectionDepartment(trim((string)($_GET['register_department'] ?? '')));
 $registerShift = trim((string)($_GET['register_shift'] ?? ''));
@@ -2422,6 +2501,15 @@ try {
     }
     $registerWhereSql = implode(' AND ', $registerWhere);
     $registerFromSql = ' FROM collections c LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id ';
+    $registerChartWhere = $registerWhere;
+    $registerChartParams = $registerParams;
+    if ($registerChartPeriod === 'monthly') {
+        $registerChartWhere[0] = 'c.transaction_date BETWEEN :register_chart_start AND :register_chart_end';
+        unset($registerChartParams[':register_date']);
+        $registerChartParams[':register_chart_start'] = date('Y-m-01', strtotime($registerDate));
+        $registerChartParams[':register_chart_end'] = date('Y-m-t', strtotime($registerDate));
+    }
+    $registerChartWhereSql = implode(' AND ', $registerChartWhere);
 
     $registerRowsStatement = $pdo->prepare(
         "SELECT c.id, c.control_number, c.department, c.entered_by,
@@ -2462,11 +2550,11 @@ try {
         "SELECT {$registerDepartmentExpr} AS department,
                 COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
          {$registerFromSql}
-         WHERE {$registerWhereSql}
+         WHERE {$registerChartWhereSql}
          GROUP BY {$registerDepartmentExpr}
          ORDER BY department"
     );
-    $registerDepartmentStatement->execute($registerParams);
+    $registerDepartmentStatement->execute($registerChartParams);
     $registerDepartmentTotals = $registerDepartmentStatement->fetchAll(PDO::FETCH_ASSOC);
 
     $registerCategoryStatement = $pdo->prepare(
@@ -2476,10 +2564,10 @@ try {
          FROM collections c
          LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id
          JOIN collection_revenue_items cri ON cri.collection_id = c.id
-         WHERE {$registerWhereSql}
+         WHERE {$registerChartWhereSql}
          GROUP BY category"
     );
-    $registerCategoryStatement->execute($registerParams);
+    $registerCategoryStatement->execute($registerChartParams);
     $registerCategoryTotalsByName = [];
     foreach ($registerCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $categoryTotal) {
         $categoryName = (string)$categoryTotal['category'];
@@ -2491,11 +2579,11 @@ try {
                      THEN CONCAT('Others: ', c.other_revenue_description) ELSE c.revenue_category END AS category,
                 SUM(c.amount) AS revenue_total
          {$registerFromSql}
-         WHERE {$registerWhereSql}
+         WHERE {$registerChartWhereSql}
            AND NOT EXISTS (SELECT 1 FROM collection_revenue_items cri WHERE cri.collection_id = c.id)
          GROUP BY category"
     );
-    $legacyCategoryStatement->execute($registerParams);
+    $legacyCategoryStatement->execute($registerChartParams);
     foreach ($legacyCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $legacyCategoryTotal) {
         $categoryName = (string)$legacyCategoryTotal['category'];
         $registerCategoryTotalsByName[$categoryName] = ($registerCategoryTotalsByName[$categoryName] ?? 0.0)
@@ -2509,6 +2597,18 @@ try {
     error_log('Daily collection register query failed: ' . $exception->getMessage());
     $registerError = 'Unable to load the Daily Collection Register.';
 }
+
+$sortRegisterChartTotals = static function (array $totals, string $labelKey): array {
+    usort($totals, static function (array $left, array $right) use ($labelKey): int {
+        $revenueOrder = (float)$right['revenue_total'] <=> (float)$left['revenue_total'];
+        return $revenueOrder !== 0
+            ? $revenueOrder
+            : strnatcasecmp((string)$left[$labelKey], (string)$right[$labelKey]);
+    });
+    return $totals;
+};
+$registerDepartmentTotals = $sortRegisterChartTotals($registerDepartmentTotals, 'department');
+$registerCategoryTotals = $sortRegisterChartTotals($registerCategoryTotals, 'category');
 
 $postValues = $_POST;
 $paperCategoryOptions = $paperCategories;
@@ -2587,6 +2687,26 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
     $editorOtherDepartment = substr($editorDepartment, 8);
     $editorDepartment = 'Others';
 }
+
+$dailyRegisterChartsMarkup = '';
+if ($canViewCollections) {
+    ob_start();
+    ?>
+    <section class="daily-register-charts-panel register-breakdown-grid" id="dailyRegisterCharts"
+        aria-label="Daily collection revenue charts">
+        <div class="register-chart-toolbar">
+            <label for="registerChartPeriod">Revenue period</label>
+            <select id="registerChartPeriod">
+                <option value="daily" <?= $registerChartPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
+                <option value="monthly" <?= $registerChartPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
+            </select>
+        </div>
+        <?= renderRegisterRevenueChart($registerCategoryTotals, 'category', 'Revenue by Category', 'Revenue by category') ?>
+        <?= renderRegisterRevenueChart($registerDepartmentTotals, 'department', 'Revenue by Department', 'Revenue by department') ?>
+    </section>
+    <?php
+    $dailyRegisterChartsMarkup = (string)ob_get_clean();
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -2600,7 +2720,7 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261221_02">
+    <link rel="stylesheet" href="css/collections.css?v=20261222_05">
 </head>
 <body>
 
@@ -2633,7 +2753,24 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
             <div class="notice notice-info" role="status"><?= escapeHtml($ledgerNotice) ?> Open General Ledger to review and post the remaining drafts.</div>
         <?php endif; ?>
 
-        <section class="panel report-panel">
+        <nav class="filter-tabs collections-view-tabs" role="tablist" aria-label="Collections and revenue views">
+            <button type="button" class="filter-tab collections-view-tab <?= $activeCollectionView === 'shift-reports' ? 'active' : '' ?>" id="shiftReportsTab" role="tab"
+                aria-controls="shiftReportsPanel" aria-selected="<?= $activeCollectionView === 'shift-reports' ? 'true' : 'false' ?>"
+                tabindex="<?= $activeCollectionView === 'shift-reports' ? '0' : '-1' ?>" data-collection-tab="shift-reports">
+                Shift Reports
+            </button>
+            <?php if ($canViewCollections): ?>
+                <button type="button" class="filter-tab collections-view-tab <?= $activeCollectionView === 'daily-register' ? 'active' : '' ?>" id="dailyRegisterTab" role="tab"
+                    aria-controls="dailyRegisterPanel" aria-selected="<?= $activeCollectionView === 'daily-register' ? 'true' : 'false' ?>"
+                    tabindex="<?= $activeCollectionView === 'daily-register' ? '0' : '-1' ?>" data-collection-tab="daily-register">
+                    Daily Collection Register
+                </button>
+            <?php endif; ?>
+        </nav>
+
+        <section class="panel report-panel" id="shiftReportsPanel" role="tabpanel" aria-labelledby="shiftReportsTab"
+            data-collection-tab-panel="shift-reports" aria-hidden="<?= $activeCollectionView === 'shift-reports' ? 'false' : 'true' ?>"
+            <?= $activeCollectionView === 'shift-reports' ? '' : 'hidden' ?>>
             <div class="filters report-list-filters">
                 <div class="filter-field">
                     <label for="reportDateFilter">Date</label>
@@ -2991,7 +3128,9 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
         <?php endif; ?>
 
         <?php if ($unlinkedCollections): ?>
-            <section class="panel unlinked-panel">
+            <section class="panel unlinked-panel" data-collection-tab-panel="shift-reports"
+                aria-hidden="<?= $activeCollectionView === 'shift-reports' ? 'false' : 'true' ?>"
+                <?= $activeCollectionView === 'shift-reports' ? '' : 'hidden' ?>>
                 <div class="panel-header">
                     <div>
                         <h2 class="panel-title">Unlinked Legacy Transactions</h2>
@@ -3052,17 +3191,12 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
             </section>
         <?php endif; ?>
         <?php if ($canViewCollections): ?>
-            <section class="panel daily-register-panel" aria-labelledby="dailyRegisterTitle">
-                <div class="panel-header">
-                    <div>
-                        <h2 class="panel-title" id="dailyRegisterTitle">Daily Collection Register</h2>
-                        <p class="muted-text">Receipts recorded for the selected date, subject to your existing collection visibility. <span class="register-receipt-count"><?= (int)$registerSummary['receipt_count'] ?> shown</span></p>
-                    </div>
-                </div>
-                <?php if ($registerError !== ''): ?>
-                    <div class="notice notice-error" role="alert" style="margin: 16px 20px 0;"><?= escapeHtml($registerError) ?></div>
-                <?php endif; ?>
+            <section class="panel daily-register-panel" id="dailyRegisterPanel" role="tabpanel" aria-labelledby="dailyRegisterTab"
+                data-collection-tab-panel="daily-register" aria-hidden="<?= $activeCollectionView === 'daily-register' ? 'false' : 'true' ?>"
+                <?= $activeCollectionView === 'daily-register' ? '' : 'hidden' ?>>
+                <?= $dailyRegisterChartsMarkup ?>
                 <form method="get" action="collections.php" class="daily-register-filters">
+                    <input type="hidden" name="register_chart_period" id="registerChartPeriodValue" value="<?= escapeHtml($registerChartPeriod) ?>">
                     <div class="filter-field">
                         <label for="registerDate">Date</label>
                         <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
@@ -3096,13 +3230,23 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                     <button type="submit" class="btn btn-primary">Apply filters</button>
                 </form>
 
+                <?php ob_start(); ?>
+                <div id="dailyRegisterResults">
+                    <?php if ($registerError !== ''): ?>
+                        <div class="notice notice-error" role="alert" style="margin: 16px 20px 0;"><?= escapeHtml($registerError) ?></div>
+                    <?php endif; ?>
                 <div class="register-summary-grid">
-                    <div class="register-summary-card"><span>Total Revenue</span><strong><?= formatAmount($registerSummary['revenue_total']) ?></strong></div>
+                    <div class="register-summary-card register-summary-total"><span>Total Revenue</span><strong><?= formatAmount($registerSummary['revenue_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
                     <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
+                </div>
+
+                <div class="daily-register-header">
+                    <h2>Daily Register</h2>
+                    <button type="button" class="btn btn-secondary daily-register-download" id="downloadDailyRegister">Download PDF</button>
                 </div>
 
                 <div class="table-wrap">
@@ -3158,57 +3302,20 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
                     </table>
                 </div>
 
-                <div class="register-breakdown-grid">
-                    <section>
-                        <h3>Revenue by Department</h3>
-                        <?php if (!$registerDepartmentTotals): ?>
-                            <p class="empty-state">No department revenue for this selection.</p>
-                        <?php else: ?>
-                        <?php $departmentChartScale = registerChartScale($registerDepartmentTotals); ?>
-                        <div class="register-bar-chart" role="list" aria-label="Revenue by department"><?php foreach ($registerDepartmentTotals as $departmentTotal): ?>
-                            <?php
-                            $departmentRevenue = (float)$departmentTotal['revenue_total'];
-                            $departmentBarWidth = min(100, max(0, $departmentRevenue / $departmentChartScale['axis_max'] * 100));
-                            $isLeadingDepartment = round($departmentRevenue, 2) === round($departmentChartScale['max_value'], 2);
-                            ?>
-                            <div class="register-bar-row" role="listitem">
-                                <span class="register-bar-name"><?= escapeHtml($departmentTotal['department']) ?></span>
-                                <div class="register-bar-plot">
-                                    <?php foreach ($departmentChartScale['ticks'] as $tick): ?>
-                                        <span class="register-bar-gridline" style="left: <?= number_format($tick / $departmentChartScale['axis_max'] * 100, 2, '.', '') ?>%" aria-hidden="true"></span>
-                                    <?php endforeach; ?>
-                                    <span class="register-bar-fill<?= $isLeadingDepartment ? ' is-leading' : '' ?>" style="width: <?= number_format($departmentBarWidth, 2, '.', '') ?>%" aria-hidden="true"></span>
-                                    <strong class="register-bar-value" style="left: <?= number_format($departmentBarWidth, 2, '.', '') ?>%" title="<?= escapeHtml(formatAmount($departmentRevenue)) ?>" aria-label="<?= escapeHtml(formatAmount($departmentRevenue)) ?>"><?= escapeHtml(formatRegisterChartValue($departmentRevenue)) ?></strong>
-                                </div>
-                            </div>
-                        <?php endforeach; ?>
-                            <div class="register-bar-axis" aria-hidden="true">
-                                <?php foreach ($departmentChartScale['ticks'] as $tick): ?>
-                                    <span><?= escapeHtml(formatRegisterChartValue((float)$tick)) ?></span>
-                                <?php endforeach; ?>
-                            </div>
-                        </div>
-                        <?php endif; ?>
-                    </section>
-                    <section>
-                        <h3>Revenue by Category</h3>
-                        <?php if (!$registerCategoryTotals): ?>
-                            <p class="empty-state">No category revenue for this selection.</p>
-                        <?php else: ?>
-                        <?php $categoryChartScale = registerChartScale($registerCategoryTotals); ?>
-                        <div class="register-bar-chart" role="list" aria-label="Revenue by category"><?php foreach ($registerCategoryTotals as $categoryTotal): ?>
-                            <?php
-                            $categoryRevenue = (float)$categoryTotal['revenue_total'];
-                            $categoryBarWidth = $maxCategoryRevenue > 0 ? min(100, max(0, $categoryRevenue / $maxCategoryRevenue * 100)) : 0;
-                            ?>
-                            <li>
-                                <div class="register-bar-label"><span><?= escapeHtml($categoryTotal['category'] ?: 'Uncategorized') ?></span><strong><?= formatAmount($categoryRevenue) ?></strong></div>
-                                <div class="register-bar-track" aria-hidden="true"><span style="width: <?= number_format($categoryBarWidth, 2, '.', '') ?>%"></span></div>
-                            </li>
-                        <?php endforeach; ?></ul>
-                        <?php endif; ?>
-                    </section>
                 </div>
+            <?php
+            $dailyRegisterMarkup = ob_get_clean();
+            if ($isDailyRegisterPartial) {
+                ob_end_clean();
+                header('Content-Type: text/html; charset=UTF-8');
+                echo '<div id="dailyRegisterPartialResponse">';
+                echo $dailyRegisterMarkup;
+                echo $dailyRegisterChartsMarkup;
+                echo '</div>';
+                exit;
+            }
+            echo $dailyRegisterMarkup;
+            ?>
             </section>
         <?php endif; ?>
     </main>
@@ -3994,6 +4101,6 @@ if (strpos($editorDepartment, 'Others: ') === 0) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/collections.js?v=20261221_01" defer></script>
+<script src="js/collections.js?v=20261222_04" defer></script>
 </body>
 </html>
