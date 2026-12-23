@@ -725,14 +725,6 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
             if ($quantity <= 0.00001) continue;
 
             $poi = $poiMap[$poiId];
-            $remaining = $poi['remaining_qty'] ?? null;
-            if ($remaining !== null && $quantity > (float)$remaining + 0.0001) {
-                throw new RuntimeException(
-                    "Received quantity for '{$poi['item_name']}' exceeds the remaining PO quantity of "
-                    . number_format((float)$remaining, 3, '.', '') . '.'
-                );
-            }
-
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");
@@ -1010,6 +1002,55 @@ function pi_handle_invoice_upload(string $fileInputName = 'invoice_file', string
     }
 
     return 'storage/invoices/' . $filename;
+}
+
+function pi_resolve_invoice_attachment(string $relativePath): ?array
+{
+    if (preg_match('~\Astorage/invoices/([A-Za-z0-9._-]+)\z~', $relativePath, $matches) !== 1) {
+        return null;
+    }
+
+    $filename = $matches[1];
+    if ($filename === '.' || $filename === '..') {
+        return null;
+    }
+
+    $directory = realpath(dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'invoices');
+    $path = $directory !== false
+        ? realpath($directory . DIRECTORY_SEPARATOR . $filename)
+        : false;
+    if ($directory === false || $path === false || dirname($path) !== $directory || !is_file($path) || !is_readable($path)) {
+        return null;
+    }
+
+    $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
+    $expectedMime = [
+        'pdf' => 'application/pdf',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+    ][$extension] ?? null;
+    if ($expectedMime === null || !function_exists('finfo_open')) {
+        return null;
+    }
+
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    if ($finfo === false) {
+        return null;
+    }
+    $mime = finfo_file($finfo, $path);
+    finfo_close($finfo);
+    if ($mime !== $expectedMime) {
+        return null;
+    }
+
+    return [
+        'path' => $path,
+        'mime' => $mime,
+        'extension' => $extension,
+        'size' => filesize($path),
+    ];
 }
 
 /**

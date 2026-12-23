@@ -142,7 +142,9 @@ if (isset($_GET['api'])) {
             $hasUnpriced = false;
             $pricedSubtotal = 0.0;
             $acceptedGoodsValue = 0.0;
-            $receiptCostSelect = $canViewPurchaseFinancials ? 'SUM(sri.total_cost)' : 'NULL';
+            $receiptCostSelect = $canViewPurchaseFinancials
+                ? 'SUM(CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END)'
+                : 'NULL';
 
             $sriTotStmt = $pdo->prepare("
                 SELECT 
@@ -163,6 +165,7 @@ if (isset($_GET['api'])) {
                 FROM stock_receipt_items sri
                 JOIN stock_receipts sr ON sr.id = sri.receipt_id
                 WHERE sri.purchase_order_item_id = ?
+                    AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
             ");
 
             foreach ($items as &$it) {
@@ -185,6 +188,9 @@ if (isset($_GET['api'])) {
                 $it['total_received_cost'] = $sriTot['total_received_cost'] !== null
                     ? (float)$sriTot['total_received_cost']
                     : null;
+                $it['received_unit_cost'] = $dbReceivedQty > 0.0001 && $it['total_received_cost'] !== null
+                    ? round($it['total_received_cost'] / $dbReceivedQty, 2)
+                    : null;
                 $it['received_suppliers'] = (string)($sriTot['received_suppliers'] ?? '');
                 $it['received_invoice_numbers'] = (string)($sriTot['received_invoice_numbers'] ?? '');
                 $it['received_receipt_references'] = (string)($sriTot['received_receipt_references'] ?? '');
@@ -203,53 +209,69 @@ if (isset($_GET['api'])) {
                     ? null
                     : max(0.0, $ordered - $cancelled - $dbReceivedQty);
                 $it['is_fully_received'] = $isFullyReceived;
-                if ($isFullyReceived) {
+                if ($dbReceivedQty > 0.0001) {
                     $it['item_status'] = 'Received';
                     $it['is_received'] = true;
                 } else {
-                    $it['item_status'] = $dbReceivedQty > 0.0001 || $cancelled > 0.0001
-                        ? 'Partially Received'
-                        : 'Pending';
+                    $it['item_status'] = 'Pending';
                     $it['is_received'] = false;
                 }
 
                 if (!$canViewPurchaseFinancials) {
                     $it['cost_display'] = 'Restricted';
                     $it['line_total_display'] = 'Restricted';
+                    $it['po_cost_display'] = 'Restricted';
+                    $it['po_line_total_display'] = 'Restricted';
                 } elseif ($it['unit_cost'] === null) {
                     $hasUnpriced = true;
-                    $it['cost_display'] = 'Not yet priced';
-                    $it['line_total_display'] = '—';
+                    $it['po_cost_display'] = 'Not yet priced';
+                    $it['po_line_total_display'] = '—';
                 } else {
                     $costVal = (float)$it['unit_cost'];
                     if ($ordered !== null) {
                         $lineTotal = round($ordered * $costVal, 2);
                         $pricedSubtotal += $lineTotal;
-                        $it['line_total_display'] = pi_money($lineTotal);
+                        $it['po_line_total_display'] = pi_money($lineTotal);
                     } else {
                         $hasUnpriced = true;
-                        $it['line_total_display'] = '—';
+                        $it['po_line_total_display'] = '—';
                     }
-                    $acceptedGoodsValue += round($it['total_accepted'] * $costVal, 2);
-                    $it['cost_display'] = pi_money($costVal);
+                    $it['po_cost_display'] = pi_money($costVal);
+                }
+
+                if (!$canViewPurchaseFinancials) {
+                    $it['cost_display'] = 'Restricted';
+                    $it['line_total_display'] = 'Restricted';
+                } elseif ($dbReceivedQty > 0.0001) {
+                    $it['cost_display'] = $it['received_unit_cost'] !== null
+                        ? pi_money($it['received_unit_cost'])
+                        : '—';
+                    $it['line_total_display'] = $it['total_received_cost'] !== null
+                        ? pi_money($it['total_received_cost'])
+                        : '—';
+                    $acceptedGoodsValue += (float)($it['total_received_cost'] ?? 0);
+                } else {
+                    $it['cost_display'] = '—';
+                    $it['line_total_display'] = '—';
                 }
             }
             unset($it);
 
             // Receipts with detailed line breakdown
-            $rcvStmt = $pdo->prepare(" 
+            $rcvStmt = $pdo->prepare("
                 SELECT r.*
                 FROM stock_receipts r
                 WHERE r.purchase_order_id = ?
-                ORDER BY r.receipt_date DESC, r.id DESC
+                ORDER BY r.id ASC
             ");
             $rcvStmt->execute([$id]);
             $receipts = $rcvStmt->fetchAll(PDO::FETCH_ASSOC);
 
             $sriStmt = $pdo->prepare("
-                SELECT sri.*, ii.name AS item_name, ii.unit
+                SELECT sri.*, ii.name AS item_name, ii.unit, poi.quantity_ordered
                 FROM stock_receipt_items sri
                 JOIN inventory_items ii ON ii.id = sri.inventory_item_id
+                LEFT JOIN purchase_order_items poi ON poi.id = sri.purchase_order_item_id
                 WHERE sri.receipt_id = ?
                 ORDER BY sri.id ASC
             ");
@@ -261,13 +283,11 @@ if (isset($_GET['api'])) {
             foreach ($receipts as &$r) {
                 $sriStmt->execute([(int)$r['id']]);
                 $r['items'] = $sriStmt->fetchAll(PDO::FETCH_ASSOC);
-
-                $summaryParts = [];
                 $receiptItemsCost = 0.0;
                 $hasReceiptItemCost = false;
 
-                foreach ($r['items'] as $ri) {
-                    $unitStr = $ri['unit'] ?: 'unit';
+                foreach ($r['items'] as &$ri) {
+                    $receivedQty = (float)($ri['quantity_received'] ?? 0);
                     $lineCost = null;
                     if ($ri['total_cost'] !== null) {
                         $lineCost = (float)$ri['total_cost'];
@@ -278,19 +298,31 @@ if (isset($_GET['api'])) {
                         $receiptItemsCost += $lineCost;
                         $hasReceiptItemCost = true;
                     }
-                    $costPart = ($canViewPurchaseFinancials && $lineCost !== null)
-                        ? ' (Total: ' . pi_money($lineCost) . ')'
-                        : '';
-                    $summaryParts[] = pi_h($ri['item_name']) . ': ' . pi_qty($ri['quantity_delivered']) . ' ' . $unitStr . ' (Accepted: ' . pi_qty($ri['quantity_accepted']) . ($ri['quantity_rejected'] > 0 ? ', Rejected: ' . pi_qty($ri['quantity_rejected']) : '') . ($ri['quantity_pending_approval'] > 0 ? ', Pending: ' . pi_qty($ri['quantity_pending_approval']) : '') . ')' . $costPart;
+                    $ri['received_total_cost'] = $lineCost;
+                    $ri['received_unit_cost'] = $receivedQty > 0.0001 && $lineCost !== null
+                        ? round($lineCost / $receivedQty, 2)
+                        : null;
+                    if (!$canViewPurchaseFinancials) {
+                        unset($ri['unit_cost'], $ri['total_cost'], $ri['received_total_cost'], $ri['received_unit_cost']);
+                    }
                 }
-                $r['items_received_summary'] = implode('<br>', $summaryParts);
+                unset($ri);
+
+                if (!$canViewPurchaseFinancials) {
+                    $r['total_receipt_cost'] = null;
+                    $r['amount_paid'] = null;
+                }
+                $r['invoice_attachment_url'] = !empty($r['invoice_attachment'])
+                    ? 'receipt_attachment.php?source=receipt&id=' . (int)$r['id']
+                    : null;
+                unset($r['invoice_attachment']);
 
                 // Aggregate valid receipts cost across all non-rejected, non-cancelled deliveries
                 $rAppStatus = $r['approval_status'] ?? 'Received';
                 if (!in_array($rAppStatus, ['Rejected', 'Cancelled'], true)) {
                     $validReceiptsCount++;
                     $rcvCost = (float)($r['total_receipt_cost'] ?? 0);
-                    if ($r['total_receipt_cost'] === null && $hasReceiptItemCost) {
+                    if ($canViewPurchaseFinancials && $r['total_receipt_cost'] === null && $hasReceiptItemCost) {
                         $rcvCost = $receiptItemsCost;
                         $r['total_receipt_cost'] = $rcvCost;
                     }
@@ -339,6 +371,10 @@ if (isset($_GET['api'])) {
                 $invoices = $invStmt->fetchAll(PDO::FETCH_ASSOC);
                 foreach ($invoices as &$invItem) {
                     $invItem['outstanding_balance'] = max(0.0, (float)$invItem['amount'] - (float)$invItem['total_paid']);
+                    $invItem['invoice_attachment_url'] = !empty($invItem['invoice_attachment'])
+                        ? 'receipt_attachment.php?source=supplier_invoice&id=' . (int)$invItem['id']
+                        : null;
+                    unset($invItem['invoice_attachment']);
                     $pStmt = $pdo->prepare("SELECT * FROM supplier_payments WHERE invoice_id = ? ORDER BY payment_date DESC, id DESC");
                     $pStmt->execute([$invItem['id']]);
                     $invItem['payments'] = $pStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -760,14 +796,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             }
 
             $poiStmt = $pdo->prepare("
-                SELECT poi.*,ii.name AS item_name,ii.unit,
-                    GREATEST(COALESCE(poi.quantity_received,0),(
-                        SELECT COALESCE(SUM(sri.quantity_received),0)
-                        FROM stock_receipt_items sri
-                        JOIN stock_receipts sr ON sr.id=sri.receipt_id
-                        WHERE sri.purchase_order_item_id=poi.id
-                            AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected','Cancelled'))
-                    )) AS actual_received
+                SELECT poi.*,ii.name AS item_name,ii.unit
                 FROM purchase_order_items poi
                 JOIN inventory_items ii ON ii.id=poi.inventory_item_id
                 WHERE poi.purchase_order_id=?
@@ -776,12 +805,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $poiStmt->execute([$poId]);
             $poiMap = [];
             foreach ($poiStmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
-                $ordered = $item['quantity_ordered'] !== null ? (float)$item['quantity_ordered'] : null;
-                $cancelled = (float)($item['quantity_cancelled'] ?? 0);
-                $received = (float)$item['actual_received'];
-                $item['remaining_qty'] = $ordered === null
-                    ? ($received > 0.0001 || $cancelled > 0.0001 ? 0.0 : null)
-                    : max(0.0, $ordered - $cancelled - $received);
                 $poiMap[(int)$item['id']] = $item;
             }
             if ($poiMap === []) {
@@ -828,7 +851,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $successMsg .= " Purchase Order {$po['po_number']} remains open for its unreceived quantities.";
             }
             pi_set_flash('success', $successMsg);
-            header('Location: purchases.php');
+            header('Location: purchases.php?view_po=' . (int)$poId);
             exit;
         }
 
@@ -1686,6 +1709,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 */
 $activeTab = trim($_GET['tab'] ?? 'all');
 if (!in_array($activeTab, ['all', 'pending', 'cancelled'], true)) $activeTab = 'all';
+$requestedViewPoId = filter_input(INPUT_GET, 'view_po', FILTER_VALIDATE_INT)
+    ?: filter_var($_GET['view_po'] ?? null, FILTER_VALIDATE_INT);
 
 $search = trim($_GET['search'] ?? '');
 
@@ -1723,7 +1748,12 @@ if ($activeTab === 'pending') {
 } elseif ($activeTab === 'cancelled') {
     $where[] = "po.status IN ('Cancelled', 'Rejected')";
 } else {
-    $where[] = "po.status NOT IN ('Received', 'Fully Received', 'Over-Received')";
+    if ($requestedViewPoId && $requestedViewPoId > 0) {
+        $where[] = "(po.status NOT IN ('Received', 'Fully Received', 'Over-Received') OR po.id = :view_po)";
+        $params[':view_po'] = $requestedViewPoId;
+    } else {
+        $where[] = "po.status NOT IN ('Received', 'Fully Received', 'Over-Received')";
+    }
 }
 
 if ($search !== '') {
@@ -1811,9 +1841,32 @@ $poPerPageChoice = (int)($_GET['per_page'] ?? 10);
 $poPage = (int)($_GET['page'] ?? 1);
 $poPagination = app_paginate(count($purchaseOrders), $poPage, $poPerPageChoice);
 $pagedPurchaseOrders = array_slice($purchaseOrders, $poPagination['offset'], $poPagination['per_page']);
+if ($requestedViewPoId && $requestedViewPoId > 0) {
+    $requestedPo = null;
+    foreach ($purchaseOrders as $order) {
+        if ((int)$order['id'] === $requestedViewPoId) {
+            $requestedPo = $order;
+            break;
+        }
+    }
+    $isRequestedPoOnPage = false;
+    foreach ($pagedPurchaseOrders as $order) {
+        if ((int)$order['id'] === $requestedViewPoId) {
+            $isRequestedPoOnPage = true;
+            break;
+        }
+    }
+    if ($requestedPo !== null && !$isRequestedPoOnPage) {
+        if (count($pagedPurchaseOrders) >= $poPagination['per_page'] && $pagedPurchaseOrders !== []) {
+            array_pop($pagedPurchaseOrders);
+        }
+        $pagedPurchaseOrders[] = $requestedPo;
+    }
+}
 $poTabQueryParams = $_GET;
 unset($poTabQueryParams['page']);
 unset($poTabQueryParams['payment_status']);
+unset($poTabQueryParams['view_po']);
 $poTabQueryParams['tab'] = $activeTab;
 $poTabQueryParams['per_page'] = $poPagination['per_page'];
 

@@ -1156,35 +1156,8 @@ body.purchases-page .summary-card .summary-note {
 }
 
 /* ==========================================================================
-   Receive Items Table & Modal Sizing
+   Receive Items Modal Sizing
    ========================================================================== */
-#receiveModalTable {
-    width: 100% !important;
-    min-width: 1120px !important;
-    table-layout: fixed !important;
-    border-collapse: collapse !important;
-}
-
-#receiveModalTable th,
-#receiveModalTable td {
-    overflow-wrap: anywhere;
-}
-
-#receiveModalTable input {
-    min-width: 0 !important;
-}
-
-#receiveModalTable th {
-    padding: 8px 7px !important;
-    font-size: 11px !important;
-    font-weight: 700 !important;
-    text-transform: uppercase !important;
-    letter-spacing: 0.3px !important;
-    background: var(--primary-light) !important;
-    color: var(--primary) !important;
-    border-bottom: 1.5px solid var(--border) !important;
-}
-
 #receiveItemsModal .modal-dialog.modal-wide {
     max-width: 960px !important;
     width: min(960px, calc(100vw - 32px)) !important;
@@ -1200,40 +1173,6 @@ body.purchases-page .summary-card .summary-note {
 
 #receiveItemsModal .modal-body {
     padding: 16px 18px !important;
-}
-
-#receiveItemsModal .table-wrap {
-    overflow-x: auto;
-}
-
-#receiveModalTable td {
-    padding: 7px 7px !important;
-    font-size: 12px !important;
-    vertical-align: middle !important;
-    border-bottom: 1px solid #edf1f7 !important;
-}
-
-#receiveModalTable .rcv-accepted-input,
-#receiveModalTable .rcv-cost-input {
-    width: 100% !important;
-    max-width: 92px !important;
-    height: 32px !important;
-    min-height: 32px !important;
-    padding: 3px 6px !important;
-    font-size: 12px !important;
-    font-weight: 600 !important;
-    border-radius: 6px !important;
-    border: 1px solid var(--border) !important;
-    text-align: center !important;
-    box-sizing: border-box !important;
-    margin: 0 auto !important;
-}
-
-#receiveModalTable .rcv-supplier-input,
-#receiveModalTable .rcv-invoice-number-input {
-    height: 32px !important;
-    min-height: 32px !important;
-    font-size: 11px !important;
 }
 
 #rcvNoticeBanner {
@@ -1549,7 +1488,13 @@ body.purchases-page .summary-card .summary-note {
     min-height: 0;
 }
 
+#receiveItemsModal .modal-header,
+#receiveItemsModal .modal-footer {
+    flex: 0 0 auto;
+}
+
 #receiveItemsModal .modal-body {
+    flex: 1 1 auto;
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
@@ -1671,12 +1616,12 @@ body.purchases-page .summary-card .summary-note {
 }
 
 .rcv-group-items {
-    border-top: 1px solid #e2e8f0;
-    padding-top: 11px;
+    min-width: 0;
+    padding-top: 12px;
 }
 
 .rcv-group-items-heading {
-    margin-bottom: 8px;
+    margin-bottom: 7px;
     color: #334155;
     font-size: 13px;
 }
@@ -1687,28 +1632,77 @@ body.purchases-page .summary-card .summary-note {
     font-weight: 500;
 }
 
-.rcv-item-assignment {
-    display: grid;
-    grid-template-columns: 20px minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 7px 10px;
-    padding: 10px 0;
-    border-top: 1px solid #f1f5f9;
+.rcv-table-wrap {
+    width: 100%;
+    min-width: 0;
+    overflow-x: hidden;
+    border: 1px solid #dbe3ee;
+    border-radius: 7px;
 }
 
-.rcv-item-select {
-    width: 16px;
-    height: 16px;
-    margin: 2px 0 0;
+.rcv-items-table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+    border-collapse: collapse;
+    background: #fff;
+}
+
+.rcv-items-table th {
+    padding: 8px 7px;
+    background: #f1f5f9;
+    color: #334155;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: left;
+    line-height: 1.25;
+    border-bottom: 1px solid #dbe3ee;
+    overflow-wrap: anywhere;
+}
+
+.rcv-items-table td {
+    padding: 7px;
+    color: #334155;
+    font-size: 12px;
+    vertical-align: middle;
+    border-bottom: 1px solid #edf1f7;
+    overflow-wrap: anywhere;
+}
+
+.rcv-items-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.rcv-items-table tbody tr.is-selected > td {
+    background: #f0f7ff;
+}
+
+.rcv-items-table tbody tr:not(.is-selected):hover > td {
+    background: #f8fafc;
+}
+
+.rcv-items-table input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0 7px 0 0;
     accent-color: var(--primary);
+    vertical-align: middle;
 }
 
 .rcv-item-title {
+    display: inline-block;
+    width: calc(100% - 26px);
     min-width: 0;
     color: #0f172a;
     cursor: pointer;
-    font-size: 13px;
+    font-size: 12.5px;
+    line-height: 1.3;
     overflow-wrap: anywhere;
+    vertical-align: middle;
+}
+
+.rcv-item-title strong {
+    font-weight: 600;
 }
 
 .rcv-item-title span {
@@ -1716,34 +1710,57 @@ body.purchases-page .summary-card .summary-note {
     font-weight: 400;
 }
 
-.rcv-item-assignment > .status-pill {
-    justify-self: end;
+.rcv-items-table .status-pill {
+    max-width: 100%;
+    padding: 3px 6px;
+    font-size: 10px;
+    line-height: 1.2;
+    white-space: normal;
 }
 
-.rcv-item-quantity-info {
-    grid-column: 2 / -1;
-    color: #64748b;
-    font-size: 11.5px;
-    line-height: 1.4;
-    overflow-wrap: anywhere;
+.rcv-items-table input[type="number"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 33px;
+    min-height: 33px;
+    margin: 0;
+    padding: 5px 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: #fff;
+    color: #0f172a;
+    font: inherit;
+    font-size: 12px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    box-sizing: border-box;
 }
 
-.rcv-item-inputs {
-    grid-column: 2 / -1;
-    display: grid;
-    grid-template-columns: minmax(130px, 1fr) minmax(150px, 1fr) minmax(120px, auto);
-    align-items: end;
-    gap: 10px;
+.rcv-items-table input[type="number"]:disabled {
+    background: #f1f5f9;
+    color: #94a3b8;
+    border-color: #e2e8f0;
+    opacity: 1;
+    cursor: not-allowed;
 }
 
-.rcv-item-inputs .rcv-group-field input {
-    min-height: 40px;
+.rcv-receipt-details {
+    margin-top: 13px;
+    border-top: 1px solid #e2e8f0;
+    padding-top: 10px;
 }
 
-.rcv-unit-cost-display {
-    padding-bottom: 11px;
-    color: #475569;
-    font-size: 11.5px;
+.rcv-receipt-details > summary {
+    color: #0f3d7a;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+}
+
+.rcv-receipt-details .rcv-group-meta {
+    padding-bottom: 0;
 }
 
 .rcv-group-total-row,
@@ -1767,6 +1784,101 @@ body.purchases-page .summary-card .summary-note {
     background: #f0fdf4;
     border: 1px solid #bbf7d0;
     font-weight: 700;
+}
+
+.rcv-group-active {
+    border-color: #93c5fd;
+    background: #fbfdff;
+}
+
+.rcv-group-completed {
+    border-color: #d1d5db;
+    background: #f8fafc;
+}
+
+.rcv-group-completed input[readonly],
+.rcv-group-completed textarea[readonly] {
+    background: #f1f5f9;
+    color: #475569;
+    cursor: default;
+}
+
+.rcv-group-completed .rcv-group-upload input {
+    cursor: not-allowed;
+}
+
+.rcv-item-row[hidden] {
+    display: none;
+}
+
+.receipt-history-group {
+    margin-bottom: 12px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.receipt-history-group-header,
+.receipt-history-footer {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.receipt-history-group-header > div:first-child {
+    min-width: 0;
+}
+
+.receipt-history-group-header strong {
+    color: var(--primary);
+}
+
+.receipt-history-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px 14px;
+    margin-top: 10px;
+    font-size: 12px;
+}
+
+.receipt-history-meta > div {
+    min-width: 0;
+}
+
+.receipt-history-meta .label {
+    display: block;
+    margin-bottom: 3px;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.receipt-history-items-wrap {
+    margin-top: 10px;
+}
+
+.receipt-history-items th,
+.receipt-history-items td {
+    padding: 7px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.receipt-history-items th:first-child,
+.receipt-history-items td:first-child {
+    white-space: normal;
+}
+
+.receipt-history-footer {
+    align-items: center;
+    margin-top: 9px;
+    color: var(--text);
+    font-size: 12px;
+}
+
+.receipt-history-actions {
+    flex: 0 0 auto;
 }
 
 @media (max-width: 680px) {
@@ -1806,14 +1918,28 @@ body.purchases-page .summary-card .summary-note {
         grid-column: auto;
     }
 
-    .rcv-item-inputs {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+    .rcv-table-wrap {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
     }
 
-    .rcv-unit-cost-display {
-        grid-column: 1 / -1;
-        padding: 0;
+    .rcv-items-table {
+        min-width: 760px;
     }
+
+    .receipt-history-group {
+        padding: 9px;
+    }
+
+    .receipt-history-group-header,
+    .receipt-history-footer {
+        flex-direction: column;
+    }
+
+    .receipt-history-actions {
+        width: 100%;
+    }
+
 }
 
 @media print {
