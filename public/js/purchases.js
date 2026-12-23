@@ -626,6 +626,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const receiptTransactionDate = document.getElementById('rcvDateDisplay');
     let receiptGroupCounter = 0;
     let receiptItems = [];
+    let receiptDefaultSupplier = '';
     const receiptAssignments = new Map();
 
     function receiptLocalDateTime() {
@@ -661,6 +662,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 total += amount;
             }
         });
+        const amountPaid = group.querySelector('.rcv-group-amount-paid');
+        if (amountPaid) {
+            amountPaid.max = total.toFixed(2);
+            amountPaid.setCustomValidity(
+                amountPaid.value !== '' && Number(amountPaid.value) > total + 0.009
+                    ? 'Amount Paid cannot exceed the receipt group total.'
+                    : ''
+            );
+        }
         group.querySelector('.rcv-group-total').textContent = formatMoney(total);
         group.querySelector('.rcv-group-count').textContent = count + (count === 1 ? ' item selected' : ' items selected');
 
@@ -723,6 +733,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 } else if (control.type === 'file') {
                     control.tabIndex = isCompleted ? -1 : 0;
                     control.style.pointerEvents = isCompleted ? 'none' : '';
+                } else if (control.tagName === 'SELECT') {
+                    control.tabIndex = isCompleted ? -1 : 0;
+                    control.style.pointerEvents = isCompleted ? 'none' : '';
+                    control.setAttribute('aria-disabled', isCompleted ? 'true' : 'false');
                 } else {
                     control.readOnly = isCompleted;
                 }
@@ -786,6 +800,27 @@ document.addEventListener('DOMContentLoaded', function () {
         invoiceFile.accept = '.pdf,.jpg,.jpeg,.png,.webp';
         const receiptDate = field('datetime-local', key + '_receipt_date', groupMeta('receipt_date'), receiptLocalDateTime());
         receiptDate.dataset.groupRequired = 'true';
+        const amountPaid = field('number', key + '_amount_paid', groupMeta('amount_paid'), '0.00');
+        amountPaid.className = 'rcv-group-amount-paid';
+        amountPaid.step = '0.01';
+        amountPaid.min = '0';
+        amountPaid.required = true;
+        const paymentMethod = document.createElement('select');
+        paymentMethod.id = key + '_payment_method';
+        paymentMethod.name = groupMeta('payment_method');
+        [
+            ['Cash', 'Cash'],
+            ['Card', 'Card'],
+            ['Bank Transfer', 'Bank Transfer'],
+            ['Online', 'Online'],
+            ['Check', 'Check'],
+            ['Other', 'Other']
+        ].forEach(function (optionData) {
+            const option = document.createElement('option');
+            option.value = optionData[0];
+            option.textContent = optionData[1];
+            paymentMethod.appendChild(option);
+        });
         const remarks = document.createElement('textarea');
         remarks.id = key + '_remarks';
         remarks.name = groupMeta('remarks');
@@ -800,6 +835,8 @@ document.addEventListener('DOMContentLoaded', function () {
             addField('Invoice Date (optional)', invoiceDate),
             addField('Receipt / Invoice Scan (optional; max 5MB)', invoiceFile, 'rcv-group-field rcv-group-upload'),
             addField('Receipt Date & Time *', receiptDate),
+            addField('Amount Paid (₱)', amountPaid),
+            addField('Payment Method', paymentMethod),
             addField('Remarks (optional)', remarks, 'rcv-group-field rcv-group-remarks')
         );
 
@@ -990,9 +1027,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     return;
                 }
             }
+            const amountPaid = activeGroup.querySelector('.rcv-group-amount-paid');
+            if (!amountPaid.value || !amountPaid.checkValidity()) {
+                alert('Enter an Amount Paid that does not exceed this receipt group total.');
+                amountPaid.focus();
+                amountPaid.reportValidity();
+                return;
+            }
             activeGroup.dataset.completed = 'true';
         }
-        createReceiptGroup('');
+        createReceiptGroup(receiptDefaultSupplier);
     });
 
     document.querySelectorAll('.open-receive-modal-btn').forEach(function (button) {
@@ -1027,7 +1071,8 @@ document.addEventListener('DOMContentLoaded', function () {
                         receiptSubmitButton.textContent = 'No Remaining Items';
                         return;
                     }
-                    createReceiptGroup(String((data.po || {}).supplier_name || button.dataset.supplier || '').trim());
+                    receiptDefaultSupplier = String((data.po || {}).supplier_name || button.dataset.supplier || '').trim();
+                    createReceiptGroup(receiptDefaultSupplier);
                     receiptSubmitButton.disabled = false;
                     receiptSubmitButton.textContent = 'Confirm Goods Receipt';
                 })
@@ -1079,9 +1124,16 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         });
         const invalidGroup = Array.from(receiptGroupsContainer.querySelectorAll('.rcv-group')).find(function (group) {
-            return group.querySelector('.rcv-item-select:checked')
-                && (!group.querySelector('[name$="[supplier_name]"]').value.trim()
-                    || !group.querySelector('[name$="[receipt_date]"]').value);
+            const selected = group.querySelectorAll('.rcv-item-select:checked');
+            if (selected.length === 0) return false;
+            const amountPaid = group.querySelector('.rcv-group-amount-paid');
+            const totalCost = Array.from(selected).reduce(function (sum, checkbox) {
+                return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
+            }, 0);
+            return !group.querySelector('[name$="[supplier_name]"]').value.trim()
+                || !group.querySelector('[name$="[receipt_date]"]').value
+                || !amountPaid.value
+                || Number(amountPaid.value) > totalCost + 0.009;
         });
         if (invalidGroup) {
             event.preventDefault();
@@ -1499,12 +1551,20 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '</div>';
                             html += '<div><span class="label">Receipt Total</span><strong>' + (canViewFinancials && r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : (canViewFinancials ? '—' : 'Restricted')) + '</strong></div>';
                             html += '<div><span class="label">Payment</span>';
-                            if (r.payment_status === 'Paid') {
-                                html += '<span class="status-pill status-fully-received">Paid</span><div class="description-sub">via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
-                            } else if (r.payment_status === 'Unpaid') {
-                                html += '<span class="status-pill status-rejected">Unpaid</span>';
+                            const receiptTotal = parseFloat(r.total_receipt_cost || 0);
+                            let amountPaid = parseFloat(r.amount_paid || 0);
+                            if (amountPaid <= 0.009 && r.payment_status === 'Paid') {
+                                amountPaid = receiptTotal;
+                            }
+                            if (amountPaid >= receiptTotal - 0.009 && receiptTotal > 0) {
+                                html += '<span class="status-pill status-fully-received">Paid</span>';
+                            } else if (amountPaid > 0.009) {
+                                html += '<span class="status-pill status-pending-approval">Partially Paid</span>';
                             } else {
-                                html += '<span>—</span>';
+                                html += '<span class="status-pill status-pending-approval">Unpaid</span>';
+                            }
+                            if (amountPaid > 0.009 && canViewFinancials) {
+                                html += '<div class="description-sub">' + formatMoney(amountPaid) + ' via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
                             }
                             html += '</div></div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';

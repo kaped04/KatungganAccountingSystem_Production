@@ -79,7 +79,8 @@ if (isset($_GET['api'])) {
             }
 
             // Generate SKU safely
-            $nextNum = (int) $pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
+            $nextNum = (int) $pdo->query("            SELECT
+                inv.id, COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
             $sku = sprintf("INV-%04d", $nextNum);
 
             $ins = $pdo->prepare("
@@ -375,7 +376,13 @@ if (isset($_GET['api'])) {
                 $invStmt->execute([$id, $id]);
                 $invoices = $invStmt->fetchAll(PDO::FETCH_ASSOC);
                 foreach ($invoices as &$invItem) {
-                    $invItem['outstanding_balance'] = max(0.0, (float)$invItem['amount'] - (float)$invItem['total_paid']);
+                    $supplierPaymentsTotal = (float)$invItem['total_paid'];
+                    $invItem['total_paid'] = pi_invoice_paid_total($pdo, (int)$invItem['id']);
+                    $invItem['receipt_paid_total'] = max(0.0, $invItem['total_paid'] - $supplierPaymentsTotal);
+                    $invItem['outstanding_balance'] = max(0.0, (float)$invItem['amount'] - $invItem['total_paid']);
+                    if ((string)$invItem['status'] !== 'Cancelled') {
+                        $invItem['status'] = pi_calculate_invoice_status((float)$invItem['amount'], (float)$invItem['total_paid']);
+                    }
                     $invItem['invoice_attachment_url'] = !empty($invItem['invoice_attachment'])
                         ? 'receipt_attachment.php?source=supplier_invoice&id=' . (int)$invItem['id']
                         : null;
@@ -532,6 +539,7 @@ if (isset($_GET['api'])) {
             if ($repType === 'payables') {
                 $q = "
                     SELECT 
+                        inv.id,
                         inv.invoice_number,
                         inv.invoice_date,
                         inv.due_date,
@@ -549,19 +557,27 @@ if (isset($_GET['api'])) {
                 $p = [];
                 if ($dateFrom !== '') { $q .= " AND inv.invoice_date >= :df"; $p[':df'] = $dateFrom; }
                 if ($dateTo !== '') { $q .= " AND inv.invoice_date <= :dt"; $p[':dt'] = $dateTo; }
-                if ($status !== '' && $status !== 'All') { $q .= " AND inv.status = :st"; $p[':st'] = $status; }
                 $q .= " GROUP BY inv.id ORDER BY inv.invoice_date DESC, inv.id DESC";
 
                 $stmt = $pdo->prepare($q);
                 $stmt->execute($p);
                 $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-                foreach ($rows as &$r) {
+                $filteredRows = [];
+                foreach ($rows as $r) {
+                    $r['total_paid'] = pi_invoice_paid_total($pdo, (int)$r['id']);
+                    $r['outstanding_balance'] = max(0.0, (float)$r['amount'] - (float)$r['total_paid']);
+                    if ((string)$r['status'] !== 'Cancelled') {
+                        $r['status'] = pi_calculate_invoice_status((float)$r['amount'], (float)$r['total_paid']);
+                    }
+                    if ($status !== '' && $status !== 'All' && $r['status'] !== $status) {
+                        continue;
+                    }
                     $r['amount_formatted'] = pi_money($r['amount']);
                     $r['paid_formatted'] = pi_money($r['total_paid']);
                     $r['balance_formatted'] = pi_money($r['outstanding_balance']);
+                    $filteredRows[] = $r;
                 }
-                echo json_encode(['rows' => $rows]);
+                echo json_encode(['rows' => $filteredRows]);
                 exit;
             }
         }
@@ -1285,7 +1301,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     if ($sriId <= 0) continue;
 
                     $sriStmt = $pdo->prepare("
-                        SELECT sri.*, sr.purchase_order_id, sr.receipt_reference, ii.name AS item_name
+                        SELECT sri.*, sr.purchase_order_id, sr.receipt_reference, sr.payment_status AS receipt_payment_status, ii.name AS item_name
                         FROM stock_receipt_items sri
                         JOIN stock_receipts sr ON sr.id = sri.receipt_id
                         JOIN inventory_items ii ON ii.id = sri.inventory_item_id
@@ -1354,6 +1370,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         'line_total' => $lineBilledCost,
                         'grni_cleared_amount' => $clearedGrni,
                         'cost_adjustment_amount' => $lineVariance,
+                        'receipt_payment_status' => $sri['receipt_payment_status'],
                         'match_status' => (abs($lineVariance) > 0.009) ? 'Variance for Review' : 'Matched'
                     ];
 
@@ -1370,7 +1387,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             if (!$isUnreceived && empty($processedLines) && $poId && $poId > 0) {
                 // Fetch unbilled receipt items for this PO
                 $poiReceiptsStmt = $pdo->prepare("
-                    SELECT sri.*, sr.purchase_order_id, ii.name AS item_name
+                    SELECT sri.*, sr.purchase_order_id, sr.payment_status AS receipt_payment_status, ii.name AS item_name
                     FROM stock_receipt_items sri
                     JOIN stock_receipts sr ON sr.id = sri.receipt_id
                     JOIN inventory_items ii ON ii.id = sri.inventory_item_id
@@ -1416,6 +1433,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         'line_total' => $lineBilledCost,
                         'grni_cleared_amount' => $clearedGrni,
                         'cost_adjustment_amount' => $lineVariance,
+                        'receipt_payment_status' => $sri['receipt_payment_status'],
                         'match_status' => 'Matched'
                     ];
                 }
@@ -1497,6 +1515,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 ]);
             }
 
+            $newInvoiceStatus = pi_update_invoice_status($pdo, $invId);
+
             pi_audit($pdo, 'Record Supplier Invoice', 'supplier_invoices', $invId, [
                 'invoice_number' => $invoiceNumber,
                 'amount' => $amount,
@@ -1506,7 +1526,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'match_status' => $matchStatus
             ]);
 
-            // General Ledger Integration: Option C GRNI Clearing (Dr GRNI 2030, Dr/Cr Variance, Cr AP 2000)
             $actorUser = [
                 'id' => (int)$currentUser['id'],
                 'username' => (string)$currentUser['username'],
@@ -1514,16 +1533,35 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'role' => (string)$currentUser['role'],
                 'role_id' => (int)$currentUser['role_id'],
             ];
-            $jeDraftId = gl_create_source_draft($pdo, 'supplier_invoices', $invId, $invoiceDate, "Supplier Invoice {$invoiceNumber} · " . ($supplierName ?: 'Supplier'), $actorUser);
-            $postingIssue = gl_try_auto_post_source($pdo, $jeDraftId, $actorUser);
+            $invoiceLinesTotal = 0.0;
+            $requiresInvoicePosting = false;
+            foreach ($processedLines as $processedLine) {
+                $lineTotal = round((float)$processedLine['line_total'], 2);
+                $grniCleared = round((float)$processedLine['grni_cleared_amount'], 2);
+                $invoiceLinesTotal += $lineTotal;
+                if (($processedLine['receipt_payment_status'] ?? null) === null || abs($lineTotal - $grniCleared) > 0.009) {
+                    $requiresInvoicePosting = true;
+                }
+            }
+            if (abs(round($amount - $invoiceLinesTotal, 2)) > 0.009) {
+                $requiresInvoicePosting = true;
+            }
+
+            $jeDraftId = null;
+            if ($requiresInvoicePosting) {
+                $jeDraftId = gl_create_source_draft($pdo, 'supplier_invoices', $invId, $invoiceDate, "Supplier Invoice {$invoiceNumber} · " . ($supplierName ?: 'Supplier'), $actorUser);
+                gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
+            }
 
             $pdo->commit();
 
             $msg = "Supplier Invoice {$invoiceNumber} for " . pi_money($amount) . " recorded.";
-            if ($postingIssue) {
-                $msg .= " (General Ledger draft #{$jeDraftId} created for review: {$postingIssue})";
+            if ($jeDraftId !== null) {
+                $msg .= " Posted to General Ledger; invoice status is '{$newInvoiceStatus}'.";
+            } elseif ($processedLines !== []) {
+                $msg .= " Receipt costs were already recognized; no duplicate General Ledger entry was created. Invoice status is '{$newInvoiceStatus}'.";
             } else {
-                $msg .= " Posted to General Ledger (Dr GRNI 2030 / Cr Accounts Payable 2000).";
+                $msg .= " No journal entry was created because the invoice has not been matched to received items.";
             }
 
             pi_set_flash('success', $msg);
@@ -1556,19 +1594,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
             $pdo->beginTransaction();
 
-            $invStmt = $pdo->prepare("
-                SELECT inv.*, COALESCE(SUM(p.amount), 0) AS total_paid
-                FROM supplier_invoices inv
-                LEFT JOIN supplier_payments p ON p.invoice_id = inv.id
-                WHERE inv.id = ?
-                GROUP BY inv.id
-                FOR UPDATE
-            ");
+            $invStmt = $pdo->prepare('SELECT * FROM supplier_invoices WHERE id = ? FOR UPDATE');
             $invStmt->execute([$invoiceId]);
             $inv = $invStmt->fetch();
             if (!$inv) throw new RuntimeException('Invoice not found.');
 
-            $outstanding = max(0.0, (float) $inv['amount'] - (float) $inv['total_paid']);
+            $outstanding = max(0.0, (float)$inv['amount'] - pi_invoice_paid_total($pdo, (int)$invoiceId));
             if ($amount > ($outstanding + 0.009)) {
                 throw new RuntimeException("Payment amount of " . pi_money($amount) . " exceeds outstanding balance of " . pi_money($outstanding) . ".");
             }
@@ -1601,8 +1632,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'new_status' => $newInvStatus
             ]);
 
-            $pdo->commit();
-
             // General Ledger Integration: Debit Accounts Payable (2000), Credit Cash/Bank Asset (1000-1030)
             $actorUser = [
                 'id' => (int)$currentUser['id'],
@@ -1612,14 +1641,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'role_id' => (int)$currentUser['role_id'],
             ];
             $jeDraftId = gl_create_source_draft($pdo, 'supplier_payments', $payId, $payDate, "Supplier Payment · Ref {$payRef} · Invoice #{$invoiceId}", $actorUser);
-            $postingIssue = gl_try_auto_post_source($pdo, $jeDraftId, $actorUser);
+            gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
+            $pdo->commit();
 
             $msg = "Payment of " . pi_money($amount) . " recorded. Invoice status is now '{$newInvStatus}'.";
-            if ($postingIssue) {
-                $msg .= " (General Ledger draft #{$jeDraftId} created for review: {$postingIssue})";
-            } else {
-                $msg .= " Posted to General Ledger (Dr Accounts Payable 2000 / Cr {$method}).";
-            }
+            $msg .= " Posted to General Ledger (Dr Accounts Payable / Cr {$method}).";
 
             pi_set_flash('success', $msg);
             header('Location: purchases.php');
@@ -1991,17 +2017,25 @@ if ($canRecordPayment) {
     $unpaidInvStmt = $pdo->query("
         SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.amount,
                COALESCE(NULLIF(inv.supplier_name, ''), NULLIF(po.supplier_name, ''), '—') AS display_supplier,
-               COALESCE(SUM(pay.amount), 0) AS total_paid,
-               (inv.amount - COALESCE(SUM(pay.amount), 0)) AS outstanding_balance
+               inv.status
         FROM supplier_invoices inv
         LEFT JOIN purchase_orders po ON po.id = inv.purchase_order_id
-        LEFT JOIN supplier_payments pay ON pay.invoice_id = inv.id
         WHERE inv.status != 'Cancelled'
-        GROUP BY inv.id
-        HAVING outstanding_balance > 0.009
         ORDER BY inv.invoice_date DESC, inv.id DESC
     ");
     $unpaidInvoices = $unpaidInvStmt->fetchAll(PDO::FETCH_ASSOC);
+    $eligibleInvoices = [];
+    foreach ($unpaidInvoices as $invoice) {
+        $invoice['total_paid'] = pi_invoice_paid_total($pdo, (int)$invoice['id']);
+        $invoice['outstanding_balance'] = max(0.0, (float)$invoice['amount'] - (float)$invoice['total_paid']);
+        if ((string)$invoice['status'] !== 'Cancelled') {
+            $invoice['status'] = pi_calculate_invoice_status((float)$invoice['amount'], (float)$invoice['total_paid']);
+        }
+        if ($invoice['outstanding_balance'] > 0.009) {
+            $eligibleInvoices[] = $invoice;
+        }
+    }
+    $unpaidInvoices = $eligibleInvoices;
 }
 
 // Active items for PO item selector
@@ -2049,7 +2083,7 @@ if ($canViewPurchaseFinancials) {
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261111_07">
+    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
 </head>
 <body class="purchases-page">

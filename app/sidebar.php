@@ -85,7 +85,7 @@ $menuItems = [
 ];
 ?>
 
-<aside class="sidebar">
+<aside class="sidebar" id="appSidebar" aria-label="Primary navigation">
     <div class="sidebar-brand">
         <div class="sidebar-logo">
             <img src="asset/logo/logo.png" alt="Katunggan Cove Resort logo">
@@ -97,7 +97,7 @@ $menuItems = [
         </div>
     </div>
 
-    <nav class="sidebar-navigation">
+    <nav class="sidebar-navigation" aria-label="Main navigation">
         <p class="sidebar-section-title">MAIN MENU</p>
 
         <?php foreach ($menuItems as $item): ?>
@@ -171,6 +171,7 @@ $menuItems = [
         </form>
     </div>
 </aside>
+<button type="button" class="sidebar-backdrop" id="sidebarBackdrop" aria-label="Close navigation" hidden></button>
 
 <!-- Save & Quit / Logout Confirmation Modal -->
 <div class="modal" id="saveQuitModal" role="dialog" aria-modal="true" aria-labelledby="saveQuitTitle" style="display:none;">

@@ -179,7 +179,8 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 /* Inventory catalog table follows the Purchase & Payables table styling. */
 .inventory-table-wrap {
     width: 100% !important;
-    overflow: visible !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
     border: 1px solid var(--border) !important;
     border-radius: 8px !important;
     background: #fff !important;
@@ -235,11 +236,13 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 
 #inventoryTable.inventory-catalog-table .col-stock {
     width: 18% !important;
+    padding-right: 20px !important;
     text-align: right !important;
 }
 
 #inventoryTable.inventory-catalog-table .col-stock-status {
     width: 14% !important;
+    padding-left: 18px !important;
 }
 
 #inventoryTable.inventory-catalog-table .col-actions {
@@ -310,11 +313,9 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 #inventoryTable td.table-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 6px;
-    flex-wrap: nowrap;
+    display: table-cell !important;
+    text-align: right !important;
+    vertical-align: middle !important;
     white-space: nowrap;
 }
 
@@ -1491,4 +1492,25 @@ td.table-actions {
     tfoot td, .excel-total-row td { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; border-top: 1.5pt solid #08306b !important; border-bottom: 3.5pt double #08306b !important; }
     thead { display: table-header-group !important; }
     tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+}
+
+@media (max-width: 1024px) {
+    .inventory-table-wrap {
+        max-width: 100%;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    #inventoryTable.inventory-catalog-table {
+        min-width: 720px !important;
+    }
+
+    .stock-movement-dialog,
+    .item-history-dialog {
+        width: 100% !important;
+        max-width: 100% !important;
+        max-height: calc(100vh - 20px);
+        max-height: calc(100dvh - 20px);
+    }
 }

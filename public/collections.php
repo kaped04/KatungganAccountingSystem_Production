@@ -2717,7 +2717,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261222_10">
+    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
 </head>
 <body class="collections-page">
 

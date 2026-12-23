@@ -1,4 +1,52 @@
 document.addEventListener('DOMContentLoaded', function () {
+    const sidebarToggle = document.getElementById('sidebarToggle');
+    const sidebar = document.getElementById('appSidebar');
+    const sidebarBackdrop = document.getElementById('sidebarBackdrop');
+    const mobileSidebarQuery = window.matchMedia('(max-width: 1024px)');
+
+    if (sidebarToggle && sidebar && sidebarBackdrop) {
+        function setSidebarOpen(open, returnFocus) {
+            const shouldOpen = open && mobileSidebarQuery.matches;
+            sidebar.classList.toggle('is-open', shouldOpen);
+            sidebarBackdrop.hidden = !shouldOpen;
+            sidebarToggle.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+            sidebarToggle.setAttribute('aria-label', shouldOpen ? 'Close navigation menu' : 'Open navigation menu');
+            document.body.classList.toggle('sidebar-open', shouldOpen);
+
+            if (shouldOpen) {
+                const firstLink = sidebar.querySelector('.sidebar-link');
+                if (firstLink) firstLink.focus();
+            } else if (returnFocus) {
+                sidebarToggle.focus();
+            }
+        }
+
+        sidebarToggle.addEventListener('click', function () {
+            setSidebarOpen(sidebarToggle.getAttribute('aria-expanded') !== 'true');
+        });
+        sidebarBackdrop.addEventListener('click', function () {
+            setSidebarOpen(false, true);
+        });
+        sidebar.addEventListener('click', function (event) {
+            if (event.target instanceof Element && event.target.closest('a.sidebar-link')) {
+                setSidebarOpen(false);
+            }
+        });
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && sidebarToggle.getAttribute('aria-expanded') === 'true') {
+                setSidebarOpen(false, true);
+            }
+        });
+        const closeOnDesktop = function (event) {
+            if (!event.matches) setSidebarOpen(false);
+        };
+        if (typeof mobileSidebarQuery.addEventListener === 'function') {
+            mobileSidebarQuery.addEventListener('change', closeOnDesktop);
+        } else {
+            mobileSidebarQuery.addListener(closeOnDesktop);
+        }
+    }
+
     const toggle = document.getElementById('sharedNotificationsToggle');
     const panel = document.getElementById('sharedNotificationsPanel');
     const wrapper = toggle?.closest('.shared-notifications');

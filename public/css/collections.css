@@ -2761,7 +2761,7 @@
             padding: 0;
         }
 
-        @media (max-width: 900px) {
+        @media (max-width: 1024px) {
             body.collections-page .register-breakdown-grid {
                 grid-template-columns: 1fr;
             }
@@ -3325,5 +3325,89 @@
 
             .daily-register-header {
                 align-items: flex-start;
+            }
+        }
+
+        @media (max-width: 1024px) {
+            .page-layout {
+                display: block;
+                min-width: 0;
+            }
+
+            .page-layout > .main-content {
+                width: 100%;
+                min-width: 0;
+                margin-left: 0;
+                padding: 0 20px 20px;
+            }
+
+            .shared-app-header {
+                margin: 0 -20px 18px;
+                padding: 8px 20px;
+            }
+
+            .main-content > *,
+            .main-content .page-header > *,
+            .main-content .header-actions {
+                min-width: 0;
+                max-width: 100%;
+            }
+
+            .main-content .header-actions {
+                flex-wrap: wrap;
+            }
+
+            .main-content .table-wrap {
+                width: 100%;
+                max-width: 100%;
+                overflow-x: auto;
+                -webkit-overflow-scrolling: touch;
+            }
+
+            .main-content input,
+            .main-content select,
+            .main-content textarea,
+            .main-content img,
+            .main-content canvas,
+            .main-content video {
+                max-width: 100%;
+            }
+
+            .modal {
+                padding: 10px;
+            }
+
+            .modal-dialog,
+            .modal-dialog.modal-wide,
+            .modal-dialog.modal-paper {
+                width: 100%;
+                max-width: 100%;
+                max-height: calc(100vh - 20px);
+                max-height: calc(100dvh - 20px);
+            }
+        }
+
+        @media (max-width: 620px) {
+            .page-layout > .main-content {
+                padding: 0 14px 14px;
+            }
+
+            .shared-app-header {
+                margin: 0 -14px 14px;
+                padding: 8px 14px;
+            }
+        }
+
+        @media (max-width: 430px) {
+            .page-layout > .main-content {
+                padding-right: 12px;
+                padding-left: 12px;
+            }
+
+            .shared-app-header {
+                margin-right: -12px;
+                margin-left: -12px;
+                padding-right: 12px;
+                padding-left: 12px;
             }
         }

@@ -526,47 +526,41 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $supDesc = trim((string)($receipt['supplier_name'] ?? ''));
         $paymentStatus = trim((string)($receipt['payment_status'] ?? ''));
 
-        if ($paymentStatus === 'Paid') {
-            // DIRECT PURCHASE ENTRY (Paid upon receiving):
-            // Debit: Inventory Asset (1200)
-            // Credit: Cash on Hand (1000), Bank Account (1010), or Online Clearing (1030)
-            $method = trim((string)($receipt['payment_method'] ?? 'Cash'));
-            $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method !== '' ? $method : 'Cash', 'ASSET', 'Asset');
-            $refDesc = !empty($receipt['payment_reference']) ? ' · Ref ' . $receipt['payment_reference'] : '';
+        if ($paymentStatus === 'Paid' || $paymentStatus === 'Unpaid') {
+            $amountPaid = round((float)($receipt['amount_paid'] ?? 0), 2);
+            if ($paymentStatus === 'Paid' && $amountPaid <= 0.009) {
+                $amountPaid = $totalValuedCost;
+            }
+            $amountPaid = min($totalValuedCost, max(0.0, $amountPaid));
+            $remainingPayable = round($totalValuedCost - $amountPaid, 2);
+            $lines = [[
+                'account_id' => (int)$inventory['account_id'],
+                'description' => 'Received inventory · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                'debit' => $totalValuedCost,
+                'credit' => 0.0,
+            ]];
 
-            $lines = [
-                [
-                    'account_id' => (int)$inventory['account_id'],
-                    'description' => 'Received inventory (Paid) · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-                    'debit' => $totalValuedCost,
-                    'credit' => 0.0,
-                ],
-                [
+            if ($amountPaid > 0.009) {
+                $method = trim((string)($receipt['payment_method'] ?? 'Cash')) ?: 'Cash';
+                $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method, 'ASSET', 'Asset');
+                $refDesc = !empty($receipt['payment_reference']) ? ' · Ref ' . $receipt['payment_reference'] : '';
+                $lines[] = [
                     'account_id' => (int)$paymentMapping['account_id'],
-                    'description' => 'Paid via ' . ($method ?: 'Cash') . ' · ' . $receipt['receipt_reference'] . $refDesc . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'description' => 'Paid via ' . $method . ' · ' . $receipt['receipt_reference'] . $refDesc . ($supDesc !== '' ? ' · ' . $supDesc : ''),
                     'debit' => 0.0,
-                    'credit' => $totalValuedCost,
-                ],
-            ];
-        } elseif ($paymentStatus === 'Unpaid') {
-            // UNPAID PURCHASE EXCEPTION (Received on account):
-            // Debit: Inventory Asset (1200)
-            // Credit: Accounts Payable (2000)
-            $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
-            $lines = [
-                [
-                    'account_id' => (int)$inventory['account_id'],
-                    'description' => 'Received inventory (Unpaid) · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-                    'debit' => $totalValuedCost,
-                    'credit' => 0.0,
-                ],
-                [
+                    'credit' => $amountPaid,
+                ];
+            }
+
+            if ($remainingPayable > 0.009) {
+                $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
+                $lines[] = [
                     'account_id' => (int)$ap['account_id'],
-                    'description' => 'Accounts Payable liability · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'description' => 'Accounts Payable · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
                     'debit' => 0.0,
-                    'credit' => $totalValuedCost,
-                ],
-            ];
+                    'credit' => $remainingPayable,
+                ];
+            }
         } else {
             // Legacy Option C GRNI Fallback (for older records without payment_status):
             $grni = gl_active_mapping($pdo, 'Purchases', 'Goods Receipt GRNI', 'LIABILITY', 'Liability');
@@ -603,7 +597,14 @@ function gl_source_lines(PDO $pdo, array $entry): array
         if ($invoiceAmount <= 0) throw new RuntimeException('The invoice amount must be greater than zero.');
 
         // Fetch invoice items
-        $siiStmt = $pdo->prepare('SELECT * FROM supplier_invoice_items WHERE invoice_id = ?');
+        $siiStmt = $pdo->prepare('
+            SELECT sii.*, sr.payment_status AS receipt_payment_status
+            FROM supplier_invoice_items sii
+            LEFT JOIN stock_receipt_items sri ON sri.id = sii.stock_receipt_item_id
+            LEFT JOIN stock_receipts sr ON sr.id = sri.receipt_id
+            WHERE sii.invoice_id = ?
+            ORDER BY sii.id
+        ');
         $siiStmt->execute([(int)$entry['source_id']]);
         $invoiceLines = $siiStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -612,68 +613,95 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $lines = [];
 
         if (!empty($invoiceLines)) {
-            // Option C: Multi-PO / Line-item matching with GRNI clearing & price variance
             $grni = gl_active_mapping($pdo, 'Purchases', 'GRNI Clearing', 'LIABILITY', 'Liability');
             $inventory = gl_active_mapping($pdo, 'Purchases', 'Inventory Recognition', 'ASSET', 'Asset');
             $varianceMapping = gl_active_mapping($pdo, 'Purchases', 'Inventory Price Variance', 'ASSET', 'Asset');
-
-            $totalGrniCleared = 0.0;
-            $totalVariance = 0.0;
+            $apLines = [];
+            $totalLineAmount = 0.0;
 
             foreach ($invoiceLines as $invLine) {
                 $grniAmt = round((float)$invLine['grni_cleared_amount'], 2);
-                $varAmt = round((float)$invLine['cost_adjustment_amount'], 2);
                 $lineTotal = round((float)$invLine['line_total'], 2);
+                $totalLineAmount += $lineTotal;
 
-                if ($grniAmt > 0) {
-                    $totalGrniCleared += $grniAmt;
+                if (!empty($invLine['stock_receipt_item_id'])) {
+                    if (($invLine['receipt_payment_status'] ?? null) === null) {
+                        if ($grniAmt > 0.009) {
+                            $lines[] = [
+                                'account_id' => (int)$grni['account_id'],
+                                'description' => 'GRNI Cleared · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                                'debit' => $grniAmt,
+                                'credit' => 0.0,
+                            ];
+                        }
+                        $adjustment = round($lineTotal - $grniAmt, 2);
+                        if (abs($adjustment) > 0.009) {
+                            $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
+                            $lines[] = [
+                                'account_id' => $targetAccId,
+                                'description' => 'Cost adjustment / variance · Inv ' . $source['invoice_number'],
+                                'debit' => max(0.0, $adjustment),
+                                'credit' => max(0.0, -$adjustment),
+                            ];
+                        }
+                        if ($lineTotal > 0.009) {
+                            $apLines[] = [
+                                'account_id' => (int)$ap['account_id'],
+                                'description' => 'Accounts Payable · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                                'debit' => 0.0,
+                                'credit' => $lineTotal,
+                            ];
+                        }
+                    } else {
+                        $adjustment = round($lineTotal - $grniAmt, 2);
+                        if (abs($adjustment) > 0.009) {
+                            $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
+                            $lines[] = [
+                                'account_id' => $targetAccId,
+                                'description' => 'Received inventory cost adjustment · Inv ' . $source['invoice_number'],
+                                'debit' => max(0.0, $adjustment),
+                                'credit' => max(0.0, -$adjustment),
+                            ];
+                            $apLines[] = [
+                                'account_id' => (int)$ap['account_id'],
+                                'description' => 'Accounts Payable adjustment · Inv ' . $source['invoice_number'],
+                                'debit' => max(0.0, -$adjustment),
+                                'credit' => max(0.0, $adjustment),
+                            ];
+                        }
+                    }
+                } elseif ($lineTotal > 0.009) {
+                    $lines[] = [
+                        'account_id' => (int)$inventory['account_id'],
+                        'description' => 'Inventory recognition · Inv ' . $source['invoice_number'],
+                        'debit' => $lineTotal,
+                        'credit' => 0.0,
+                    ];
+                    $apLines[] = [
+                        'account_id' => (int)$ap['account_id'],
+                        'description' => 'Accounts Payable · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
+                        'debit' => 0.0,
+                        'credit' => $lineTotal,
+                    ];
                 }
-
-                if (abs($varAmt) > 0.009) {
-                    $totalVariance += $varAmt;
-                } elseif ($grniAmt <= 0 && $lineTotal > 0) {
-                    // Direct charge or unreceived item
-                    $totalVariance += $lineTotal;
-                }
-            }
-            $totalGrniCleared = round($totalGrniCleared, 2);
-            $totalVariance = round($totalVariance, 2);
-
-            // Debits:
-            if ($totalGrniCleared > 0) {
-                $lines[] = [
-                    'account_id' => (int)$grni['account_id'],
-                    'description' => 'GRNI Cleared · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
-                    'debit' => $totalGrniCleared,
-                    'credit' => 0.0,
-                ];
             }
 
-            if ($totalVariance > 0.009) {
-                $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
+            $unallocatedAmount = round($invoiceAmount - $totalLineAmount, 2);
+            if (abs($unallocatedAmount) > 0.009) {
                 $lines[] = [
-                    'account_id' => $targetAccId,
-                    'description' => 'Cost adjustment / variance · Inv ' . $source['invoice_number'],
-                    'debit' => $totalVariance,
-                    'credit' => 0.0,
+                    'account_id' => (int)$inventory['account_id'],
+                    'description' => 'Unallocated invoice cost · Inv ' . $source['invoice_number'],
+                    'debit' => max(0.0, $unallocatedAmount),
+                    'credit' => max(0.0, -$unallocatedAmount),
                 ];
-            } elseif ($totalVariance < -0.009) {
-                $targetAccId = !empty($source['variance_account_id']) ? (int)$source['variance_account_id'] : (int)$varianceMapping['account_id'];
-                $lines[] = [
-                    'account_id' => $targetAccId,
-                    'description' => 'Cost reduction adjustment · Inv ' . $source['invoice_number'],
-                    'debit' => 0.0,
-                    'credit' => abs($totalVariance),
+                $apLines[] = [
+                    'account_id' => (int)$ap['account_id'],
+                    'description' => 'Accounts Payable adjustment · Inv ' . $source['invoice_number'],
+                    'debit' => max(0.0, -$unallocatedAmount),
+                    'credit' => max(0.0, $unallocatedAmount),
                 ];
             }
-
-            // Credit Accounts Payable for full invoice amount
-            $lines[] = [
-                'account_id' => (int)$ap['account_id'],
-                'description' => 'Accounts Payable · Inv ' . $source['invoice_number'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
-                'debit' => 0.0,
-                'credit' => $invoiceAmount,
-            ];
+            array_push($lines, ...$apLines);
         } else {
             // Fallback for legacy invoice without line items:
             $grniCleared = round((float)($source['total_grni_cleared'] ?? 0), 2);

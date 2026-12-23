@@ -312,7 +312,7 @@ try {
 }
 $allCategories=array_merge($opexCategories,$cosCategories);
 ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css"><link rel="stylesheet" href="css/collections.css?v=20261111_07"><link rel="stylesheet" href="css/expenses.css?v=20261124_01"></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=20261124_01"></head><body>
 <div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
 <div class="print-header" style="display: none;">
     <div class="print-brand">

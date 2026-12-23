@@ -322,7 +322,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 'unit' => ['unit', 'unitofmeasure'],
                 'initial_quantity' => ['initialquantity', 'openingquantity', 'openingstock', 'quantity'],
                 'reorder_level' => ['minimumstocklevel', 'minimumstock', 'reorderlevel'],
-                'remarks' => ['remarks', 'notes'],
             ];
             $headerIndexes = [];
             foreach ($rows[0] as $index => $header) {
@@ -379,15 +378,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $unitRaw = $values['unit'] ?? 'kg';
                 $initialQtyRaw = $values['initial_quantity'] ?? '0';
                 $reorderLevelRaw = $values['reorder_level'] ?? '0';
-                $remarks = $values['remarks'] ?? '';
                 if ($category === '') {
                     $category = 'Food & Kitchen Ingredients';
                 }
                 if (!in_array($category, $validCategories, true)) {
                     throw new RuntimeException("Unknown category '{$category}' on file row {$fileRowNumber}.");
                 }
-                if (mb_strlen($code, 'UTF-8') > 60 || mb_strlen($category, 'UTF-8') > 100 || mb_strlen($remarks, 'UTF-8') > 60000) {
-                    throw new RuntimeException("Item Code, Category, or Remarks is too long on file row {$fileRowNumber}.");
+                if (mb_strlen($code, 'UTF-8') > 60 || mb_strlen($category, 'UTF-8') > 100) {
+                    throw new RuntimeException("Item Code or Category is too long on file row {$fileRowNumber}.");
                 }
                 if (strcasecmp($unitRaw, 'other') === 0) {
                     throw new RuntimeException("Enter the actual unit (for example, bundle) instead of 'Other' on file row {$fileRowNumber}.");
@@ -429,7 +427,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     ':category' => $category,
                     ':unit' => $unit,
                     ':reorder_level' => $reorderLevel,
-                    ':remarks' => $remarks !== '' ? $remarks : null,
+                    ':remarks' => null,
                 ]);
                 $newItemId = (int)$pdo->lastInsertId();
                 if ($initialQty > 0.0001) {
@@ -848,14 +846,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $pdo->commit();
 
             $qtyFormatted = pi_qty($qty, $item['unit']);
-            $costFormatted = pi_money($totalCost);
 
             $msg = "Stock Out Successfully Recorded\n"
                  . "• Item: {$item['name']}\n"
                  . "• Quantity Deducted: {$qtyFormatted}\n"
-                 . "• Department: {$department}\n"
-                 . "• Total Stock-out Cost: {$costFormatted}\n"
-                 . "• Accounting: Not posted to Journal Entries";
+                 . "• Department: {$department}";
 
             pi_set_flash('success', $msg);
             header('Location: inventory.php');
@@ -1152,7 +1147,7 @@ if ($canEditInventory && !$isStaff) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Inventory Management | Katunggan Cove Resort</title>
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261111_07">
+    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css">
     <link rel="stylesheet" href="css/inventory.css?v=<?= filemtime(__DIR__ . '/css/inventory.css') ?>">
 </head>
@@ -1435,7 +1430,7 @@ if ($canEditInventory && !$isStaff) {
                     </div>
                     <div class="notice notice-info" style="margin-top:14px;">
                         <strong>Required column:</strong> Product Name<br>
-                        <strong>Optional columns:</strong> Item Code, Category, Unit, Initial Quantity, Minimum Stock Level, Remarks
+                        <strong>Optional columns:</strong> Item Code, Category, Unit, Initial Quantity, Minimum Stock Level
                     </div>
                     <p style="margin:12px 0 0;color:#64748b;font-size:13px;">
                         The first worksheet is read for .xlsx files. Categories must match an existing inventory category.

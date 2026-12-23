@@ -529,6 +529,16 @@ foreach ($allAccounts as $acc) {
 // ---------------------------------------------------------
 // Financial Reports Data Query
 // ---------------------------------------------------------
+$reportType = (string)($_GET['report_type'] ?? 'profit_loss');
+if (!in_array($reportType, ['profit_loss', 'trial_balance', 'balance_sheet', 'cash_flow'], true)) {
+    $reportType = 'profit_loss';
+}
+$reportTitle = match ($reportType) {
+    'trial_balance' => 'Trial Balance',
+    'balance_sheet' => 'Balance Sheet',
+    'cash_flow' => 'Cash Flow Statement',
+    default => 'Statement of Profit & Loss',
+};
 $reportPeriod = (string)($_GET['report_period'] ?? 'monthly');
 if (!in_array($reportPeriod, ['daily', 'monthly', 'custom'], true)) $reportPeriod = 'monthly';
 $today = date('Y-m-d');
@@ -870,11 +880,185 @@ $draftsQuery = $pdo->prepare("SELECT
 $draftsQuery->execute([$fromFR, $toFR, $fromFR, $toFR]);
 $unpostedCount = (int)$draftsQuery->fetchColumn();
 $complete = ($unpostedCount === 0 && $sourceReportIssueCount === 0);
+
+$trialBalanceQuery = $pdo->prepare("
+    SELECT c.id,c.account_code,c.account_name,c.account_type,c.normal_balance,
+        COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) AS debit_total,
+        COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.credit_amount ELSE 0 END),0) AS credit_total
+    FROM chart_of_accounts c
+    LEFT JOIN journal_entry_lines l ON l.account_id = c.id
+    LEFT JOIN journal_entries je ON je.id = l.journal_entry_id
+        AND je.status = 'Posted' AND je.entry_date <= ?
+    GROUP BY c.id
+    ORDER BY c.account_code
+");
+$trialBalanceQuery->execute([$toFR]);
+$trialBalanceRows = [];
+$trialBalanceDebit = 0.0;
+$trialBalanceCredit = 0.0;
+foreach ($trialBalanceQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    $netBalance = round((float)$row['debit_total'] - (float)$row['credit_total'], 2);
+    $row['debit_balance'] = max(0.0, $netBalance);
+    $row['credit_balance'] = max(0.0, -$netBalance);
+    if (abs($netBalance) > 0.009 || (float)$row['debit_total'] !== 0.0 || (float)$row['credit_total'] !== 0.0) {
+        $trialBalanceRows[] = $row;
+        $trialBalanceDebit += $row['debit_balance'];
+        $trialBalanceCredit += $row['credit_balance'];
+    }
+}
+$trialBalanceDebit = round($trialBalanceDebit, 2);
+$trialBalanceCredit = round($trialBalanceCredit, 2);
+
+$balanceSheetQuery = $pdo->prepare("
+    SELECT c.id,c.account_code,c.account_name,c.account_type,c.normal_balance,
+        COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) AS debit_total,
+        COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.credit_amount ELSE 0 END),0) AS credit_total
+    FROM chart_of_accounts c
+    LEFT JOIN journal_entry_lines l ON l.account_id = c.id
+    LEFT JOIN journal_entries je ON je.id = l.journal_entry_id
+        AND je.status = 'Posted' AND je.entry_date <= ?
+    WHERE c.account_type IN ('Asset','Liability','Equity')
+    GROUP BY c.id
+    ORDER BY c.account_type,c.account_code
+");
+$balanceSheetQuery->execute([$toFR]);
+$balanceSheetRows = ['Asset' => [], 'Liability' => [], 'Equity' => []];
+$balanceSheetTotals = ['Asset' => 0.0, 'Liability' => 0.0, 'Equity' => 0.0];
+foreach ($balanceSheetQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
+    $netDebit = (float)$row['debit_total'] - (float)$row['credit_total'];
+    $normalBalance = strtolower((string)$row['normal_balance']);
+    $row['balance'] = round($normalBalance === 'credit' ? -$netDebit : $netDebit, 2);
+    if (abs($row['balance']) > 0.009) {
+        $balanceSheetRows[$row['account_type']][] = $row;
+        $balanceSheetTotals[$row['account_type']] += $row['balance'];
+    }
+}
+$earningsQuery = $pdo->prepare("
+    SELECT
+        COALESCE(SUM(CASE WHEN c.report_group='Revenue' THEN l.credit_amount-l.debit_amount ELSE 0 END),0)
+        - COALESCE(SUM(CASE WHEN c.report_group IN ('COS','OPEX') THEN l.debit_amount-l.credit_amount ELSE 0 END),0) AS current_earnings
+    FROM journal_entry_lines l
+    JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND je.entry_date <= ?
+    JOIN chart_of_accounts c ON c.id=l.account_id
+    WHERE c.report_group IN ('Revenue','COS','OPEX')
+");
+$earningsQuery->execute([$toFR]);
+$currentEarnings = round((float)$earningsQuery->fetchColumn(), 2);
+$balanceSheetTotals['Equity'] = round($balanceSheetTotals['Equity'] + $currentEarnings, 2);
+$balanceSheetTotals['Asset'] = round($balanceSheetTotals['Asset'], 2);
+$balanceSheetTotals['Liability'] = round($balanceSheetTotals['Liability'], 2);
+$balanceSheetTotals['Equity'] = round($balanceSheetTotals['Equity'], 2);
+$balanceSheetDifference = round($balanceSheetTotals['Asset'] - $balanceSheetTotals['Liability'] - $balanceSheetTotals['Equity'], 2);
+
+$cashAccounts = $pdo->query("
+    SELECT id,account_code,account_name
+    FROM chart_of_accounts
+    WHERE account_type='Asset' AND account_code LIKE '10%'
+    ORDER BY account_code
+")->fetchAll(PDO::FETCH_ASSOC);
+$cashAccountIds = array_map(static function (array $account): int {
+    return (int)$account['id'];
+}, $cashAccounts);
+$cashflowOpening = 0.0;
+$cashflowClosing = 0.0;
+$cashflowNetChange = 0.0;
+$cashflowOperatingIn = 0.0;
+$cashflowOperatingOut = 0.0;
+$cashflowOther = 0.0;
+if ($cashAccountIds !== []) {
+    $cashMarks = implode(',', array_fill(0, count($cashAccountIds), '?'));
+    $cashBalanceSql = "
+        SELECT COALESCE(SUM(l.debit_amount-l.credit_amount),0)
+        FROM journal_entry_lines l
+        JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' %s
+        WHERE l.account_id IN ({$cashMarks}) %s
+    ";
+    $openingQuery = $pdo->prepare(sprintf($cashBalanceSql, 'AND je.entry_date < ?', ''));
+    $openingQuery->execute(array_merge([$fromFR], $cashAccountIds));
+    $cashflowOpening = round((float)$openingQuery->fetchColumn(), 2);
+    $closingQuery = $pdo->prepare(sprintf($cashBalanceSql, 'AND je.entry_date <= ?', ''));
+    $closingQuery->execute(array_merge([$toFR], $cashAccountIds));
+    $cashflowClosing = round((float)$closingQuery->fetchColumn(), 2);
+    $periodQuery = $pdo->prepare("
+        SELECT COALESCE(NULLIF(je.source_table,''),'manual') AS source_table,
+            SUM(l.debit_amount-l.credit_amount) AS net_cash
+        FROM journal_entry_lines l
+        JOIN journal_entries je ON je.id=l.journal_entry_id
+        WHERE je.status='Posted' AND je.entry_date BETWEEN ? AND ?
+            AND l.account_id IN ({$cashMarks})
+        GROUP BY COALESCE(NULLIF(je.source_table,''),'manual')
+    ");
+    $periodQuery->execute(array_merge([$fromFR, $toFR], $cashAccountIds));
+    $operatingSources = ['collections','guest_deposits','expenses','supplier_invoices','supplier_payments','stock_receipts'];
+    foreach ($periodQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $movement = round((float)$row['net_cash'], 2);
+        if (in_array((string)$row['source_table'], $operatingSources, true)) {
+            if ($movement >= 0) {
+                $cashflowOperatingIn += $movement;
+            } else {
+                $cashflowOperatingOut += abs($movement);
+            }
+        } else {
+            $cashflowOther += $movement;
+        }
+    }
+    $cashflowOperatingIn = round($cashflowOperatingIn, 2);
+    $cashflowOperatingOut = round($cashflowOperatingOut, 2);
+    $cashflowOther = round($cashflowOther, 2);
+    $cashflowNetChange = round($cashflowClosing - $cashflowOpening, 2);
+}
 $generatedAt = date('Y-m-d H:i:s');
 
 if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     auth_require_permission($pdo, 'Financial Reports', 'export');
     header('Content-Type: text/csv; charset=UTF-8');
+    if ($reportType !== 'profit_loss') {
+        $reportTitles = [
+            'trial_balance' => 'Trial_Balance',
+            'balance_sheet' => 'Balance_Sheet',
+            'cash_flow' => 'Cash_Flow',
+        ];
+        $reportFilePeriod = $reportType === 'cash_flow'
+            ? 'from_' . $fromFR . '_to_' . $toFR
+            : 'as_of_' . $toFR;
+        header('Content-Disposition: attachment; filename="Katunggan_' . $reportTitles[$reportType] . '_' . $reportFilePeriod . '.csv"');
+        $out = fopen('php://output', 'w');
+        fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
+        if ($reportType === 'trial_balance') {
+            fputcsv($out, ['Trial Balance as of ' . $toFR]);
+            fputcsv($out, ['Account Code', 'Account Name', 'Account Type', 'Debit Balance', 'Credit Balance']);
+            foreach ($trialBalanceRows as $row) {
+                fputcsv($out, [$row['account_code'], $row['account_name'], $row['account_type'], number_format($row['debit_balance'], 2, '.', ''), number_format($row['credit_balance'], 2, '.', '')]);
+            }
+            fputcsv($out, ['TOTAL', '', '', number_format($trialBalanceDebit, 2, '.', ''), number_format($trialBalanceCredit, 2, '.', '')]);
+        } elseif ($reportType === 'balance_sheet') {
+            fputcsv($out, ['Balance Sheet as of ' . $toFR]);
+            fputcsv($out, ['Section', 'Account Code', 'Account Name', 'Balance']);
+            foreach (['Asset' => 'Assets', 'Liability' => 'Liabilities', 'Equity' => 'Equity'] as $type => $label) {
+                fputcsv($out, [$label]);
+                foreach ($balanceSheetRows[$type] as $row) {
+                    fputcsv($out, [$label, $row['account_code'], $row['account_name'], number_format($row['balance'], 2, '.', '')]);
+                }
+                if ($type === 'Equity') {
+                    fputcsv($out, [$label, '', 'Unclosed earnings', number_format($currentEarnings, 2, '.', '')]);
+                }
+                fputcsv($out, ['Total ' . $label, '', '', number_format($balanceSheetTotals[$type], 2, '.', '')]);
+            }
+            fputcsv($out, ['Balance check (Assets - Liabilities - Equity)', '', '', number_format($balanceSheetDifference, 2, '.', '')]);
+        } else {
+            fputcsv($out, ['Cash Flow Statement', $fromFR . ' to ' . $toFR]);
+            fputcsv($out, ['Line Item', 'Amount']);
+            fputcsv($out, ['Operating cash inflows', number_format($cashflowOperatingIn, 2, '.', '')]);
+            fputcsv($out, ['Operating cash outflows', number_format($cashflowOperatingOut, 2, '.', '')]);
+            fputcsv($out, ['Net operating cash flow', number_format($cashflowOperatingIn - $cashflowOperatingOut, 2, '.', '')]);
+            fputcsv($out, ['Other / unclassified cash activity', number_format($cashflowOther, 2, '.', '')]);
+            fputcsv($out, ['Net change in cash and cash equivalents', number_format($cashflowNetChange, 2, '.', '')]);
+            fputcsv($out, ['Opening cash and cash equivalents', number_format($cashflowOpening, 2, '.', '')]);
+            fputcsv($out, ['Closing cash and cash equivalents', number_format($cashflowClosing, 2, '.', '')]);
+        }
+        fclose($out);
+        exit;
+    }
     header('Content-Disposition: attachment; filename="Katunggan_Profit_and_Loss_' . $fromFR . '_to_' . $toFR . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
@@ -938,7 +1122,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Accounting &amp; Financial Ledger | Katunggan Accounting</title>
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261111_09">
+    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/accounting.css?v=20261124_02">
 </head>
 <body>
@@ -950,12 +1134,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
         <div class="accounting-print-header">
             <h2>KATUNGGAN COVE RESORT</h2>
-            <h3><?= match($currentTab) {'chart-of-accounts'=>'CHART OF ACCOUNTS CATALOG','financial-reports'=>'STATEMENT OF PROFIT &amp; LOSS',default=>'GENERAL LEDGER AUDIT REPORT'} ?></h3>
+            <h3><?= $currentTab === 'chart-of-accounts' ? 'CHART OF ACCOUNTS CATALOG' : ($currentTab === 'financial-reports' ? gl_h(strtoupper($reportTitle)) : 'GENERAL LEDGER AUDIT REPORT') ?></h3>
             <div class="print-meta">
                 <span>Date: <strong><?= date('m-d-Y') ?></strong></span>
                 <?php if ($currentTab === 'financial-reports'): ?>
                     <span>Reporting Period: <strong><?= pi_date($fromFR) ?> &mdash; <?= pi_date($toFR) ?></strong></span>
-                    <span>Status: <strong><?= $complete ? 'Complete &amp; Reconciled' : 'Preliminary (Unposted Items Present)' ?></strong></span>
+                    <span>Status: <strong><?= $reportType === 'profit_loss' ? ($complete ? 'Complete &amp; Reconciled' : 'Preliminary (Unposted Items Present)') : 'Posted entries only' ?></strong></span>
                 <?php else: ?>
                     <span>Active Tab: <strong id="printActiveTab"><?= match($currentTab) {'chart-of-accounts'=>'Chart of Accounts',default=>'General Ledger'} ?></strong></span>
                 <?php endif; ?>
@@ -965,11 +1149,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <header class="page-header">
             <div>
                 <h1 class="page-title">Accounting Management</h1>
-                <p class="page-description">General ledger traceability, chart of accounts catalog, and managerial profit &amp; loss statements.</p>
+                <p class="page-description">General ledger traceability, chart of accounts, and financial statements based on posted accounting activity.</p>
             </div>
             <div class="header-actions" id="accountingHeaderActions">
-                <?php if ($canExportGL): ?>
+                <?php if ($canExportGL || $canExportCOA || $canExportReports): ?>
                     <a class="btn btn-secondary" id="exportCsvBtn" href="?export=gl_csv">Export CSV</a>
+                <?php endif; ?>
+                <?php if ($canViewGL || $canViewCOA || $canViewReports): ?>
                     <button type="button" class="btn btn-secondary" id="btnGlPrint">Print</button>
                 <?php endif; ?>
                 <?php if ($canAddCOA): ?>
@@ -1493,7 +1679,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <label>
                         Report type
                         <select name="report_type">
-                            <option value="profit_loss">Profit &amp; Loss (P&amp;L Statement)</option>
+                            <option value="profit_loss" <?= $reportType === 'profit_loss' ? 'selected' : '' ?>>Profit &amp; Loss (P&amp;L Statement)</option>
+                            <option value="trial_balance" <?= $reportType === 'trial_balance' ? 'selected' : '' ?>>Trial Balance</option>
+                            <option value="balance_sheet" <?= $reportType === 'balance_sheet' ? 'selected' : '' ?>>Balance Sheet</option>
+                            <option value="cash_flow" <?= $reportType === 'cash_flow' ? 'selected' : '' ?>>Cash Flow Statement</option>
                         </select>
                     </label>
                     <label>
@@ -1526,6 +1715,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </form>
             </section>
 
+            <?php if ($reportType === 'profit_loss'): ?>
             <!-- Financial Reports KPI Cards -->
             <div class="summary-grid" style="margin-bottom: 20px;">
                 <a href="#report-section-revenue" class="summary-card is-clickable js-report-jump" title="Click to view posted revenue breakdown">
@@ -1771,6 +1961,103 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         </tbody>
                     </table>
                 </div>
+            <?php endif; ?>
+            <?php elseif ($reportType === 'trial_balance'): ?>
+                <section class="report-paper-container financial-statement-print" style="margin-top: 18px;">
+                    <div class="report-header-banner">
+                        <div>
+                            <h2>Trial Balance</h2>
+                            <p>As of: <strong><?= pi_date($toFR) ?></strong> · Posted journal entries only</p>
+                        </div>
+                        <span class="status-pill <?= abs($trialBalanceDebit - $trialBalanceCredit) < 0.01 ? 'status-posted' : 'status-draft' ?>">
+                            <?= abs($trialBalanceDebit - $trialBalanceCredit) < 0.01 ? 'Balanced' : 'Out of Balance' ?>
+                        </span>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr><th>Account Code</th><th>Account Name</th><th>Type</th><th class="numeric">Debit Balance</th><th class="numeric">Credit Balance</th></tr></thead>
+                            <tbody>
+                                <?php foreach ($trialBalanceRows as $row): ?>
+                                    <tr>
+                                        <td><?= gl_h($row['account_code']) ?></td>
+                                        <td><?= gl_h($row['account_name']) ?></td>
+                                        <td><?= gl_h($row['account_type']) ?></td>
+                                        <td class="numeric"><?= $row['debit_balance'] > 0.009 ? gl_money($row['debit_balance']) : '—' ?></td>
+                                        <td class="numeric"><?= $row['credit_balance'] > 0.009 ? gl_money($row['credit_balance']) : '—' ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                                <?php if ($trialBalanceRows === []): ?>
+                                    <tr><td colspan="5" class="empty-state">No posted journal balances exist as of this date.</td></tr>
+                                <?php endif; ?>
+                            </tbody>
+                            <tfoot><tr><th colspan="3">Total</th><th class="numeric"><?= gl_money($trialBalanceDebit) ?></th><th class="numeric"><?= gl_money($trialBalanceCredit) ?></th></tr></tfoot>
+                        </table>
+                    </div>
+                </section>
+            <?php elseif ($reportType === 'balance_sheet'): ?>
+                <section class="report-paper-container financial-statement-print" style="margin-top: 18px;">
+                    <div class="report-header-banner">
+                        <div>
+                            <h2>Balance Sheet</h2>
+                            <p>As of: <strong><?= pi_date($toFR) ?></strong> · Posted journal entries only</p>
+                        </div>
+                        <span class="status-pill <?= abs($balanceSheetDifference) < 0.01 ? 'status-posted' : 'status-draft' ?>">
+                            <?= abs($balanceSheetDifference) < 0.01 ? 'Balanced' : 'Review Balance' ?>
+                        </span>
+                    </div>
+                    <p class="muted-text" style="margin: 0 0 12px;">Unclosed posted Profit &amp; Loss account balances are included in equity.</p>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr><th>Account</th><th class="numeric">Balance</th></tr></thead>
+                            <tbody>
+                                <tr><th colspan="2">Assets</th></tr>
+                                <?php foreach ($balanceSheetRows['Asset'] as $row): ?>
+                                    <tr><td><?= gl_h($row['account_code'] . ' · ' . $row['account_name']) ?></td><td class="numeric"><?= gl_money($row['balance']) ?></td></tr>
+                                <?php endforeach; ?>
+                                <tr><th>Total Assets</th><th class="numeric"><?= gl_money($balanceSheetTotals['Asset']) ?></th></tr>
+                                <tr><th colspan="2">Liabilities</th></tr>
+                                <?php foreach ($balanceSheetRows['Liability'] as $row): ?>
+                                    <tr><td><?= gl_h($row['account_code'] . ' · ' . $row['account_name']) ?></td><td class="numeric"><?= gl_money($row['balance']) ?></td></tr>
+                                <?php endforeach; ?>
+                                <tr><th>Total Liabilities</th><th class="numeric"><?= gl_money($balanceSheetTotals['Liability']) ?></th></tr>
+                                <tr><th colspan="2">Equity</th></tr>
+                                <?php foreach ($balanceSheetRows['Equity'] as $row): ?>
+                                    <tr><td><?= gl_h($row['account_code'] . ' · ' . $row['account_name']) ?></td><td class="numeric"><?= gl_money($row['balance']) ?></td></tr>
+                                <?php endforeach; ?>
+                                <tr><td>Unclosed earnings</td><td class="numeric"><?= gl_money($currentEarnings) ?></td></tr>
+                                <tr><th>Total Equity</th><th class="numeric"><?= gl_money($balanceSheetTotals['Equity']) ?></th></tr>
+                                <tr><th>Liabilities and Equity</th><th class="numeric"><?= gl_money($balanceSheetTotals['Liability'] + $balanceSheetTotals['Equity']) ?></th></tr>
+                                <tr><th>Balance Check (Assets − Liabilities − Equity)</th><th class="numeric"><?= gl_money($balanceSheetDifference) ?></th></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+            <?php else: ?>
+                <section class="report-paper-container financial-statement-print" style="margin-top: 18px;">
+                    <div class="report-header-banner">
+                        <div>
+                            <h2>Cash Flow Statement</h2>
+                            <p>Reporting Period: <strong><?= pi_date($fromFR) ?></strong> &mdash; <strong><?= pi_date($toFR) ?></strong></p>
+                        </div>
+                        <span class="status-pill status-posted">Posted entries only</span>
+                    </div>
+                    <p class="muted-text" style="margin: 0 0 12px;">Cash and cash equivalents are identified from active asset accounts with 10xx account codes. Receipt, supplier-payment, expense, collection, and guest-deposit entries are classified as operating activity; other posted sources are shown separately.</p>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr><th>Cash Flow</th><th class="numeric">Amount</th></tr></thead>
+                            <tbody>
+                                <tr><th colspan="2">Operating Activities</th></tr>
+                                <tr><td>Cash inflows</td><td class="numeric"><?= gl_money($cashflowOperatingIn) ?></td></tr>
+                                <tr><td>Cash outflows</td><td class="numeric"><?= gl_money($cashflowOperatingOut) ?></td></tr>
+                                <tr><th>Net Operating Cash Flow</th><th class="numeric"><?= gl_money($cashflowOperatingIn - $cashflowOperatingOut) ?></th></tr>
+                                <tr><td>Other / unclassified posted cash activity</td><td class="numeric"><?= gl_money($cashflowOther) ?></td></tr>
+                                <tr><th>Net Change in Cash and Cash Equivalents</th><th class="numeric"><?= gl_money($cashflowNetChange) ?></th></tr>
+                                <tr><td>Opening Cash and Cash Equivalents</td><td class="numeric"><?= gl_money($cashflowOpening) ?></td></tr>
+                                <tr><th>Closing Cash and Cash Equivalents</th><th class="numeric"><?= gl_money($cashflowClosing) ?></th></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
             <?php endif; ?>
         </div>
     </main>
@@ -2147,6 +2434,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
 <script>
 window.accountingReportConfig = {
+    financial: {
+        reportType: <?= json_encode($reportType) ?>,
+        reportTitle: <?= json_encode($reportTitle) ?>,
+        from: <?= json_encode($fromFR) ?>,
+        to: <?= json_encode($toFR) ?>,
+        periodText: <?= json_encode(pi_date($fromFR) . ' — ' . pi_date($toFR)) ?>
+    },
     pnl: {
         from: <?= json_encode($fromFR) ?>,
         to: <?= json_encode($toFR) ?>,
@@ -2177,8 +2471,24 @@ window.accountingReportConfig = {
     const exportCsvBtn = document.getElementById('exportCsvBtn');
     const openAddAccountBtn = document.getElementById('openAddAccountBtn');
     const printActiveTab = document.getElementById('printActiveTab');
+    const reportFilterForm = document.getElementById('frReportFilters');
     let selectedTab = <?= json_encode($currentTab) ?>;
-    if (exportCsvBtn && selectedTab === 'financial-reports') exportCsvBtn.href = '?export=fr_csv';
+
+    function updateFinancialReportExport() {
+        if (!exportCsvBtn || !reportFilterForm) return;
+        const params = new URLSearchParams(new FormData(reportFilterForm));
+        params.set('tab', 'financial-reports');
+        params.set('export', 'fr_csv');
+        exportCsvBtn.href = '?' + params.toString();
+    }
+
+    function selectedFinancialReportTitle() {
+        const reportSelect = reportFilterForm?.querySelector('[name="report_type"]');
+        return reportSelect?.selectedOptions?.[0]?.textContent?.trim() || 'Profit & Loss Statement';
+    }
+
+    if (selectedTab === 'financial-reports') updateFinancialReportExport();
+    reportFilterForm?.addEventListener('change', updateFinancialReportExport);
 
     function updatePill(btn) {
         if (!btn || !pill) return;
@@ -2202,6 +2512,7 @@ window.accountingReportConfig = {
         if (exportCsvBtn) {
             exportCsvBtn.href = targetTab === 'chart-of-accounts' ? '?export=coa_csv' :
                                (targetTab === 'financial-reports' ? '?export=fr_csv' : '?export=gl_csv');
+            if (targetTab === 'financial-reports') updateFinancialReportExport();
         }
 
         if (openAddAccountBtn) {
@@ -2214,7 +2525,7 @@ window.accountingReportConfig = {
 
         if (printActiveTab) {
             printActiveTab.textContent = targetTab === 'chart-of-accounts' ? 'Chart of Accounts' :
-                                        (targetTab === 'financial-reports' ? 'Profit & Loss Statement' : 'General Ledger');
+                                        (targetTab === 'financial-reports' ? selectedFinancialReportTitle() : 'General Ledger');
         }
 
         const url = new URL(window.location.href);
@@ -2543,6 +2854,24 @@ window.accountingReportConfig = {
         const cfg = window.accountingReportConfig || {};
 
         if (activeTab === 'financial-reports') {
+            const financialCfg = cfg.financial || {};
+            if (financialCfg.reportType && financialCfg.reportType !== 'profit_loss') {
+                const statementTable = document.querySelector('#pane-financial-reports .financial-statement-print table');
+                if (!statementTable) {
+                    alert('Financial statement table not found.');
+                    return null;
+                }
+                return {
+                    title: String(financialCfg.reportTitle || 'Financial Statement').toUpperCase(),
+                    subtitle: 'Posted Accounting Activity',
+                    period: financialCfg.reportType === 'balance_sheet' || financialCfg.reportType === 'trial_balance'
+                        ? 'As of ' + (financialCfg.to || 'report date')
+                        : financialCfg.periodText || 'All dates',
+                    filename: `Katunggan_${financialCfg.reportType}_${financialCfg.from || 'report'}_to_${financialCfg.to || 'date'}.pdf`,
+                    orientation: 'portrait',
+                    tableHtml: statementTable.outerHTML
+                };
+            }
             const pnlTable = document.querySelector('.pnl-print-only table');
             if (!pnlTable) {
                 alert('Financial report table not found.');

@@ -717,6 +717,8 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
             'invoice_date' => trim((string)($input['invoice_date'] ?? '')),
             'receipt_date' => trim((string)($input['receipt_date'] ?? '')),
             'remarks' => trim((string)($input['remarks'] ?? '')),
+            'amount_paid_raw' => trim((string)($input['amount_paid'] ?? '0')),
+            'payment_method' => trim((string)($input['payment_method'] ?? 'Cash')),
             'items' => [],
             'total_cost' => 0.0,
         ];
@@ -767,6 +769,24 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
         }
 
         if ($group['items'] === []) continue;
+        if ($group['amount_paid_raw'] === '') {
+            $group['amount_paid_raw'] = '0';
+        }
+        if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $group['amount_paid_raw']) !== 1 || !is_finite((float)$group['amount_paid_raw'])) {
+            throw new RuntimeException('Amount Paid must be a non-negative amount with up to two decimal places.');
+        }
+        $group['amount_paid'] = round((float)$group['amount_paid_raw'], 2);
+        if ($group['amount_paid'] > $group['total_cost'] + 0.009) {
+            throw new RuntimeException('Amount Paid cannot exceed the actual receipt group total.');
+        }
+        $allowedPaymentMethods = ['Cash', 'Card', 'Bank Transfer', 'Online', 'Check', 'Other'];
+        if (!in_array($group['payment_method'], $allowedPaymentMethods, true)) {
+            throw new RuntimeException('Choose a valid payment method for the receipt group.');
+        }
+        $group['payment_status'] = $group['total_cost'] > 0.009
+            && $group['amount_paid'] >= $group['total_cost'] - 0.009
+            ? 'Paid'
+            : 'Unpaid';
         if ($group['supplier_name'] === '' || mb_strlen($group['supplier_name']) > 180) {
             throw new RuntimeException('Enter an actual supplier/store name (180 characters or fewer) for every receipt group with received items.');
         }
@@ -824,7 +844,7 @@ function pi_record_receipt_groups(
             total_receipt_cost,cost_status,invoice_number,invoice_date,invoice_attachment,
             grni_status,payment_status,payment_method,payment_reference,payment_receipt_attachment,
             amount_paid,created_at
-        ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled','Paid','Cash',?,NULL,?,NOW())
+        ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled',?,?,?,NULL,?,NOW())
     ");
     $detailInsert = $pdo->prepare("
         INSERT INTO stock_receipt_items (
@@ -863,8 +883,10 @@ function pi_record_receipt_groups(
                 $group['invoice_number'] !== '' ? $group['invoice_number'] : null,
                 $group['invoice_date'],
                 $invoiceAttachment,
+                $group['payment_status'],
+                $group['payment_method'],
                 $paymentReference,
-                number_format((float)$group['total_cost'], 2, '.', ''),
+                number_format((float)$group['amount_paid'], 2, '.', ''),
             ]);
             $receiptId = (int)$pdo->lastInsertId();
             $references[] = $receiptReference;
@@ -933,7 +955,7 @@ function pi_record_receipt_groups(
                     "Goods Receipt {$receiptReference} · PO {$po['po_number']}",
                     $actorUser
                 );
-                gl_try_auto_post_source($pdo, $journalEntryId, $actorUser);
+                gl_post_source_entry($pdo, $journalEntryId, $actorUser, false);
                 $pdo->prepare('UPDATE stock_receipts SET journal_entry_id=? WHERE id=?')->execute([$journalEntryId, $receiptId]);
             }
 
@@ -1186,36 +1208,72 @@ function pi_update_po_status(PDO $pdo, int $poId): string
     return $newStatus;
 }
 
-/**
- * Re-calculate and update Supplier Invoice status based on valid payments
- */
-function pi_update_invoice_status(PDO $pdo, int $invoiceId): string
+/** Total invoice settlement from receipt-group payments and recorded supplier payments. */
+function pi_invoice_paid_total(PDO $pdo, int $invoiceId): float
 {
     $stmt = $pdo->prepare("
         SELECT
-            i.amount,
-            COALESCE(SUM(p.amount), 0) AS total_paid
+            COALESCE((
+                SELECT SUM(p.amount)
+                FROM supplier_payments p
+                WHERE p.invoice_id = i.id
+            ), 0) +
+            COALESCE((
+                SELECT SUM(
+                    CASE
+                        WHEN receipt_totals.receipt_cost > 0 THEN
+                            CASE
+                                WHEN sr.payment_status = 'Paid' AND COALESCE(sr.amount_paid, 0) <= 0
+                                    THEN receipt_totals.receipt_cost
+                                ELSE LEAST(GREATEST(sr.amount_paid, 0), receipt_totals.receipt_cost)
+                            END
+                            * LEAST(GREATEST(sii.grni_cleared_amount, 0), receipt_totals.receipt_cost)
+                            / receipt_totals.receipt_cost
+                        ELSE 0
+                    END
+                )
+                FROM supplier_invoice_items sii
+                JOIN stock_receipt_items sri ON sri.id = sii.stock_receipt_item_id
+                JOIN stock_receipts sr ON sr.id = sri.receipt_id
+                LEFT JOIN (
+                    SELECT receipt_id, SUM(COALESCE(total_cost, quantity_accepted * unit_cost, 0)) AS receipt_cost
+                    FROM stock_receipt_items
+                    GROUP BY receipt_id
+                ) receipt_totals ON receipt_totals.receipt_id = sr.id
+                WHERE sii.invoice_id = i.id
+            ), 0) AS total_paid
         FROM supplier_invoices i
-        LEFT JOIN supplier_payments p ON p.invoice_id = i.id
         WHERE i.id = ?
-        GROUP BY i.id
     ");
     $stmt->execute([$invoiceId]);
-    $inv = $stmt->fetch(PDO::FETCH_ASSOC);
+    return round((float)($stmt->fetchColumn() ?: 0), 2);
+}
 
-    if (!$inv) {
+function pi_calculate_invoice_status(float $amount, float $paid): string
+{
+    if ($paid >= $amount - 0.009) {
+        return 'Paid';
+    }
+    return $paid > 0.001 ? 'Partially Paid' : 'Unpaid';
+}
+
+function pi_update_invoice_status(PDO $pdo, int $invoiceId): string
+{
+    $stmt = $pdo->prepare('SELECT amount, status FROM supplier_invoices WHERE id = ?');
+    $stmt->execute([$invoiceId]);
+    $invoice = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$invoice) {
         return 'Unpaid';
     }
 
-    $amount = (float) $inv['amount'];
-    $paid = (float) $inv['total_paid'];
-
-    $status = 'Unpaid';
-    if ($paid >= $amount - 0.009) {
-        $status = 'Paid';
-    } elseif ($paid > 0.001) {
-        $status = 'Partially Paid';
+    if ((string)$invoice['status'] === 'Cancelled') {
+        return 'Cancelled';
     }
+
+    $amount = (float)$invoice['amount'];
+    $paid = pi_invoice_paid_total($pdo, $invoiceId);
+    $status = pi_calculate_invoice_status($amount, $paid);
 
     $update = $pdo->prepare("UPDATE supplier_invoices SET status = ?, updated_at = NOW() WHERE id = ?");
     $update->execute([$status, $invoiceId]);
