@@ -196,10 +196,9 @@ if (isset($_GET['api'])) {
                 $it['total_pending_excess'] = (float)($sriTot['total_pending_excess'] ?? 0);
                 $it['remaining_qty'] = null;
 
-                $isFullyReceived = $dbReceivedQty > 0.0001
-                    || ($ordered === null
-                        ? $cancelled > 0.0001
-                        : $cancelled >= $ordered - 0.0001);
+                $isFullyReceived = $ordered === null
+                    ? ($dbReceivedQty > 0.0001 || $cancelled > 0.0001)
+                    : ($dbReceivedQty + $cancelled >= $ordered - 0.0001);
                 $it['remaining_qty'] = $isFullyReceived || $ordered === null
                     ? null
                     : max(0.0, $ordered - $cancelled - $dbReceivedQty);
@@ -208,7 +207,9 @@ if (isset($_GET['api'])) {
                     $it['item_status'] = 'Received';
                     $it['is_received'] = true;
                 } else {
-                    $it['item_status'] = 'Pending';
+                    $it['item_status'] = $dbReceivedQty > 0.0001 || $cancelled > 0.0001
+                        ? 'Partially Received'
+                        : 'Pending';
                     $it['is_received'] = false;
                 }
 
@@ -734,224 +735,66 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         }
 
         // ==========================================
-        // 2. GOODS RECEIVING (Flexible Quantities, Per-Item Suppliers, Partial Receiving, Option C GRNI)
+        // 2. GOODS RECEIVING (Receipt Groups, Partial Quantities, Option C GRNI)
         // ==========================================
         if ($action === 'receive_items') {
-            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'po_id', FILTER_VALIDATE_INT);
-            $receiptDate = trim($_POST['receipt_date'] ?? date('Y-m-d H:i:s'));
-            $receiptNotes = trim($_POST['remarks'] ?? '');
-            $receiptKey = trim($_POST['receipt_key'] ?? '');
-            if ($receiptKey === '') $receiptKey = hash('sha256', $poId . '_' . microtime(true) . random_bytes(8));
-            $acceptedInputs = $_POST['accepted_qty'] ?? $_POST['delivered_qty'] ?? $_POST['receive_qty'] ?? [];
-            $confirmedCosts = $_POST['confirmed_cost'] ?? $_POST['total_cost'] ?? [];
-            $costStatusInputs = $_POST['cost_status'] ?? [];
-            $itemSuppliers = $_POST['item_suppliers'] ?? [];
-            $itemInvoiceNumbers = $_POST['item_invoice_numbers'] ?? [];
-            $itemRemarks = $_POST['item_remarks'] ?? [];
-
-            // Payment determination (Paid upon receiving by default)
-            $paymentStatusInput = trim($_POST['payment_status'] ?? 'Paid');
-            $paymentStatus = in_array($paymentStatusInput, ['Paid', 'Unpaid'], true) ? $paymentStatusInput : 'Paid';
-            $paymentMethod = null;
-            $paymentReference = null;
-            $paymentReceiptAttachment = null;
-            $amountPaid = 0.0;
-
-            if ($paymentStatus === 'Paid') {
-                $paymentMethodInput = trim($_POST['payment_method'] ?? 'Cash');
-                $allowedMethods = ['Cash', 'Bank Transfer', 'Online', 'Card', 'Check', 'Other'];
-                $paymentMethod = in_array($paymentMethodInput, $allowedMethods, true) ? $paymentMethodInput : 'Cash';
-                $paymentReference = trim($_POST['payment_reference'] ?? '');
-                if ($paymentReference === '') {
-                    $paymentReference = pi_generate_payment_reference($pdo);
-                }
-                $paymentReceiptAttachment = pi_handle_invoice_upload('payment_receipt_file');
-            }
-
-            // Optional invoice at receiving
-            $invoiceNumber = trim($_POST['invoice_number'] ?? '');
-            $invoiceDate = trim($_POST['invoice_date'] ?? date('Y-m-d'));
-            $invoiceAttachment = pi_handle_invoice_upload('invoice_file');
-
+            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT)
+                ?: filter_input(INPUT_POST, 'po_id', FILTER_VALIDATE_INT);
+            $transactionKey = trim((string)($_POST['receipt_key'] ?? ''));
             if (!$poId || $poId < 1) {
-                throw new RuntimeException('A valid Purchase Order is strictly required to receive goods.');
+                throw new RuntimeException('A valid Purchase Order is required to receive goods.');
+            }
+            if ($transactionKey === '' || strlen($transactionKey) > 100) {
+                throw new RuntimeException('The receiving form expired. Reload the Purchase Order and try again.');
             }
 
             $pdo->beginTransaction();
-
-            // Idempotency check: prevent duplicate submissions
-            if ($receiptKey !== '') {
-                $chkKey = $pdo->prepare("SELECT id FROM stock_receipts WHERE receipt_key = ?");
-                $chkKey->execute([$receiptKey]);
-                if ($chkKey->fetchColumn()) {
-                    $pdo->rollBack();
-                    pi_set_flash('info', 'This goods receipt was already recorded.');
-                    header('Location: purchases.php');
-                    exit;
-                }
-            }
-
-            // Pessimistic row locking on Purchase Order
-            $poStmt = $pdo->prepare("SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE");
+            $poStmt = $pdo->prepare('SELECT * FROM purchase_orders WHERE id=? FOR UPDATE');
             $poStmt->execute([$poId]);
-            $po = $poStmt->fetch();
-
+            $po = $poStmt->fetch(PDO::FETCH_ASSOC);
             if (!$po) {
                 throw new RuntimeException('Purchase Order not found. Goods cannot be received without a valid Purchase Order.');
             }
             if (in_array($po['status'], ['Cancelled', 'Closed', 'Rejected', 'Received', 'Fully Received', 'Completed'], true)) {
-                throw new RuntimeException("Cannot receive items for order with status '{$po['status']}'. All items have already been received or the order is finalized.");
+                throw new RuntimeException("Cannot receive items for order with status '{$po['status']}'. The order is finalized.");
             }
 
-            // Pessimistic row locking on Purchase Order Items
             $poiStmt = $pdo->prepare("
-                SELECT poi.*, ii.name AS item_name, ii.unit
+                SELECT poi.*,ii.name AS item_name,ii.unit,
+                    GREATEST(COALESCE(poi.quantity_received,0),(
+                        SELECT COALESCE(SUM(sri.quantity_received),0)
+                        FROM stock_receipt_items sri
+                        JOIN stock_receipts sr ON sr.id=sri.receipt_id
+                        WHERE sri.purchase_order_item_id=poi.id
+                            AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected','Cancelled'))
+                    )) AS actual_received
                 FROM purchase_order_items poi
-                JOIN inventory_items ii ON ii.id = poi.inventory_item_id
-                WHERE poi.purchase_order_id = ?
+                JOIN inventory_items ii ON ii.id=poi.inventory_item_id
+                WHERE poi.purchase_order_id=?
                 FOR UPDATE
             ");
             $poiStmt->execute([$poId]);
-            $existingPoi = $poiStmt->fetchAll(PDO::FETCH_ASSOC);
-
-            if (empty($existingPoi)) {
+            $poiMap = [];
+            foreach ($poiStmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+                $ordered = $item['quantity_ordered'] !== null ? (float)$item['quantity_ordered'] : null;
+                $cancelled = (float)($item['quantity_cancelled'] ?? 0);
+                $received = (float)$item['actual_received'];
+                $item['remaining_qty'] = $ordered === null
+                    ? ($received > 0.0001 || $cancelled > 0.0001 ? 0.0 : null)
+                    : max(0.0, $ordered - $cancelled - $received);
+                $poiMap[(int)$item['id']] = $item;
+            }
+            if ($poiMap === []) {
                 throw new RuntimeException('The selected Purchase Order has no items to receive.');
             }
 
-            $poiMap = [];
-            foreach ($existingPoi as $it) {
-                $poiMap[(int) $it['id']] = $it;
+            $submittedGroups = $_POST['receipt_groups'] ?? [];
+            if (!is_array($submittedGroups)) {
+                throw new RuntimeException('Invalid receipt-group submission. Review the form and try again.');
             }
-
-            $totalQtyAccepted = 0.0;
-            $itemsToProcess = [];
-            $totalReceiptCost = 0.0;
-            $hasAwaitingCost = false;
-            $hasValuedCost = false;
-
-            foreach ($acceptedInputs as $poiId => $val) {
-                $poiId = (int) $poiId;
-                $rawAccepted = trim((string)($val ?? ''));
-                if ($rawAccepted === '') continue;
-
-                if (!isset($poiMap[$poiId])) {
-                    if (is_numeric($rawAccepted) && (float)$rawAccepted > 0) {
-                        throw new RuntimeException("Received item #{$poiId} does not belong to Purchase Order {$po['po_number']}.");
-                    }
-                    continue;
-                }
-
-                if (!is_numeric($rawAccepted) || !is_finite((float)$rawAccepted)) {
-                    throw new RuntimeException('Received quantities must be valid numbers.');
-                }
-
-                $qty = (float) $rawAccepted;
-
-                if ($qty < 0) {
-                    throw new RuntimeException('Received quantities cannot be negative.');
-                }
-
-                if ($qty <= 0.00001) {
-                    continue;
-                }
-
-                $poi = $poiMap[$poiId];
-
-                // BACKEND PROTECTION: Reject receiving submissions for an item already marked Received
-                $alreadyReceived = (float)($poi['quantity_received'] ?? 0);
-                if ($alreadyReceived <= 0.0001) {
-                    $chkSri = $pdo->prepare("SELECT COALESCE(SUM(quantity_received), 0) FROM stock_receipt_items WHERE purchase_order_item_id = ?");
-                    $chkSri->execute([$poiId]);
-                    $alreadyReceived = (float)$chkSri->fetchColumn();
-                }
-
-                // Determine line-level store/supplier
-                $lineSupplier = trim($itemSuppliers[$poiId] ?? '');
-                if ($lineSupplier === '') {
-                    $lineSupplier = trim($_POST['supplier_name'] ?? '');
-                }
-                if ($lineSupplier === '') {
-                    throw new RuntimeException("Please enter the actual supplier for '{$poi['item_name']}' (or use the default actual supplier field).");
-                }
-
-                // Cost determination
-                $costRaw = isset($confirmedCosts[$poiId]) ? trim((string)$confirmedCosts[$poiId]) : '';
-                $itemCostSt = trim($costStatusInputs[$poiId] ?? '');
-                $lineTotalCost = null;
-                $lineUnitCost = null;
-
-                if ($costRaw !== '' && (!is_numeric($costRaw) || !is_finite((float)$costRaw))) {
-                    throw new RuntimeException("Total cost must be a valid number for item '{$poi['item_name']}'.");
-                }
-                if ($costRaw !== '' && is_numeric($costRaw)) {
-                    $lineTotalCost = (float)$costRaw;
-                    if ($lineTotalCost < 0) {
-                        throw new RuntimeException("Total cost cannot be negative for item '{$poi['item_name']}'.");
-                    }
-                    $lineUnitCost = $qty > 0 ? round($lineTotalCost / $qty, 4) : 0.0;
-                    if ($itemCostSt !== 'Estimated') {
-                        $itemCostSt = 'Valued';
-                    }
-                    $totalReceiptCost += $lineTotalCost;
-                    $hasValuedCost = true;
-                } else {
-                    $itemCostSt = ($itemCostSt === 'Estimated') ? 'Estimated' : 'Awaiting Cost';
-                    $hasAwaitingCost = true;
-                }
-
-                $lineRemarks = trim($itemRemarks[$poiId] ?? '');
-
-                $itemsToProcess[] = [
-                    'poi_id' => $poiId,
-                    'inventory_item_id' => (int) $poi['inventory_item_id'],
-                    'qty' => $qty,
-                    'line_remarks' => $lineRemarks !== '' ? $lineRemarks : null,
-                    'total_cost' => $lineTotalCost,
-                    'unit_cost' => $lineUnitCost,
-                    'cost_status' => $itemCostSt,
-                    'supplier_name' => $lineSupplier,
-                    'invoice_number' => trim($itemInvoiceNumbers[$poiId] ?? '') ?: $invoiceNumber,
-                    'item_name' => $poi['item_name'],
-                    'unit' => $poi['unit']
-                ];
-
-                $totalQtyAccepted += $qty;
-            }
-
-            if (empty($itemsToProcess) || $totalQtyAccepted <= 0) {
-                throw new RuntimeException('Please enter an actual received quantity greater than 0 for at least one item belonging to this Purchase Order.');
-            }
-
-            if ($paymentStatus === 'Paid') {
-            if (!$hasValuedCost) {
-                    throw new RuntimeException('Please enter the actual total purchase cost for received items when marking purchase as paid.');
-                }
-                $amountPaid = $totalReceiptCost;
-            } else {
-                $amountPaid = 0.0;
-                $paymentMethod = null;
-                $paymentReference = null;
-                $paymentReceiptAttachment = null;
-            }
-
-            $receiverIdentity = $currentUser['name'] . ' [' . $currentUser['role'] . ']';
-            $insReceipt = $pdo->prepare("
-                INSERT INTO stock_receipts (
-                    receipt_reference, purchase_order_id, receipt_date, received_by, remarks,
-                    has_excess, approval_status, receipt_key, is_direct_purchase, supplier_name,
-                    total_receipt_cost, cost_status, invoice_number, invoice_date, invoice_attachment,
-                    grni_status, payment_status, payment_method, payment_reference, payment_receipt_attachment,
-                    amount_paid, created_at
-                ) VALUES (
-                    :ref, :po_id, :rdate, :by, :rem,
-                    0, 'Received', :key, 0, :sup_name,
-                    :tot_cost, :cstatus, :inv_num, :inv_date, :inv_att,
-                    'Unbilled', :p_status, :p_method, :p_ref, :p_rec_att,
-                    :amt_paid, NOW()
-                )
-            ");
-            $receiptReferences = [];
-            $firstReceipt = true;
+            $groups = pi_prepare_receipt_groups($submittedGroups, $poiMap);
+            $paymentReference = trim((string)($_POST['payment_reference'] ?? ''));
+            if ($paymentReference === '') $paymentReference = pi_generate_payment_reference($pdo);
             $actorUser = [
                 'id' => (int)$currentUser['id'],
                 'username' => (string)$currentUser['username'],
@@ -959,142 +802,31 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 'role' => (string)$currentUser['role'],
                 'role_id' => (int)$currentUser['role_id'],
             ];
-
-            $insDetail = $pdo->prepare("
-                INSERT INTO stock_receipt_items (
-                    receipt_id, purchase_order_item_id, inventory_item_id, quantity_received,
-                    quantity_delivered, quantity_accepted, quantity_rejected, quantity_excess,
-                    quantity_pending_approval, approval_status, item_remarks, unit_cost, total_cost,
-                    cost_status, supplier_name, invoiced_quantity, invoiced_amount, grni_status, created_at
-                ) VALUES (
-                    :receipt_id, :poi_id, :item_id, :qty_rec,
-                    :delivered, :accepted, 0.000, 0.000,
-                    0.000, 'Approved', :item_rem, :cost, :tot_cost,
-                    :cost_status, :supplier_name, 0.000, 0.00, 'Unbilled', NOW()
-                )
-            ");
-
-            $updatePoi = $pdo->prepare("
-                UPDATE purchase_order_items
-                SET quantity_received = quantity_received + :qty,
-                    updated_at = NOW()
-                WHERE id = :id
-            ");
-
-            foreach ($itemsToProcess as $proc) {
-                $receiptRef = pi_generate_receipt_reference($pdo);
-                $groupReceiptKey = $firstReceipt ? $receiptKey : hash('sha256', $receiptKey . ':' . $proc['poi_id'] . ':' . $receiptRef);
-                $firstReceipt = false;
-                $itemHasCost = $proc['total_cost'] !== null;
-                $itemReceiptCostStatus = $itemHasCost ? 'Valued' : ($proc['cost_status'] === 'Estimated' ? 'Estimated' : 'Awaiting Cost');
-                $itemInvoiceNumber = $proc['invoice_number'];
-                $itemPaidAmount = $paymentStatus === 'Paid' && $itemHasCost ? (float)$proc['total_cost'] : 0.0;
-
-                $insReceipt->execute([
-                    ':ref' => $receiptRef,
-                    ':po_id' => $poId,
-                    ':rdate' => !empty($receiptDate) ? $receiptDate : date('Y-m-d H:i:s'),
-                    ':by' => $receiverIdentity,
-                    ':rem' => $receiptNotes !== '' ? $receiptNotes : 'Goods delivery received',
-                    ':key' => $groupReceiptKey,
-                    ':sup_name' => $proc['supplier_name'],
-                    ':tot_cost' => $itemHasCost ? $proc['total_cost'] : null,
-                    ':cstatus' => $itemReceiptCostStatus,
-                    ':inv_num' => $itemInvoiceNumber !== '' ? $itemInvoiceNumber : null,
-                    ':inv_date' => (!empty($invoiceDate) && $itemInvoiceNumber !== '') ? $invoiceDate : null,
-                    ':inv_att' => $invoiceAttachment,
-                    ':p_status' => $paymentStatus,
-                    ':p_method' => $paymentMethod,
-                    ':p_ref' => $paymentReference,
-                    ':p_rec_att' => $paymentReceiptAttachment,
-                    ':amt_paid' => $itemPaidAmount
-                ]);
-                $receiptId = (int)$pdo->lastInsertId();
-                $receiptReferences[] = $receiptRef;
-
-                $insDetail->execute([
-                    ':receipt_id' => $receiptId,
-                    ':poi_id' => $proc['poi_id'],
-                    ':item_id' => $proc['inventory_item_id'],
-                    ':qty_rec' => $proc['qty'],
-                    ':delivered' => $proc['qty'],
-                    ':accepted' => $proc['qty'],
-                    ':item_rem' => $proc['line_remarks'],
-                    ':cost' => $proc['unit_cost'],
-                    ':tot_cost' => $proc['total_cost'],
-                    ':cost_status' => $proc['cost_status'],
-                    ':supplier_name' => $proc['supplier_name']
-                ]);
-
-                // Update purchase order item quantity received (strictly actual received quantity)
-                $updatePoi->execute([
-                    ':qty' => $proc['qty'],
-                    ':id' => $proc['poi_id']
-                ]);
-
-                // Increment Inventory Stock strictly by actual received quantity
-                pi_record_stock_movement(
-                    $pdo,
-                    $proc['inventory_item_id'],
-                    'purchase_received',
-                    $proc['qty'],
-                    0.000,
-                    "PO Delivery Received ({$po['po_number']})",
-                    $receiptRef,
-                    $poId,
-                    $receiptId,
-                    $currentUser['name'] . ' [' . $currentUser['role'] . ']',
-                    $proc['line_remarks'] ?: ($receiptNotes !== '' ? $receiptNotes : null),
-                    null,
-                    $proc['unit_cost'],
-                    $proc['total_cost']
-                );
-
-                // Update moving average cost in inventory_items
-                if ($proc['unit_cost'] !== null && $proc['unit_cost'] > 0) {
-                    pi_update_item_cost_average($pdo, $proc['inventory_item_id'], $proc['qty'], $proc['total_cost'], $proc['supplier_name']);
-                } else {
-                    $pdo->prepare("
-                        UPDATE inventory_items
-                        SET last_purchased_date = CURDATE(),
-                            last_purchased_supplier = COALESCE(:sup, last_purchased_supplier),
-                            updated_at = NOW()
-                        WHERE id = :id
-                    ")->execute([
-                        ':sup' => $proc['supplier_name'],
-                        ':id' => $proc['inventory_item_id']
-                    ]);
-                }
-
-                if ($itemHasCost && (float)$proc['total_cost'] > 0) {
-                    $entryDate = !empty($receiptDate) ? substr($receiptDate, 0, 10) : date('Y-m-d');
-                    $jeDraftId = gl_create_source_draft($pdo, 'stock_receipts', $receiptId, $entryDate, "Goods Receipt {$receiptRef} · PO {$po['po_number']}", $actorUser);
-                    gl_try_auto_post_source($pdo, $jeDraftId, $actorUser);
-                    $pdo->prepare("UPDATE stock_receipts SET journal_entry_id = ? WHERE id = ?")->execute([$jeDraftId, $receiptId]);
-                }
-
-                pi_audit($pdo, 'Goods Received', 'stock_receipts', $receiptId, [
-                    'po_number' => $po['po_number'],
-                    'receipt_reference' => $receiptRef,
-                    'supplier_name' => $proc['supplier_name'],
-                    'invoice_number' => $itemInvoiceNumber,
-                    'items_count' => 1,
-                    'total_cost' => $proc['total_cost'],
-                    'cost_status' => $itemReceiptCostStatus
-                ]);
+            $result = pi_record_receipt_groups(
+                $pdo,
+                (int)$poId,
+                $po,
+                $groups,
+                $transactionKey,
+                $currentUser,
+                $actorUser,
+                $paymentReference
+            );
+            if ($result['duplicate']) {
+                $pdo->rollBack();
+                pi_set_flash('info', 'This goods receipt transaction was already recorded.');
+                header('Location: purchases.php');
+                exit;
             }
-
-            // Update PO Status independently: 'Received' if all PO items fulfilled, otherwise 'Partially Received' or 'Pending'
-            $newPoStatus = pi_update_po_status($pdo, $poId);
 
             $pdo->commit();
-
-            if ($newPoStatus === 'Received') {
-                $successMsg = "The received items have been recorded in " . count($receiptReferences) . " supplier-specific receipt(s), and all items on Purchase Order {$po['po_number']} are now fulfilled.";
+            $receiptCount = count($result['receipt_references']);
+            $successMsg = "The received items were recorded in {$receiptCount} receipt group(s).";
+            if ($result['po_status'] === 'Received') {
+                $successMsg .= " All items on Purchase Order {$po['po_number']} are fulfilled.";
             } else {
-                $successMsg = "The received items have been recorded in " . count($receiptReferences) . " supplier-specific receipt(s). Purchase Order {$po['po_number']} remains partially received for remaining items.";
+                $successMsg .= " Purchase Order {$po['po_number']} remains open for its unreceived quantities.";
             }
-
             pi_set_flash('success', $successMsg);
             header('Location: purchases.php');
             exit;
@@ -1958,20 +1690,20 @@ if (!in_array($activeTab, ['all', 'pending', 'cancelled'], true)) $activeTab = '
 $search = trim($_GET['search'] ?? '');
 
 $pendingItemCondition = static function (string $itemAlias): string {
-    return "COALESCE({$itemAlias}.quantity_received, 0) <= 0.0001
-        AND NOT EXISTS (
-            SELECT 1
-            FROM stock_receipt_items received_sri
-            JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
-            WHERE received_sri.purchase_order_item_id = {$itemAlias}.id
-                AND received_sri.quantity_received > 0.0001
-                AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled'))
-        )
-        AND (
-            ({$itemAlias}.quantity_ordered IS NULL AND COALESCE({$itemAlias}.quantity_cancelled, 0) <= 0.0001)
-            OR ({$itemAlias}.quantity_ordered IS NOT NULL
-                AND COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
-        )";
+    $validReceived = "(SELECT COALESCE(SUM(received_sri.quantity_received), 0)
+        FROM stock_receipt_items received_sri
+        JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
+        WHERE received_sri.purchase_order_item_id = {$itemAlias}.id
+            AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled')))";
+    $received = "GREATEST(COALESCE({$itemAlias}.quantity_received, 0), {$validReceived})";
+    return "(
+        ({$itemAlias}.quantity_ordered IS NULL
+            AND {$received} <= 0.0001
+            AND COALESCE({$itemAlias}.quantity_cancelled, 0) <= 0.0001)
+        OR
+        ({$itemAlias}.quantity_ordered IS NOT NULL
+            AND {$received} + COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
+    )";
 };
 $pendingOrderItemCondition = $pendingItemCondition('poi');
 $pendingPendingItemCondition = $pendingItemCondition('pending_poi');
@@ -2522,7 +2254,7 @@ if ($canViewPurchaseFinancials) {
 </div>
 
 <!-- ========================================================================= -->
-<!-- SECTION 9: STREAMLINED "RECEIVE ITEMS" MODAL                              -->
+<!-- SECTION 9: RECEIPT-GROUP GOODS RECEIVING MODAL                            -->
 <!-- ========================================================================= -->
 <div class="modal" id="receiveItemsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">
@@ -2535,7 +2267,7 @@ if ($canViewPurchaseFinancials) {
             <div class="modal-header">
                 <div>
                     <h2>Receive Items</h2>
-                    <p>Enter the accepted quantity, actual line costs, and store/supplier to add to inventory.</p>
+                    <p>Group received items by the supplier and invoice they came from.</p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -2547,18 +2279,9 @@ if ($canViewPurchaseFinancials) {
                             <span class="rcv-header-label">Purchase Order:</span>
                             <strong id="rcvPoNumberDisplay">-</strong>
                         </div>
-                        <div class="rcv-header-item rcv-supplier-header-item">
-                            <div>
-                                <label class="rcv-header-label" for="rcvActualSupplier">Actual Supplier / Store Name:</label>
-                                <input type="text" id="rcvActualSupplier" name="supplier_name" placeholder="Enter actual supplier" style="max-width: 220px;">
-                            </div>
-                            <div class="rcv-supplier-live-display" aria-live="polite">
-                                Store / Supplier Name: <strong id="rcvActualSupplierDisplay">—</strong>
-                            </div>
-                        </div>
                         <div class="rcv-header-item">
-                            <span class="rcv-header-label">Date:</span>
-                            <span id="rcvDateDisplay">-</span>
+                            <span class="rcv-header-label">Receiving Transaction Date:</span>
+                            <span id="rcvDateDisplay"><?= date('M j, Y g:i A') ?></span>
                         </div>
                         <div class="rcv-header-item rcv-header-receiver">
                             <span class="rcv-header-label">Receiver:</span>
@@ -2568,70 +2291,20 @@ if ($canViewPurchaseFinancials) {
                 </div>
 
                 <div id="rcvNoticeBanner" style="display: none;"></div>
-                <div class="table-wrap">
-                    <table class="data-table" id="receiveModalTable">
-                        <thead>
-                            <tr>
-                                <th style="width: 18%;">Item</th>
-                                <th style="width: 10%; text-align: center;">Status</th>
-                                <th style="width: 11%; text-align: center;">Qty Ordered</th>
-                                <th style="width: 13%; text-align: center;">Received This Transaction</th>
-                                <th style="width: 13%; text-align: center;">Total Cost (₱)</th>
-                                <th style="width: 19%;">Actual Supplier (per item)</th>
-                                <th style="width: 16%;">Invoice / Receipt # (per item)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="receiveModalTableBody">
-                            <!-- Populated dynamically via JS -->
-                        </tbody>
-                    </table>
+                <div class="rcv-groups-heading">
+                    <div>
+                        <h3>Receipt Groups</h3>
+                        <p>Each group represents one supplier receipt or invoice. Unselected items remain available for the next group or receiving transaction.</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn">+ Add Another Supplier / Receipt</button>
                 </div>
-
-                <!-- Reorganized Invoice / Receipt Details: Collapsible panel, open by default, optional -->
-                <details class="rcv-invoice-panel" id="rcvInvoiceDetailsPanel" open>
-                    <summary class="rcv-invoice-summary">
-                        <span class="rcv-invoice-summary-title">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                            Invoice / Receipt Details
-                        </span>
-                        <span class="rcv-optional-pill">Optional</span>
-                    </summary>
-                    <div class="rcv-invoice-content">
-                        <div class="form-grid-2">
-                            <div class="filter-field">
-                                <label for="rcvInvNum">Default Invoice / Receipt # <small class="text-muted">(Optional; item values override)</small></label>
-                                <input type="text" id="rcvInvNum" name="invoice_number" placeholder="e.g. SI-10293">
-                            </div>
-                            <div class="filter-field">
-                                <label for="rcvInvDate">Invoice Date <small class="text-muted">(Optional)</small></label>
-                                <input type="date" id="rcvInvDate" name="invoice_date" value="<?= date('Y-m-d') ?>">
-                            </div>
-                        </div>
-                        <div class="filter-field" style="margin-top: 10px;">
-                            <label for="rcvInvFile">Upload Receipt / Invoice Scan <small class="text-muted">(PDF, JPG, PNG, WEBP &bull; Max 5MB &bull; Optional)</small></label>
-                            <input type="file" id="rcvInvFile" name="invoice_file" accept=".pdf,.jpg,.jpeg,.png,.webp">
-                        </div>
-                    </div>
-                </details>
-
-                <!-- Repositioned Remarks & Receipt Date below Invoice section -->
-                <div class="form-grid-2" style="margin-top: 14px;">
-                    <div class="filter-field">
-                        <label for="rcvReceiptDate">Receipt Date &amp; Time</label>
-                        <input type="datetime-local" id="rcvReceiptDate" name="receipt_date" value="<?= date('Y-m-d\TH:i') ?>">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="rcvRemarks">Remarks <small class="text-muted">(Optional)</small></label>
-                        <input type="text" id="rcvRemarks" name="remarks" placeholder="Optional receiving remarks...">
-                    </div>
-                </div>
-
+                <div id="receiptGroupsContainer" class="rcv-groups-container"></div>
+                <div class="rcv-overall-total">Overall receiving total <strong id="rcvOverallTotal">₱0.00</strong></div>
             </div>
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary" id="confirmReceiptBtn">Confirm Goods Receipt</button>
+                <button type="submit" class="btn btn-primary" id="confirmReceiptBtn" disabled>Confirm Goods Receipt</button>
             </div>
         </form>
     </div>
@@ -2996,7 +2669,6 @@ if ($canViewPurchaseFinancials) {
         <div class="modal-header">
             <div>
                 <h2>Purchase Order Details</h2>
-                <p><?= $canViewPurchaseFinancials ? 'Complete record of order items, receipts, and payables.' : 'Purchase order items and delivery receipt details.' ?></p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
@@ -3006,6 +2678,7 @@ if ($canViewPurchaseFinancials) {
         </div>
 
         <div class="modal-footer">
+            <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
             <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
         </div>
     </div>

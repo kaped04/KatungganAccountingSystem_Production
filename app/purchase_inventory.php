@@ -297,7 +297,7 @@ function pi_get_current_stock(PDO $pdo, int $itemId): float
 {
     $stmt = $pdo->prepare("
         SELECT COALESCE(SUM(
-            CASE 
+            CASE
                 WHEN movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN quantity_added
                 WHEN movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -quantity_removed
                 WHEN movement_type = 'Reversal' THEN (quantity_added - quantity_removed)
@@ -566,10 +566,10 @@ function pi_generate_po_number(PDO $pdo): string
     $prefix = "PO-{$year}-";
 
     $stmt = $pdo->prepare("
-        SELECT po_number 
-        FROM purchase_orders 
-        WHERE po_number LIKE :prefix 
-        ORDER BY id DESC 
+        SELECT po_number
+        FROM purchase_orders
+        WHERE po_number LIKE :prefix
+        ORDER BY id DESC
         LIMIT 1
     ");
     $stmt->execute([':prefix' => "{$prefix}%"]);
@@ -600,10 +600,10 @@ function pi_generate_receipt_reference(PDO $pdo): string
     $prefix = "RCV-{$year}-";
 
     $stmt = $pdo->prepare("
-        SELECT receipt_reference 
-        FROM stock_receipts 
-        WHERE receipt_reference LIKE :prefix 
-        ORDER BY id DESC 
+        SELECT receipt_reference
+        FROM stock_receipts
+        WHERE receipt_reference LIKE :prefix
+        ORDER BY id DESC
         LIMIT 1
     ");
     $stmt->execute([':prefix' => "{$prefix}%"]);
@@ -628,10 +628,10 @@ function pi_generate_payment_reference(PDO $pdo): string
     $prefix = "PMT-{$year}-";
 
     $stmt = $pdo->prepare("
-        SELECT payment_reference 
-        FROM supplier_payments 
-        WHERE payment_reference LIKE :prefix 
-        ORDER BY id DESC 
+        SELECT payment_reference
+        FROM supplier_payments
+        WHERE payment_reference LIKE :prefix
+        ORDER BY id DESC
         LIMIT 1
     ");
     $stmt->execute([':prefix' => "{$prefix}%"]);
@@ -656,10 +656,10 @@ function pi_generate_resolution_reference(PDO $pdo): string
     $prefix = "RES-{$year}-";
 
     $stmt = $pdo->prepare("
-        SELECT resolution_reference 
-        FROM grni_resolutions 
-        WHERE resolution_reference LIKE :prefix 
-        ORDER BY id DESC 
+        SELECT resolution_reference
+        FROM grni_resolutions
+        WHERE resolution_reference LIKE :prefix
+        ORDER BY id DESC
         LIMIT 1
     ");
     $stmt->execute([':prefix' => "{$prefix}%"]);
@@ -677,15 +677,296 @@ function pi_generate_resolution_reference(PDO $pdo): string
 
 /**
  * Validate and securely store an uploaded invoice attachment.
+ * Validate and normalize receipt groups against the locked PO item set.
+ */
+function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
+{
+    $groups = [];
+    $assignedItems = [];
+
+    foreach ($submittedGroups as $groupKey => $input) {
+        $groupKey = (string)$groupKey;
+        if (preg_match('/^[A-Za-z0-9_-]{1,40}$/', $groupKey) !== 1 || !is_array($input)) {
+            throw new RuntimeException('Invalid receipt group. Reload the Receive Items form and try again.');
+        }
+
+        $itemsInput = $input['items'] ?? [];
+        if (!is_array($itemsInput)) {
+            throw new RuntimeException('Invalid item assignment in a receipt group.');
+        }
+
+        $group = [
+            'group_key' => $groupKey,
+            'supplier_name' => trim((string)($input['supplier_name'] ?? '')),
+            'invoice_number' => trim((string)($input['invoice_number'] ?? '')),
+            'invoice_date' => trim((string)($input['invoice_date'] ?? '')),
+            'receipt_date' => trim((string)($input['receipt_date'] ?? '')),
+            'remarks' => trim((string)($input['remarks'] ?? '')),
+            'items' => [],
+            'total_cost' => 0.0,
+        ];
+
+        foreach ($itemsInput as $poiIdRaw => $itemInput) {
+            $poiId = filter_var($poiIdRaw, FILTER_VALIDATE_INT);
+            if (!$poiId || !isset($poiMap[$poiId]) || !is_array($itemInput)) {
+                throw new RuntimeException('A receipt group contains an item that does not belong to this Purchase Order.');
+            }
+            if (isset($assignedItems[$poiId])) {
+                throw new RuntimeException('A PO item cannot be assigned to more than one receipt group.');
+            }
+            $assignedItems[$poiId] = $groupKey;
+
+            $quantityRaw = trim((string)($itemInput['quantity'] ?? ''));
+            if ($quantityRaw === '') continue;
+            if (preg_match('/^\d{1,11}(?:\.\d{1,3})?$/', $quantityRaw) !== 1 || !is_finite((float)$quantityRaw)) {
+                throw new RuntimeException('Received quantities must be positive numbers with up to three decimal places.');
+            }
+            $quantity = (float)$quantityRaw;
+            if ($quantity <= 0.00001) continue;
+
+            $poi = $poiMap[$poiId];
+            $remaining = $poi['remaining_qty'] ?? null;
+            if ($remaining !== null && $quantity > (float)$remaining + 0.0001) {
+                throw new RuntimeException(
+                    "Received quantity for '{$poi['item_name']}' exceeds the remaining PO quantity of "
+                    . number_format((float)$remaining, 3, '.', '') . '.'
+                );
+            }
+
+            $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
+            if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
+                throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");
+            }
+            $totalCost = round((float)$costRaw, 2);
+
+            $group['items'][] = [
+                'poi_id' => $poiId,
+                'inventory_item_id' => (int)$poi['inventory_item_id'],
+                'item_name' => (string)$poi['item_name'],
+                'unit' => (string)$poi['unit'],
+                'quantity' => round($quantity, 3),
+                'total_cost' => $totalCost,
+                'unit_cost' => round($totalCost / $quantity, 4),
+            ];
+            $group['total_cost'] = round($group['total_cost'] + $totalCost, 2);
+        }
+
+        if ($group['items'] === []) continue;
+        if ($group['supplier_name'] === '' || mb_strlen($group['supplier_name']) > 180) {
+            throw new RuntimeException('Enter an actual supplier/store name (180 characters or fewer) for every receipt group with received items.');
+        }
+        if (mb_strlen($group['invoice_number']) > 100) {
+            throw new RuntimeException('Invoice / Receipt Number must be 100 characters or fewer.');
+        }
+        if ($group['invoice_date'] !== '') {
+            $invoiceDate = DateTime::createFromFormat('!Y-m-d', $group['invoice_date']);
+            if (!$invoiceDate || $invoiceDate->format('Y-m-d') !== $group['invoice_date']) {
+                throw new RuntimeException('Choose a valid Invoice Date.');
+            }
+        } else {
+            $group['invoice_date'] = null;
+        }
+
+        $receiptDate = DateTime::createFromFormat('Y-m-d\TH:i', $group['receipt_date']);
+        if (!$receiptDate || $receiptDate->format('Y-m-d\TH:i') !== $group['receipt_date']) {
+            throw new RuntimeException('Choose a valid Receipt Date & Time for every receipt group with received items.');
+        }
+        $group['receipt_date'] = $receiptDate->format('Y-m-d H:i:s');
+        $groups[] = $group;
+    }
+
+    if ($groups === []) {
+        throw new RuntimeException('Assign at least one PO item to a receipt group and enter its received quantity.');
+    }
+
+    return $groups;
+}
+
+function pi_record_receipt_groups(
+    PDO $pdo,
+    int $poId,
+    array $po,
+    array $groups,
+    string $transactionKey,
+    array $currentUser,
+    array $actorUser,
+    string $paymentReference
+): array {
+    $receiptKeys = [];
+    foreach ($groups as $group) {
+        $receiptKeys[] = hash('sha256', $transactionKey . ':' . $group['group_key']);
+    }
+
+    $marks = implode(',', array_fill(0, count($receiptKeys), '?'));
+    $duplicateCheck = $pdo->prepare("SELECT receipt_key FROM stock_receipts WHERE receipt_key IN ({$marks}) LIMIT 1");
+    $duplicateCheck->execute($receiptKeys);
+    if ($duplicateCheck->fetchColumn() !== false) return ['duplicate' => true, 'receipt_references' => [], 'po_status' => (string)$po['status']];
+
+    $receiptInsert = $pdo->prepare("
+        INSERT INTO stock_receipts (
+            receipt_reference,purchase_order_id,receipt_date,received_by,remarks,
+            has_excess,approval_status,receipt_key,is_direct_purchase,supplier_name,
+            total_receipt_cost,cost_status,invoice_number,invoice_date,invoice_attachment,
+            grni_status,payment_status,payment_method,payment_reference,payment_receipt_attachment,
+            amount_paid,created_at
+        ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled','Paid','Cash',?,NULL,?,NOW())
+    ");
+    $detailInsert = $pdo->prepare("
+        INSERT INTO stock_receipt_items (
+            receipt_id,purchase_order_item_id,inventory_item_id,quantity_received,
+            quantity_delivered,quantity_accepted,quantity_rejected,quantity_excess,
+            quantity_pending_approval,approval_status,item_remarks,unit_cost,total_cost,
+            cost_status,supplier_name,invoiced_quantity,invoiced_amount,grni_status,created_at
+        ) VALUES (?,?,?,?,?,?,0.000,0.000,0.000,'Approved',?,?,?,'Valued',?,0.000,0.00,'Unbilled',NOW())
+    ");
+    $updatePoi = $pdo->prepare("
+        UPDATE purchase_order_items
+        SET quantity_received=quantity_received + ?,updated_at=NOW()
+        WHERE id=? AND purchase_order_id=?
+    ");
+    $actor = (string)$currentUser['name'] . ' [' . (string)$currentUser['role'] . ']';
+    $references = [];
+    $uploadedAttachments = [];
+
+    try {
+        foreach ($groups as $index => $group) {
+            $receiptReference = pi_generate_receipt_reference($pdo);
+            $invoiceAttachment = pi_handle_invoice_upload('invoice_files', (string)$group['group_key']);
+            if ($invoiceAttachment !== null) {
+                $uploadedAttachments[] = dirname(__DIR__) . DIRECTORY_SEPARATOR
+                    . str_replace('/', DIRECTORY_SEPARATOR, $invoiceAttachment);
+            }
+            $receiptInsert->execute([
+                $receiptReference,
+                $poId,
+                $group['receipt_date'],
+                $actor,
+                $group['remarks'] !== '' ? $group['remarks'] : 'Goods delivery received',
+                $receiptKeys[$index],
+                $group['supplier_name'],
+                number_format((float)$group['total_cost'], 2, '.', ''),
+                $group['invoice_number'] !== '' ? $group['invoice_number'] : null,
+                $group['invoice_date'],
+                $invoiceAttachment,
+                $paymentReference,
+                number_format((float)$group['total_cost'], 2, '.', ''),
+            ]);
+            $receiptId = (int)$pdo->lastInsertId();
+            $references[] = $receiptReference;
+
+            foreach ($group['items'] as $item) {
+                $detailInsert->execute([
+                    $receiptId,
+                    $item['poi_id'],
+                    $item['inventory_item_id'],
+                    number_format((float)$item['quantity'], 3, '.', ''),
+                    number_format((float)$item['quantity'], 3, '.', ''),
+                    number_format((float)$item['quantity'], 3, '.', ''),
+                    null,
+                    number_format((float)$item['unit_cost'], 2, '.', ''),
+                    number_format((float)$item['total_cost'], 2, '.', ''),
+                    $group['supplier_name'],
+                ]);
+
+                $updatePoi->execute([$item['quantity'], $item['poi_id'], $poId]);
+                if ($updatePoi->rowCount() !== 1) {
+                    throw new RuntimeException("Unable to update received quantity for '{$item['item_name']}'.");
+                }
+
+                pi_record_stock_movement(
+                    $pdo,
+                    (int)$item['inventory_item_id'],
+                    'purchase_received',
+                    (float)$item['quantity'],
+                    0.000,
+                    "PO Delivery Received ({$po['po_number']})",
+                    $receiptReference,
+                    $poId,
+                    $receiptId,
+                    $actor,
+                    $group['remarks'] !== '' ? $group['remarks'] : null,
+                    null,
+                    (float)$item['unit_cost'],
+                    (float)$item['total_cost']
+                );
+                if ((float)$item['total_cost'] > 0) {
+                    pi_update_item_cost_average(
+                        $pdo,
+                        (int)$item['inventory_item_id'],
+                        (float)$item['quantity'],
+                        (float)$item['total_cost'],
+                        (string)$group['supplier_name']
+                    );
+                } else {
+                    $pdo->prepare("
+                        UPDATE inventory_items
+                        SET last_purchased_date=CURDATE(),
+                            last_purchased_supplier=COALESCE(?,last_purchased_supplier),
+                            updated_at=NOW()
+                        WHERE id=?
+                    ")->execute([$group['supplier_name'], $item['inventory_item_id']]);
+                }
+            }
+
+            if ((float)$group['total_cost'] > 0) {
+                $receiptDate = substr((string)$group['receipt_date'], 0, 10);
+                $journalEntryId = gl_create_source_draft(
+                    $pdo,
+                    'stock_receipts',
+                    $receiptId,
+                    $receiptDate,
+                    "Goods Receipt {$receiptReference} · PO {$po['po_number']}",
+                    $actorUser
+                );
+                gl_try_auto_post_source($pdo, $journalEntryId, $actorUser);
+                $pdo->prepare('UPDATE stock_receipts SET journal_entry_id=? WHERE id=?')->execute([$journalEntryId, $receiptId]);
+            }
+
+            pi_audit($pdo, 'Goods Received', 'stock_receipts', $receiptId, [
+                'po_number' => $po['po_number'],
+                'receipt_reference' => $receiptReference,
+                'supplier_name' => $group['supplier_name'],
+                'invoice_number' => $group['invoice_number'],
+                'items_count' => count($group['items']),
+                'total_cost' => $group['total_cost'],
+                'cost_status' => 'Valued',
+            ]);
+        }
+        $poStatus = pi_update_po_status($pdo, $poId);
+    } catch (Throwable $e) {
+        foreach ($uploadedAttachments as $attachmentPath) {
+            if (is_file($attachmentPath) && !unlink($attachmentPath)) {
+                error_log('Unable to remove receipt attachment after failed receiving transaction: ' . $attachmentPath);
+            }
+        }
+        throw $e;
+    }
+
+    return [
+        'duplicate' => false,
+        'receipt_references' => $references,
+        'po_status' => $poStatus,
+    ];
+}
+
+/**
  * Accepts: PDF, JPG, PNG, WEBP up to 5MB.
  * Returns relative path e.g. 'storage/invoices/...' or null if no file uploaded.
  */
-function pi_handle_invoice_upload(string $fileInputName = 'invoice_file'): ?string
+function pi_handle_invoice_upload(string $fileInputName = 'invoice_file', string|int|null $fileIndex = null): ?string
 {
     if (!isset($_FILES[$fileInputName]) || !is_array($_FILES[$fileInputName])) {
         return null;
     }
     $file = $_FILES[$fileInputName];
+    if ($fileIndex !== null) {
+        foreach (['name', 'type', 'tmp_name', 'error', 'size'] as $key) {
+            if (!isset($file[$key]) || !is_array($file[$key]) || !array_key_exists($fileIndex, $file[$key])) {
+                return null;
+            }
+            $file[$key] = $file[$key][$fileIndex];
+        }
+    }
     if (isset($file['error']) && $file['error'] === UPLOAD_ERR_NO_FILE) {
         return null;
     }
@@ -740,10 +1021,10 @@ function gd_generate_deposit_number(PDO $pdo): string
     $prefix = "DEP-{$year}-";
 
     $stmt = $pdo->prepare("
-        SELECT deposit_number 
-        FROM guest_deposits 
-        WHERE deposit_number LIKE :prefix 
-        ORDER BY id DESC 
+        SELECT deposit_number
+        FROM guest_deposits
+        WHERE deposit_number LIKE :prefix
+        ORDER BY id DESC
         LIMIT 1
     ");
     $stmt->execute([':prefix' => "{$prefix}%"]);
@@ -764,9 +1045,9 @@ function gd_generate_deposit_number(PDO $pdo): string
  * Rules:
  * - 'Pending': zero items have been received across all items
  * - 'Partially Received': at least one item has been received, but at least one other item remains pending
- * - 'Received': every PO item has been received (or cancelled)
+ * - 'Received': all finite ordered quantities are received or cancelled
  * Closed, Cancelled, and Rejected orders are preserved.
- * Ordered quantities are reference only and do not restrict receiving completion.
+ * Items with unspecified ordered quantities are complete after their first receipt or cancellation.
  */
 function pi_update_po_status(PDO $pdo, int $poId): string
 {
@@ -817,10 +1098,9 @@ function pi_update_po_status(PDO $pdo, int $poId): string
         $cancelled = (float) ($it['quantity_cancelled'] ?? 0);
 
         $ordered = $it['quantity_ordered'] !== null ? (float)$it['quantity_ordered'] : null;
-        $fulfilled = $received > 0.0001
-            || ($ordered === null
-                ? $cancelled > 0.0001
-                : $cancelled >= $ordered - 0.0001);
+        $fulfilled = $ordered === null
+            ? ($received > 0.0001 || $cancelled > 0.0001)
+            : ($received + $cancelled >= $ordered - 0.0001);
         if ($fulfilled) {
             $fulfilledItemsCount++;
         } elseif ($received > 0.0001 || $cancelled > 0.0001) {
@@ -848,7 +1128,7 @@ function pi_update_po_status(PDO $pdo, int $poId): string
 function pi_update_invoice_status(PDO $pdo, int $invoiceId): string
 {
     $stmt = $pdo->prepare("
-        SELECT 
+        SELECT
             i.amount,
             COALESCE(SUM(p.amount), 0) AS total_paid
         FROM supplier_invoices i
