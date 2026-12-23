@@ -675,6 +675,21 @@ function pi_generate_resolution_reference(PDO $pdo): string
     return sprintf("%s%04d", $prefix, $next);
 }
 
+function pi_is_pending_receivable(array $poi): bool
+{
+    $received = (float)($poi['quantity_received'] ?? 0);
+    $cancelled = (float)($poi['quantity_cancelled'] ?? 0);
+    if ($received > 0.0001) {
+        return false;
+    }
+
+    if (!array_key_exists('quantity_ordered', $poi) || $poi['quantity_ordered'] === null) {
+        return $cancelled <= 0.0001;
+    }
+
+    return $cancelled < (float)$poi['quantity_ordered'] - 0.0001;
+}
+
 /**
  * Validate and securely store an uploaded invoice attachment.
  * Validate and normalize receipt groups against the locked PO item set.
@@ -725,6 +740,14 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
             if ($quantity <= 0.00001) continue;
 
             $poi = $poiMap[$poiId];
+            $receivedQuantity = (float)($poi['quantity_received'] ?? 0);
+            if ($receivedQuantity > 0.0001) {
+                throw new RuntimeException("'{$poi['item_name']}' already has a saved receipt and is no longer available for receiving.");
+            }
+            if (!pi_is_pending_receivable($poi)) {
+                throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
+            }
+
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");

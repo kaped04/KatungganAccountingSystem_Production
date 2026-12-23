@@ -859,23 +859,18 @@ document.addEventListener('DOMContentLoaded', function () {
             const itemName = document.createElement('strong');
             itemName.textContent = item.item_name || 'Item';
             const unit = document.createElement('span');
-            unit.textContent = item.unit ? ' (' + item.unit + ')' : '';
+            unit.textContent = item.unit ? ' [' + item.unit + ']' : '';
             itemTitle.append(itemName, unit);
 
             const status = document.createElement('span');
-            const itemStatus = Number(item.quantity_received || 0) > 0.0001 ? 'Received' : 'Pending';
-            status.className = 'status-pill ' + (
-                itemStatus === 'Received'
-                    ? 'status-fully-received'
-                    : 'status-draft'
-            );
-            status.textContent = itemStatus;
+            status.className = 'status-pill status-draft';
+            status.textContent = 'Pending';
 
             const orderedCell = document.createElement('td');
             orderedCell.className = 'rcv-ordered-cell';
             orderedCell.textContent = item.quantity_ordered === null || item.quantity_ordered === ''
                 ? '—'
-                : formatQty(item.quantity_ordered, item.unit);
+                : formatQty(item.quantity_ordered);
             const statusCell = document.createElement('td');
             statusCell.appendChild(status);
 
@@ -894,7 +889,10 @@ document.addEventListener('DOMContentLoaded', function () {
             costInput.setAttribute('aria-label', 'Total cost for ' + (item.item_name || 'item'));
             const itemCell = document.createElement('td');
             itemCell.className = 'rcv-item-cell';
-            itemCell.append(checkbox, itemTitle);
+            const itemContent = document.createElement('div');
+            itemContent.className = 'rcv-item-content';
+            itemContent.append(checkbox, itemTitle);
+            itemCell.appendChild(itemContent);
             const quantityCell = document.createElement('td');
             quantityCell.appendChild(quantityInput);
             const costCell = document.createElement('td');
@@ -1020,7 +1018,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 })
                 .then(function (data) {
                     if (data.error) throw new Error(data.error);
-                    receiptItems = data.items || [];
+                    receiptItems = Array.isArray(data.pending_items) ? data.pending_items : [];
                     if (receiptItems.length === 0) {
                         const empty = document.createElement('p');
                         empty.className = 'empty-state';
@@ -1436,41 +1434,32 @@ document.addEventListener('DOMContentLoaded', function () {
                         html += '<div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;"><strong>Order Notes:</strong> ' + po.remarks + '</div>';
                     }
 
-                    // Pending lines stay first; saved receipt quantities and costs remain separate from PO values.
-                    const orderedItems = items.slice().sort(function (left, right) {
-                        const leftReceived = parseFloat(left.quantity_received || 0) > 0.0001;
-                        const rightReceived = parseFloat(right.quantity_received || 0) > 0.0001;
-                        return Number(leftReceived) - Number(rightReceived);
+                    const pendingItems = items.filter(function (item) {
+                        return item.is_pending_receivable === true;
                     });
 
                     html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Received Items</h3>';
                     html += '<div class="table-wrap"><table class="data-table"><thead><tr>';
                     html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received / Qty Pending</th><th>Status</th><th class="numeric">Actual Line Total / PO Line Total</th>';
                     html += '</tr></thead><tbody>';
-                    if (orderedItems.length === 0) {
-                        html += '<tr><td colspan="5" class="empty-state">No PO items are available.</td></tr>';
+                    if (pendingItems.length === 0) {
+                        html += '<tr><td colspan="5" class="empty-state">No pending PO items are available.</td></tr>';
                     }
-                    orderedItems.forEach(function (it) {
-                        const receivedQty = parseFloat(it.quantity_received || 0);
-                        const isReceived = receivedQty > 0.0001;
+                    pendingItems.forEach(function (it) {
                         const orderedQty = it.quantity_ordered === null || it.quantity_ordered === ''
                             ? null
                             : parseFloat(it.quantity_ordered);
                         const cancelledQty = parseFloat(it.quantity_cancelled || 0);
-                        const pendingQty = orderedQty === null
-                            ? null
-                            : Math.max(0, orderedQty - cancelledQty);
-                        const quantityDisplay = isReceived
-                            ? formatQty(receivedQty, it.unit)
-                            : formatQty(pendingQty, it.unit);
-                        const amountDisplay = isReceived ? it.line_total_display : it.po_line_total_display;
+                        const pendingQty = it.remaining_qty !== null && it.remaining_qty !== undefined
+                            ? it.remaining_qty
+                            : (orderedQty === null ? null : Math.max(0, orderedQty - cancelledQty));
 
                         html += '<tr>';
-                        html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">(' + escapeHtml(it.unit || 'unit') + ')</span></td>';
-                        html += '<td class="numeric">' + formatQty(it.quantity_ordered, it.unit) + '</td>';
-                        html += '<td class="numeric"><strong>' + quantityDisplay + '</strong></td>';
-                        html += '<td><span class="status-pill ' + (isReceived ? 'status-fully-received' : 'status-draft') + '">' + (isReceived ? 'Received' : 'Pending') + '</span></td>';
-                        html += '<td class="numeric">' + (canViewFinancials ? escapeHtml(amountDisplay || '—') : 'Restricted') + '</td>';
+                        html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
+                        html += '<td class="numeric">' + formatQty(it.quantity_ordered) + '</td>';
+                        html += '<td class="numeric"><strong>' + formatQty(pendingQty) + '</strong></td>';
+                        html += '<td><span class="status-pill status-draft">Pending</span></td>';
+                        html += '<td class="numeric">' + (canViewFinancials ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
                         html += '</tr>';
                     });
                     html += '</tbody></table></div>';
@@ -1519,7 +1508,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             }
                             html += '</div></div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';
-                            html += '<th>Item</th><th>Unit</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received</th><th class="numeric">Unit Cost</th><th class="numeric">Total Cost</th><th>Receipt Group</th>';
+                            html += '<th>Item</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received</th><th class="numeric">Unit Cost</th><th class="numeric">Total Cost</th>';
                             html += '</tr></thead><tbody>';
                             (r.items || []).forEach(function (item) {
                                 const receivedQty = parseFloat(item.quantity_received || 0);
@@ -1534,17 +1523,17 @@ document.addEventListener('DOMContentLoaded', function () {
                                     ? lineCost / receivedQty
                                     : (item.received_unit_cost || item.unit_cost || null);
                                 html += '<tr>';
-                                html += '<td>' + escapeHtml(item.item_name || 'Item') + '</td>';
-                                html += '<td>' + escapeHtml(item.unit || '—') + '</td>';
-                                html += '<td class="numeric">' + formatQty(item.quantity_ordered, item.unit) + '</td>';
-                                html += '<td class="numeric">' + formatQty(item.quantity_received, item.unit) + '</td>';
+                                const itemStatus = receivedQty > 0 ? 'Received' : 'Pending';
+                                html += '<td>' + escapeHtml(item.item_name || 'Item') + (item.unit ? ' [' + escapeHtml(item.unit) + ']' : '')
+                                    + ' <span class="status-pill ' + (itemStatus === 'Received' ? 'status-fully-received' : 'status-draft') + '">' + itemStatus + '</span></td>';
+                                html += '<td class="numeric">' + formatQty(item.quantity_ordered) + '</td>';
+                                html += '<td class="numeric">' + formatQty(item.quantity_received) + '</td>';
                                 html += '<td class="numeric">' + (canViewFinancials && actualUnitCost !== null ? formatMoney(parseFloat(actualUnitCost)) : (canViewFinancials ? '—' : 'Restricted')) + '</td>';
                                 html += '<td class="numeric">' + (canViewFinancials && lineCost !== null ? formatMoney(lineCost) : (canViewFinancials ? '—' : 'Restricted')) + '</td>';
-                                html += '<td>' + escapeHtml(r.receipt_reference || '—') + '</td>';
                                 html += '</tr>';
                             });
                             if (!r.items || r.items.length === 0) {
-                                html += '<tr><td colspan="7" class="muted-text">No receipt item details are available.</td></tr>';
+                                html += '<tr><td colspan="5" class="muted-text">No receipt item details are available.</td></tr>';
                             }
                             html += '</tbody></table></div>';
                             html += '<div class="receipt-history-footer"><div><strong>Received by:</strong> ' + escapeHtml(r.received_by || '—');

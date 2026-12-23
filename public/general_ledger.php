@@ -572,6 +572,145 @@ $balancesQuery = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.acco
 $balancesQuery->execute([$fromFR, $toFR]);
 $balances = $balancesQuery->fetchAll(PDO::FETCH_ASSOC);
 
+// Supplement posted P&L balances from saved operational sources without invoking posting logic.
+$provisionalSourceTotalsByCode = [];
+$provisionalSourceCount = 0;
+$sourceReportIssueCount = 0;
+$collectionCategorySql = "CASE COALESCE(cri.category, c.revenue_category)
+    WHEN 'Pool Towel' THEN 'Pool F&B'
+    WHEN 'Corkage' THEN 'Beverage'
+    WHEN 'Rental Pool Bar' THEN 'Pool F&B'
+    WHEN 'Pool + Lunch Package' THEN 'Entrance'
+    ELSE COALESCE(cri.category, c.revenue_category)
+END";
+$collectionSourcesQuery = $pdo->prepare("SELECT
+        c.id,c.amount AS source_amount,c.room_transaction_type,
+        cri.id AS revenue_item_id,COALESCE(cri.category,c.revenue_category) AS source_category,
+        COALESCE(cri.amount,c.amount) AS line_amount,
+        m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
+    FROM collections c
+    LEFT JOIN collection_revenue_items cri ON cri.collection_id=c.id
+    LEFT JOIN accounting_category_mappings m
+        ON m.module_name='Collections'
+        AND m.transaction_category={$collectionCategorySql}
+        AND m.account_role='REVENUE'
+        AND m.is_active=1
+    LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
+    WHERE c.status='Posted'
+        AND c.transaction_date BETWEEN ? AND ?
+        AND NOT EXISTS (
+            SELECT 1 FROM journal_entries je
+            WHERE je.source_table='collections'
+                AND je.source_id=c.id
+                AND je.status='Posted'
+        )
+    ORDER BY c.id,cri.id");
+$collectionSourcesQuery->execute([$fromFR, $toFR]);
+$processCollectionSource = static function (array $source) use (&$provisionalSourceTotalsByCode, &$provisionalSourceCount, &$sourceReportIssueCount): void {
+    $sourceAmount = round((float)$source['amount'], 2);
+    $detailAmount = 0.0;
+    $hasRevenueItems = count($source['lines']) > 0 && $source['lines'][0]['revenue_item_id'] !== null;
+    $valid = $sourceAmount > 0;
+    $sourceValues = [];
+
+    foreach ($source['lines'] as $line) {
+        $lineAmount = round((float)$line['line_amount'], 2);
+        $detailAmount += $lineAmount;
+        if ($lineAmount < -0.009) {
+            $valid = false;
+        }
+
+        $category = trim((string)($line['source_category'] ?? ''));
+        if ($lineAmount <= 0.009
+            || $category === 'Guest Deposit'
+            || ($category === 'Room' && $source['room_transaction_type'] === 'Guest Deposit')) {
+            continue;
+        }
+        if (empty($line['mapping_id'])
+            || $line['account_type'] !== 'Revenue'
+            || $line['report_group'] !== 'Revenue'
+            || trim((string)$line['account_code']) === '') {
+            $valid = false;
+            continue;
+        }
+        $code = (string)$line['account_code'];
+        $sourceValues[$code] = ($sourceValues[$code] ?? 0.0) + $lineAmount;
+    }
+
+    if ($hasRevenueItems && abs(round($detailAmount, 2) - $sourceAmount) > 0.009) {
+        $valid = false;
+    }
+    if (!$valid) {
+        $sourceReportIssueCount++;
+        return;
+    }
+
+    if ($sourceValues !== []) {
+        $provisionalSourceCount++;
+        foreach ($sourceValues as $code => $amount) {
+            $provisionalSourceTotalsByCode[$code] = ($provisionalSourceTotalsByCode[$code] ?? 0.0) + $amount;
+        }
+    }
+};
+$currentCollectionId = null;
+$currentCollectionSource = null;
+while ($sourceRow = $collectionSourcesQuery->fetch(PDO::FETCH_ASSOC)) {
+    $sourceId = (int)$sourceRow['id'];
+    if ($currentCollectionId !== null && $sourceId !== $currentCollectionId) {
+        $processCollectionSource($currentCollectionSource);
+        $currentCollectionSource = null;
+    }
+    if ($currentCollectionSource === null) {
+        $currentCollectionSource = [
+            'amount' => (float)$sourceRow['source_amount'],
+            'room_transaction_type' => (string)($sourceRow['room_transaction_type'] ?? ''),
+            'lines' => [],
+        ];
+    }
+    $currentCollectionId = $sourceId;
+    $currentCollectionSource['lines'][] = $sourceRow;
+}
+if ($currentCollectionSource !== null) {
+    $processCollectionSource($currentCollectionSource);
+}
+
+$expenseSourcesQuery = $pdo->prepare("SELECT
+        e.id,e.amount,e.classification,
+        m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
+    FROM expenses e
+    LEFT JOIN accounting_category_mappings m
+        ON m.module_name='Expenses'
+        AND m.transaction_category=CASE WHEN e.category='CafÃ© Supplies' THEN 'Cafe Supplies' ELSE e.category END
+        AND m.account_role=e.classification
+        AND m.is_active=1
+    LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
+    WHERE e.status='Recorded'
+        AND e.expense_date BETWEEN ? AND ?
+        AND NOT EXISTS (
+            SELECT 1 FROM journal_entries je
+            WHERE je.source_table='expenses'
+                AND je.source_id=e.id
+                AND je.status='Posted'
+        )
+    ORDER BY e.id");
+$expenseSourcesQuery->execute([$fromFR, $toFR]);
+while ($source = $expenseSourcesQuery->fetch(PDO::FETCH_ASSOC)) {
+    $amount = round((float)$source['amount'], 2);
+    if ($amount <= 0
+        || empty($source['mapping_id'])
+        || $source['account_type'] !== 'Expense'
+        || $source['report_group'] !== $source['classification']
+        || !in_array($source['report_group'], ['COS', 'OPEX'], true)
+        || trim((string)$source['account_code']) === '') {
+        $sourceReportIssueCount++;
+        continue;
+    }
+
+    $code = (string)$source['account_code'];
+    $provisionalSourceTotalsByCode[$code] = ($provisionalSourceTotalsByCode[$code] ?? 0.0) + $amount;
+    $provisionalSourceCount++;
+}
+
 $balancesByCode = [];
 $sections = ['Revenue' => [], 'COS' => [], 'OPEX' => []];
 $rawTotals = ['Revenue' => 0.0, 'COS' => 0.0, 'OPEX' => 0.0];
@@ -579,7 +718,7 @@ foreach ($balances as $row) {
     $val = $row['report_group'] === 'Revenue'
         ? (float)$row['credit'] - (float)$row['debit']
         : (float)$row['debit'] - (float)$row['credit'];
-    $val = round($val, 2);
+    $val = round($val + (float)($provisionalSourceTotalsByCode[$row['account_code']] ?? 0.0), 2);
     $row['value'] = $val;
     $balancesByCode[$row['account_code']] = $row;
     $sections[$row['report_group']][] = $row;
@@ -730,7 +869,7 @@ $draftsQuery = $pdo->prepare("SELECT
     (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND e.expense_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
 $draftsQuery->execute([$fromFR, $toFR, $fromFR, $toFR]);
 $unpostedCount = (int)$draftsQuery->fetchColumn();
-$complete = ($unpostedCount === 0);
+$complete = ($unpostedCount === 0 && $sourceReportIssueCount === 0);
 $generatedAt = date('Y-m-d H:i:s');
 
 if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
@@ -742,7 +881,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     fputcsv($out, ['Katunggan Cove Resort - Statement of Profit & Loss']);
     fputcsv($out, ['Reporting Period', $fromFR . ' to ' . $toFR]);
     fputcsv($out, ['Generated', $generatedAt]);
-    fputcsv($out, ['Status', $complete ? 'Complete and Reconciled' : 'INCOMPLETE: ' . $unpostedCount . ' unposted item(s) present']);
+    fputcsv($out, ['Status', $complete ? 'Complete and Reconciled' : 'PRELIMINARY: ' . $unpostedCount . ' unposted item(s) present']);
+    if ($unpostedCount > 0 || $sourceReportIssueCount > 0) {
+        fputcsv($out, ['Report basis', 'Posted General Ledger activity plus mapped provisional source amounts; unposted sources do not create or alter journal entries.']);
+        fputcsv($out, ['Provisional P&L sources included', $provisionalSourceCount]);
+        fputcsv($out, ['Unposted sources omitted due to unreconciled details or missing/inactive P&L mappings', $sourceReportIssueCount]);
+    }
     fputcsv($out, []);
 
     // 1. REVENUE
@@ -1398,18 +1542,22 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </a>
             </div>
 
-            <?php if ((int)$activityStats['entry_count'] === 0): ?>
+            <?php if ((int)$activityStats['entry_count'] === 0 && $unpostedCount === 0): ?>
                 <section class="panel">
                     <div class="accounting-empty">
                         <strong style="display: block; font-size: 16px; margin-bottom: 6px; color: var(--text);">No posted accounting activity found for this period.</strong>
-                        Draft entries and source transactions that have not yet been posted to the General Ledger are excluded from financial statements.
+                        No posted journal entries or eligible saved collection/expense sources were found for this reporting period.
                     </div>
                 </section>
             <?php else: ?>
                 <?php if (!$complete): ?>
                     <div class="accounting-warning">
-                        <strong>Incomplete accounting activity.</strong>
-                        <?= number_format($unpostedCount) ?> recorded collection or expense source transaction(s) in this date range have no Posted General Ledger entry. The report below reflects posted journal activity only.
+                        <strong>Preliminary financial report.</strong>
+                        This statement combines posted General Ledger activity with provisional mapped P&amp;L amounts from <?= number_format($provisionalSourceCount) ?> source transaction(s); <?= number_format($unpostedCount) ?> saved collection or expense transaction(s) have no Posted journal entry. Provisional amounts use saved source details and active P&amp;L mappings; no journal entries or source records are created or changed.
+                        <?php if ($sourceReportIssueCount > 0): ?>
+                            <?= number_format($sourceReportIssueCount) ?> source transaction(s) were omitted because their detail totals do not reconcile or an active P&amp;L account mapping is unavailable.
+                        <?php endif; ?>
+                        Once a source is posted, its posted journal lines replace its provisional amount in this report.
                     </div>
                 <?php endif; ?>
 
