@@ -180,12 +180,16 @@ try {
             $accountId = filter_var($_POST['account_id'] ?? '', FILTER_VALIDATE_INT) ?: 0;
             $allowedPaymentMaps = [
                 'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],
-                'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY'],
+                'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
             ];
             $existingMap = $pdo->prepare('SELECT id FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
             $existingMap->execute([$module,$category,$role]);
             $mappingId = $existingMap->fetchColumn();
-            $isPaymentMap = isset($allowedPaymentMaps[$module][$category]) && $allowedPaymentMaps[$module][$category] === $role;
+            $isBankVoucherMap = $module === 'Expenses Payment'
+                && $role === 'ASSET'
+                && preg_match('/^Check Voucher - .{1,80}$/u', $category) === 1;
+            $isPaymentMap = (isset($allowedPaymentMaps[$module][$category]) && $allowedPaymentMaps[$module][$category] === $role)
+                || $isBankVoucherMap;
             $validSourceMap = false;
             if (in_array($module, ['Collections','Expenses'], true)) {
                 $validSourceMap = $mappingId !== false;
@@ -385,6 +389,23 @@ foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASS
             'id' => null, 'module_name' => $module, 'transaction_category' => $method, 'account_role' => $role,
             'account_id' => null, 'account_code' => null, 'account_name' => null, 'is_active' => 0, 'account_active' => 0
         ];
+    }
+}
+$checkVoucherMapCategories = ['Check Voucher - Security Bank', 'Check Voucher - Maya'];
+foreach ($checkVoucherMapCategories as $category) {
+    $key = 'Expenses Payment|' . $category . '|ASSET';
+    $paymentMappings[] = $configuredMapKeys[$key] ?? [
+        'id' => null, 'module_name' => 'Expenses Payment', 'transaction_category' => $category, 'account_role' => 'ASSET',
+        'account_id' => null, 'account_code' => null, 'account_name' => null, 'is_active' => 0, 'account_active' => 0
+    ];
+}
+foreach ($allMappingRows as $mapping) {
+    if (
+        $mapping['module_name'] === 'Expenses Payment' &&
+        str_starts_with((string)$mapping['transaction_category'], 'Check Voucher - ') &&
+        !in_array($mapping['transaction_category'], $checkVoucherMapCategories, true)
+    ) {
+        $paymentMappings[] = $mapping;
     }
 }
 
@@ -1616,9 +1637,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     <div class="modal-dialog modal-journal-dialog">
         <div class="modal-header">
             <div class="journal-modal-title-group">
-                <div class="journal-modal-eyebrow">General Ledger Entry</div>
                 <h2 id="journalLinesTitle" class="journal-modal-title">Journal Entry Details</h2>
-                <p id="journalLinesSubtitle" class="journal-modal-subtitle">Review double-entry account debits, credits, and source reference.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
@@ -1670,10 +1689,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </table>
             </div>
 
-            <div class="modal-balance-banner balanced" id="modalBalanceBanner">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg>
-                <span>Double-Entry Balance Verified: Total Debits equal Total Credits</span>
-            </div>
         </div>
 
         <div class="modal-footer">
@@ -2152,11 +2167,17 @@ window.accountingReportConfig = {
             const om = e.target.closest('.modal');
             if (om) closeModal(om);
         }
-        if (e.target.classList.contains('modal') && e.target.classList.contains('show')) closeModal(e.target);
+        if (e.target.classList.contains('modal') && e.target.classList.contains('show') && e.target !== linesModal) {
+            closeModal(e.target);
+        }
     });
 
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') document.querySelectorAll('.modal.show').forEach(closeModal);
+        if (e.key === 'Escape') {
+            document.querySelectorAll('.modal.show').forEach((modal) => {
+                if (modal !== linesModal) closeModal(modal);
+            });
+        }
     });
 
     const showEntryDetails = (btn) => {

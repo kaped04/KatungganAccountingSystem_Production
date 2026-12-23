@@ -7,38 +7,101 @@ document.addEventListener('DOMContentLoaded',function(){
  document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.show').forEach(close)});
  const classSelect=document.getElementById('expenseClassification'), category=document.getElementById('expenseCategory');
  const expenseDate=document.getElementById('expenseDate');
+ const voucherDateLabel=document.getElementById('voucherDateLabel');
+ const voucherDate=document.getElementById('voucherDate');
  const paymentMethod=document.getElementById('paymentMethod');
- const referenceNumber=document.querySelector('#recordExpenseForm [name="reference_number"]');
+ const referenceNumberLabel=document.getElementById('referenceNumberLabel');
+ const referenceNumber=document.getElementById('referenceNumber');
+ const voucherReferenceMessage=document.getElementById('voucherReferenceMessage');
+ const voucherReferenceNonce=document.querySelector('#recordExpenseForm [name="voucher_reference_nonce"]')?.value||'';
+ const bankName=document.getElementById('bankName');
+ const otherBankNameLabel=document.getElementById('otherBankNameLabel');
+ const otherBankName=document.getElementById('otherBankName');
+ const bankAccountNumber=document.getElementById('bankAccountNumber');
+ const checkNumber=document.getElementById('checkNumber');
  const checkFields=['bankNameLabel','bankAccountLabel','checkNumberLabel'].map(id=>document.getElementById(id));
+ let voucherReferenceRequest=0;
+ function updateOtherBankField(){
+  const show=paymentMethod?.value==='Check Voucher'&&bankName?.value==='Others';
+  if(otherBankNameLabel)otherBankNameLabel.style.display=show?'grid':'none';
+  if(otherBankName)otherBankName.required=show;
+  if(!show&&otherBankName)otherBankName.value='';
+ }
  function updateVoucherFields(){
   if(!paymentMethod)return;
   const type=paymentMethod.value;
   const isVoucher=type==='Cash Voucher'||type==='Check Voucher';
+  const isCheckVoucher=type==='Check Voucher';
+  const requestId=++voucherReferenceRequest;
   if(expenseDate){
    expenseDate.readOnly=false;
   }
-  if(classSelect)classSelect.disabled=false;
-  if(category)category.disabled=false;
+  const isCashVoucher=type==='Cash Voucher';
+  if(voucherDateLabel)voucherDateLabel.style.display=isCashVoucher?'grid':'none';
+  if(voucherDate){
+   voucherDate.required=isCashVoucher;
+   if(!isCashVoucher)voucherDate.value='';
+  }
+  if(referenceNumberLabel)referenceNumberLabel.style.display=isVoucher?'grid':'none';
   if(referenceNumber){
-   referenceNumber.readOnly=isVoucher;
-   referenceNumber.placeholder=isVoucher?'Auto-generated for this voucher':'Optional reference';
-   if(isVoucher)referenceNumber.value='';
+   referenceNumber.readOnly=true;
+   referenceNumber.required=isVoucher;
+   referenceNumber.placeholder='Generated automatically';
+   referenceNumber.value='';
   }
   checkFields.forEach(label=>{
    if(!label)return;
-   label.style.display=type==='Check Voucher'?'block':'none';
+   label.style.display=isCheckVoucher?'grid':'none';
   });
-  if(type==='Check Voucher'){
-   document.querySelector('[name="bank_name"]')?.setAttribute('required','required');
-   document.querySelector('[name="bank_account_number"]')?.setAttribute('required','required');
-   document.querySelector('[name="check_number"]')?.setAttribute('required','required');
-  }else{
-   ['bank_name','bank_account_number','check_number'].forEach(name=>{
-    document.querySelector(`[name="${name}"]`)?.removeAttribute('required');
-   });
+  if(bankName)bankName.required=isCheckVoucher;
+  if(bankAccountNumber)bankAccountNumber.required=isCheckVoucher;
+  if(checkNumber)checkNumber.required=isCheckVoucher;
+  if(!isCheckVoucher){
+   if(bankName)bankName.value='';
+   if(bankAccountNumber)bankAccountNumber.value='';
+   if(checkNumber)checkNumber.value='';
   }
+  updateOtherBankField();
+  if(voucherReferenceMessage){
+   voucherReferenceMessage.hidden=true;
+   voucherReferenceMessage.textContent='';
+  }
+  if(!isVoucher)return;
+  if(voucherReferenceMessage){
+   voucherReferenceMessage.textContent='Generating reference number...';
+   voucherReferenceMessage.hidden=false;
+  }
+  const params=new URLSearchParams({
+   action:'generate_voucher_reference',
+   voucher_type:type,
+   nonce:voucherReferenceNonce,
+   api:'1'
+  });
+  const referenceUrl=new URL('expenses.php',window.location.href);
+  referenceUrl.search=params.toString();
+  fetch(referenceUrl,{credentials:'same-origin',headers:{'Accept':'application/json'}})
+   .then(response=>response.text().then(body=>{
+    let data={};
+    const isJson=(response.headers.get('Content-Type')||'').toLowerCase().includes('application/json');
+    if(isJson){
+     try{data=JSON.parse(body);}catch(error){data={};}
+    }
+    return {response,data,isJson};
+   }))
+   .then(result=>{
+    if(!result.isJson)throw new Error(`Voucher reference request returned a non-JSON response (HTTP ${result.response.status}). Refresh the page or ask an administrator to check the Expenses endpoint.`);
+    if(!result.response.ok||!result.data.reference_number)throw new Error(result.data.error||`Voucher reference generation failed (HTTP ${result.response.status}).`);
+    if(requestId!==voucherReferenceRequest||paymentMethod.value!==type)return;
+    if(referenceNumber)referenceNumber.value=result.data.reference_number;
+    if(voucherReferenceMessage){voucherReferenceMessage.hidden=true;voucherReferenceMessage.textContent='';}
+   })
+   .catch(error=>{
+    if(requestId!==voucherReferenceRequest||paymentMethod.value!==type)return;
+    if(voucherReferenceMessage){voucherReferenceMessage.textContent=error.message||'Unable to generate a voucher reference.';voucherReferenceMessage.hidden=false;}
+   });
  }
-  paymentMethod?.addEventListener('change',updateVoucherFields);
+ paymentMethod?.addEventListener('change',updateVoucherFields);
+ bankName?.addEventListener('change',updateOtherBankField);
  updateVoucherFields();
  const expenseAmount=document.querySelector('#recordExpenseForm [name="amount"]');
  if(expenseAmount){
@@ -102,7 +165,8 @@ document.addEventListener('DOMContentLoaded',function(){
   }
  }
  category?.addEventListener('change', checkOthersCategory);
- classSelect?.addEventListener('change',()=>{category.replaceChildren(new Option('Choose a category',''));(window.expenseCategories[classSelect.value]||[]).forEach(c=>category.add(new Option(c,c)));checkOthersCategory();});
+ if(category)category.disabled=!classSelect?.value;
+ classSelect?.addEventListener('change',()=>{category.replaceChildren(new Option('Choose a category',''));(window.expenseCategories[classSelect.value]||[]).forEach(c=>category.add(new Option(c,c)));category.disabled=!classSelect.value;checkOthersCategory();});
  const filterForm=document.querySelector('.expenses-filters');
  const categoryFilter=filterForm?.elements.category;
  const refreshFilterCategories=()=>{if(!categoryFilter)return;const prior=categoryFilter.value;const cls=filterForm.elements.classification.value;const allowed=cls==='All'?Object.values(window.expenseCategories).flat():(window.expenseCategories[cls]||[]);categoryFilter.replaceChildren(new Option('All','All'));allowed.forEach(c=>categoryFilter.add(new Option(c,c)));categoryFilter.value=allowed.includes(prior)?prior:'All';};
@@ -138,7 +202,7 @@ document.addEventListener('DOMContentLoaded',function(){
     const tfoot = document.createElement('tfoot');
     tfoot.innerHTML = `
       <tr class="total-row">
-        <td colspan="6"><strong>TOTAL RECORDED DISBURSEMENTS (${rows.length} records)</strong></td>
+        <td colspan="7"><strong>TOTAL RECORDED DISBURSEMENTS (${rows.length} records)</strong></td>
         <td class="numeric"><strong>₱${totalDisbursements.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
       </tr>
     `;
@@ -162,7 +226,7 @@ document.addEventListener('DOMContentLoaded',function(){
   const periodText = document.querySelector('.expense-report-period')?.textContent || document.querySelector('#expenseReportsModal .modal-body > p')?.textContent || 'All dates';
   const safePeriod = periodText.replace(/[^a-zA-Z0-9_-]+/g, '_');
 
-  const headers = ['Date', 'Classification', 'Category', 'Payee / Vendor', 'Description / Purpose', 'Payment Method', 'Amount (PHP)'];
+  const headers = ['Expense Date', 'Voucher Date', 'Classification', 'Category', 'Payee / Vendor', 'Description / Purpose', 'Payment Method', 'Amount (PHP)'];
   function escapeCsv(val, isNum) {
     if (isNum) {
       const num = Number(String(val || '0').replace(/[^0-9.-]+/g, ''));
@@ -185,8 +249,8 @@ document.addEventListener('DOMContentLoaded',function(){
 
   rows.forEach(r => {
     const cells = [...r.querySelectorAll('td')];
-    if (cells.length >= 7) {
-      const rawAmt = Number(cells[6].textContent.replace(/[^0-9.-]+/g, '')) || 0;
+    if (cells.length >= 8) {
+      const rawAmt = Number(cells[7].textContent.replace(/[^0-9.-]+/g, '')) || 0;
       totalDisbursements += rawAmt;
 
       const line = [
@@ -196,6 +260,7 @@ document.addEventListener('DOMContentLoaded',function(){
         escapeCsv(cells[3].textContent, false),
         escapeCsv(cells[4].textContent, false),
         escapeCsv(cells[5].textContent, false),
+        escapeCsv(cells[6].textContent, false),
         escapeCsv(rawAmt, true)
       ];
       csvLines.push(line.join(','));
@@ -203,7 +268,7 @@ document.addEventListener('DOMContentLoaded',function(){
   });
 
   csvLines.push([]);
-  csvLines.push(['TOTAL RECORDED DISBURSEMENTS', '', '', '', '', '', totalDisbursements.toFixed(2)].map((v, i) => i === 6 ? v : (v ? '"' + v + '"' : '')).join(','));
+  csvLines.push(['TOTAL RECORDED DISBURSEMENTS', '', '', '', '', '', '', totalDisbursements.toFixed(2)].map((v, i) => i === 7 ? v : (v ? '"' + v + '"' : '')).join(','));
 
   const content = '\uFEFF' + csvLines.join('\r\n');
   const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));

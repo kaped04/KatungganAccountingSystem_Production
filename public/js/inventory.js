@@ -419,6 +419,29 @@ document.addEventListener('DOMContentLoaded', function () {
         return inventoryRowCheckboxes.filter(function (checkbox) { return checkbox.checked; });
     }
 
+    function renderDeleteItemSummary(items, totalCount) {
+        const count = Number.isInteger(totalCount) ? totalCount : items.length;
+        if (deleteItemCountDisplay) {
+            deleteItemCountDisplay.textContent = count + (count === 1 ? ' item selected' : ' items selected');
+        }
+        if (!deleteItemNameDisplay) return;
+
+        deleteItemNameDisplay.replaceChildren();
+        items.forEach(function (item) {
+            const name = document.createElement('li');
+            name.textContent = item.name || item.code || 'Unnamed inventory item';
+            deleteItemNameDisplay.appendChild(name);
+        });
+        if (items.length < count) {
+            const note = document.createElement('li');
+            note.className = 'delete-item-list-note';
+            note.textContent = items.length > 0
+                ? 'Showing ' + items.length + ' of ' + count + ' selected items.'
+                : 'Selected item names are unavailable in the current list.';
+            deleteItemNameDisplay.appendChild(note);
+        }
+    }
+
     function updateInventorySelection() {
         const selected = selectedInventoryCheckboxes();
         const hasSingleSelection = selected.length === 1;
@@ -559,9 +582,7 @@ document.addEventListener('DOMContentLoaded', function () {
             input.value = item.id;
             deleteItemIdsContainer.appendChild(input);
         });
-        deleteItemCountDisplay.textContent = String(selectedItems.length);
-        const itemNames = selectedItems.slice(0, 8).map(function (item) { return item.name; });
-        deleteItemNameDisplay.textContent = itemNames.join(', ') + (selectedItems.length > 8 ? ', …' : '');
+        renderDeleteItemSummary(selectedItems, selectedItems.length);
         deleteItemSubmitButton.disabled = false;
         deleteItemSubmitButton.textContent = 'Delete Selected';
         deleteItemForm.dataset.submitting = 'false';
@@ -582,7 +603,18 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    if (deleteItemModal?.dataset.reopen === 'true') openModal(deleteItemModal);
+    if (deleteItemModal?.dataset.reopen === 'true') {
+        const restoredItems = selectedInventoryCheckboxes().map(function (checkbox) {
+            const row = checkbox.closest('.inventory-item-row');
+            return {
+                code: row?.dataset.itemCode || '',
+                name: row?.dataset.itemName || ''
+            };
+        });
+        const restoredCount = deleteItemIdsContainer?.querySelectorAll('input[name="item_ids[]"]').length || restoredItems.length;
+        renderDeleteItemSummary(restoredItems, restoredCount);
+        openModal(deleteItemModal);
+    }
     const importInventoryModal = document.getElementById('importInventoryModal');
     if (importInventoryModal?.dataset.reopen === 'true') openModal(importInventoryModal);
 

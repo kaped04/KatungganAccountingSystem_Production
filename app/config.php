@@ -8,7 +8,7 @@ declare(strict_types=1);
  *
  * Priority order:
  * 1. Untracked local override file (app/config.local.php) - used on Hostinger / production
- * 2. Environment variables (DB_HOST, DB_NAME, DB_USER, DB_PASS, DB_PORT, TRUSTED_PROXIES, FORCE_HTTPS)
+ * 2. Environment variables (DB_HOST, DB_USER, DB_PASS, DB_PORT, TRUSTED_PROXIES, FORCE_HTTPS)
  * 3. Default local XAMPP development settings
  */
 

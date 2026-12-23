@@ -229,6 +229,7 @@ CREATE TABLE `expenses` (
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `submission_token` char(64) NOT NULL,
   `expense_date` date NOT NULL,
+  `voucher_date` date DEFAULT NULL,
   `classification` enum('OPEX','COS') NOT NULL,
   `category` varchar(100) NOT NULL,
   `payee` varchar(160) DEFAULT NULL,

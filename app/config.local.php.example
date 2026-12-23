@@ -45,7 +45,7 @@ return [
     'database' => [
         'host'     => 'localhost',
         'port'     => 3306,
-        'name'     => 'u123456789_katunggan_test', // Replace with your production DB name
+        'name'     => 'katunggan_accounting_production', // Must match the production database guard in app/database.php
         'username' => 'u123456789_admin_user',     // Replace with your production DB user
         'password' => 'YourStrongProductionPasswordHere', // Replace with your production DB password
         'charset'  => 'utf8mb4',

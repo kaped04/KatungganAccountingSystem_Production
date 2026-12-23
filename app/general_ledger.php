@@ -462,12 +462,36 @@ function gl_source_lines(PDO $pdo, array $entry): array
         }
         $paymentRole = $source['payment_method'] === 'Credit Card' ? 'LIABILITY' : 'ASSET';
         $paymentType = $paymentRole === 'LIABILITY' ? 'Liability' : 'Asset';
-        $payment = gl_active_mapping($pdo, 'Expenses Payment', (string)$source['payment_method'], $paymentRole, $paymentType);
+        $paymentCategory = (string)$source['payment_method'];
+        if (($source['voucher_type'] ?? 'Standard') === 'Check Voucher') {
+            $bankName = trim((string)($source['bank_name'] ?? ''));
+            if ($bankName === '') {
+                throw new RuntimeException('The check voucher has no bank selected. Complete the bank details before posting.');
+            }
+            $paymentCategory = 'Check Voucher - ' . $bankName;
+        }
+        $payment = gl_active_mapping($pdo, 'Expenses Payment', $paymentCategory, $paymentRole, $paymentType);
+        if (($source['voucher_type'] ?? 'Standard') === 'Check Voucher' && $payment['report_group'] !== 'Balance Sheet') {
+            throw new RuntimeException('The check voucher bank mapping must use a Balance Sheet account.');
+        }
+        $paymentDescription = match ($source['voucher_type'] ?? 'Standard') {
+            'Cash Voucher' => 'Paid by Cash Voucher · Ref ' . (string)$source['reference_number'],
+            'Check Voucher' => 'Paid by Check Voucher (' . (string)$source['bank_name'] . ') · Check ' . (string)$source['check_number'] . ' · Ref ' . (string)$source['reference_number'],
+            default => 'Paid by ' . $source['payment_method'] . ($source['reference_number'] ? ' · ' . $source['reference_number'] : ''),
+        };
         $lines = [
             ['account_id' => (int)$expense['account_id'], 'description' => mb_substr((string)$source['description'], 0, 255), 'debit' => $amount, 'credit' => 0.0],
-            ['account_id' => (int)$payment['account_id'], 'description' => 'Paid by ' . $source['payment_method'] . ($source['reference_number'] ? ' · ' . $source['reference_number'] : ''), 'debit' => 0.0, 'credit' => $amount],
+            ['account_id' => (int)$payment['account_id'], 'description' => mb_substr($paymentDescription, 0, 255), 'debit' => 0.0, 'credit' => $amount],
         ];
-        return ['date' => $source['expense_date'], 'description' => 'Expense ' . $source['category'] . ' · ' . ($source['reference_number'] ?: ('#' . $source['id'])), 'lines' => $lines];
+        $entryLabel = ($source['voucher_type'] ?? 'Standard') === 'Standard'
+            ? 'Expense '
+            : (string)$source['voucher_type'] . ' ';
+        $entryDescription = $entryLabel . $source['category'];
+        if (($source['voucher_type'] ?? 'Standard') === 'Check Voucher') {
+            $entryDescription .= ' · ' . (string)$source['bank_name'] . ' · Check ' . (string)$source['check_number'];
+        }
+        $entryDescription .= ' · ' . ($source['reference_number'] ?: ('#' . $source['id']));
+        return ['date' => $source['expense_date'], 'description' => $entryDescription, 'lines' => $lines];
     }
 
     if ($entry['source_table'] === 'stock_receipts') {

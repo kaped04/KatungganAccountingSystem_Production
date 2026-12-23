@@ -371,7 +371,7 @@ endif;
                             <p class="page-description">The database tables have not been created yet.</p>
                         </div>
                         <div class="notice notice-error" style="margin-bottom: 24px;">
-                            Please import <code>database/deploy_full_schema.sql</code> into your MySQL database in phpMyAdmin, then reload this page.
+                            Please import <code>database/katunggan_accounting_production.sql</code> into a new database in phpMyAdmin, then reload this page.
                         </div>
                         <a href="setup.php" class="btn btn-secondary auth-submit" style="display: block; text-align: center; text-decoration: none; padding: 12px;">Reload Setup</a>
 

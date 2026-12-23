@@ -1633,10 +1633,21 @@ if ($canEditInventory && !$isStaff) {
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
             <div class="modal-body">
-                <p>Items without inventory history will be permanently deleted. Items with stock, purchase, receipt, issue, or correction history will be deactivated so their records remain available.</p>
+                <p class="delete-item-warning">Items without inventory history will be permanently deleted. Items with existing stock, purchase, receipt, issue, or correction records will be deactivated instead to preserve their transaction history.</p>
                 <div class="delete-item-summary">
-                    <div><span>Selected items</span><strong id="deleteItemCountDisplay"><?= count($deleteFormOld['item_ids'] ?? []) ?></strong></div>
-                    <div><span>Items</span><strong id="deleteItemNameDisplay"><?= pi_h($deleteFormOld['item_name'] ?? '') ?></strong></div>
+                    <div class="delete-item-summary-count">
+                        <span>Selected items</span>
+                        <?php $deleteItemCount = count($deleteFormOld['item_ids'] ?? []); ?>
+                        <strong id="deleteItemCountDisplay"><?= $deleteItemCount ?> <?= $deleteItemCount === 1 ? 'item' : 'items' ?> selected</strong>
+                    </div>
+                    <div class="delete-item-summary-items">
+                        <span>Item names</span>
+                        <ul id="deleteItemNameDisplay" class="delete-item-list" aria-label="Selected inventory item names">
+                            <?php if (!empty($deleteFormOld['item_name'])): ?>
+                                <li><?= pi_h($deleteFormOld['item_name']) ?></li>
+                            <?php endif; ?>
+                        </ul>
+                    </div>
                 </div>
                 <div id="deleteItemModalError" class="notice notice-error delete-modal-notice" role="alert" style="<?= ($reopenDeleteModal && !empty($deleteModalError)) ? 'display: block;' : 'display: none;' ?> margin-top: 14px; margin-bottom: 0;">
                     <?= pi_h($deleteModalError ?? '') ?>

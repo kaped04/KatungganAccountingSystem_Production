@@ -2,15 +2,13 @@
 
 ## Database
 
-The production schema and clean baseline seed target only:
+Use a new, empty MariaDB database named `katunggan_accounting_production`.
+The consolidated fresh-install export is
+[`database/katunggan_accounting_production.sql`](./database/katunggan_accounting_production.sql).
+It contains the schema and baseline reference data, but no users or operational
+transactions.
 
-- Database: `katunggan_accounting_production`
-- Schema: `database/production_schema.sql`
-- Seed: `database/production_baseline_seed.sql`
-
-The scripts contain no historical collections, expenses, purchases, inventory movements, journal entries, guest deposits, users, or operational records.
-
-Before import, run:
+Before importing, check whether the target database already exists:
 
 ```sql
 SELECT SCHEMA_NAME
@@ -18,41 +16,66 @@ FROM information_schema.SCHEMATA
 WHERE SCHEMA_NAME = 'katunggan_accounting_production';
 ```
 
-If the database unexpectedly exists, stop and obtain approval before overwriting or modifying it.
+If it exists, stop and verify that it is an empty staging database. Never import
+the fresh-install export over an active installation. The export creates and
+selects `katunggan_accounting_production`; the MariaDB account therefore needs
+permission to create that database, or it must be created empty first.
 
-Import in a new MariaDB/MySQL environment:
+Import with phpMyAdmin into a new database, or from a command prompt:
 
 ```bash
-mysql -u <database_user> -p < database/production_schema.sql
-mysql -u <database_user> -p katunggan_accounting_production < database/production_baseline_seed.sql
+mysql -u <database_user> -p < database/katunggan_accounting_production.sql
 ```
 
-Do not use the original `katunggan_accounting` database.
+For an existing deployment, back it up first and apply only its missing
+migrations. Migration `029_daily_collection_register.sql` upgrades an older
+daily collection register. Migration `030_expense_voucher_date.sql` adds a
+nullable Cash Voucher date without changing existing expense dates. Apply
+missing migrations before deploying code that uses their fields. The current
+fresh-install export already includes both changes.
 
-## Application Configuration
+## Application configuration
 
-Set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASS`, or create an untracked `app/config.local.php` override. `DB_NAME` must be `katunggan_accounting_production`.
+Set `DB_HOST`, `DB_PORT`, `DB_USER`, and `DB_PASS`, or use an untracked
+`app/config.local.php` override. The database name is intentionally fixed to
+`katunggan_accounting_production` by `app/database.php` to prevent accidental
+connection to another system. A hosting provider that requires a prefixed
+database name needs an explicit, reviewed change to that guard before
+deployment.
 
-Credentials must not be committed to source control or deployment documentation.
+Never commit production credentials. Configure Apache's document root to the
+project's `public/` directory; the project root and database files must not be
+web-accessible.
 
-## Backup
+## Backups
 
-Use the application's backup feature. Backups are written under `storage/backups/` using the production database prefix.
+Use the application's backup feature or CLI runner. On Windows, the preferred
+backup directory is `C:\KatungganSecureBackups`, outside `htdocs`; Linux
+deployments use a directory outside `public_html` when available. Verify the
+backup file before relying on it for restoration.
 
-Before restoration, verify the SQL file and confirm that the active PDO database is `katunggan_accounting_production`.
+## Initial administrator and users
 
-## Initial Administrator
+No user accounts are seeded. Use the server-authorized setup page or
+`app/cli_admin_recovery.php` to create the initial administrator. Create
+employee accounts individually from Settings with administrator-controlled
+temporary passwords.
 
-No operational users are seeded. Use the server-authorized setup or `app/cli_admin_recovery.php` process to create the initial administrator. Do not create or distribute a shared account.
+## Verification checklist
 
-## Deployment Checklist
+1. Confirm the database name and PHP/PDO connection.
+2. Import the export into a fresh MariaDB database and verify tables, indexes,
+   foreign keys, and baseline reference data.
+3. Create the initial administrator and verify authentication and permissions.
+4. Test collections, shift summaries, expenses, purchasing, inventory, journal
+   posting, and reports against a disposable staging database.
+5. Verify journal debit/credit balances and foreign-key integrity.
+6. Obtain explicit client approval before live deployment.
 
-1. Confirm the target database name.
-2. Confirm PHP/PDO can connect.
-3. Import schema and seed.
-4. Create the initial administrator.
-5. Verify roles and permissions.
-6. Test revenue, expenses, purchases, inventory, GL posting, and report totals.
-7. Verify journal debit/credit balances.
-8. Verify no original-database records or settings are present.
-9. Obtain explicit client approval before live deployment.
+Do not run database-backed tests against the production database. The former
+test and diagnostic suite is archived outside the production project under
+`C:\KatungganSecureBackups\project_test_cleanup_precleanup_20261223_233100\archived_testing_files\tests`.
+Several scripts use the production-only database connection and write or
+delete records. Restore and run tests only after reviewing them and configuring
+an isolated, disposable staging database. The production project deliberately
+does not contain the test suite.
