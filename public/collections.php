@@ -5,6 +5,7 @@ require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
 require_once __DIR__ . '/../app/general_ledger.php';
 require_once __DIR__ . '/../app/notifications.php';
+require_once __DIR__ . '/../app/revenue_categories.php';
 
 $authUser = auth_require_login($pdo);
 $canViewCollections = auth_user_can($pdo, 'Collections & Revenue', 'view');
@@ -14,11 +15,12 @@ if (!$canViewCollections && !$canViewShifts) {
     exit('Access denied. You do not have permission to view collections or shift summaries.');
 }
 $isDailyRegisterPartial = ($_GET['register_partial'] ?? '') === '1';
-if ($isDailyRegisterPartial && !$canViewCollections) {
+$isRevenueChartsPartial = ($_GET['revenue_charts_partial'] ?? '') === '1';
+if (($isDailyRegisterPartial || $isRevenueChartsPartial) && !$canViewCollections) {
     http_response_code(403);
     exit('Access denied. You do not have permission to view collections.');
 }
-if ($isDailyRegisterPartial) {
+if ($isDailyRegisterPartial || $isRevenueChartsPartial) {
     ob_start();
 }
 $authCsrf = auth_csrf_token();
@@ -266,14 +268,14 @@ function renderRegisterRevenueChart(array $rows, string $labelKey, string $title
                     <?php endforeach; ?>
                 </div>
                 <div class="register-column-scroll">
-                    <div class="register-column-plot" style="min-width: max(100%, <?= count($rows) * 58 ?>px);">
+                    <div class="register-column-plot" style="min-width: max(100%, <?= count($rows) * 72 ?>px);">
                         <div class="register-column-area">
                             <?php foreach ($chartScale['ticks'] as $tick): ?>
                                 <?php $tickPosition = 100 - ($tick / $chartScale['axis_max'] * 100); ?>
                                 <span class="register-column-gridline" style="top: <?= number_format($tickPosition, 2, '.', '') ?>%" aria-hidden="true"></span>
                             <?php endforeach; ?>
                             <div class="register-column-bars" role="list" aria-label="<?= escapeHtml($accessibleLabel) ?>"
-                                style="grid-template-columns: repeat(<?= count($rows) ?>, minmax(48px, 1fr));">
+                                style="grid-template-columns: repeat(<?= count($rows) ?>, minmax(64px, 1fr));">
                                 <?php foreach ($rows as $row): ?>
                                     <?php
                                     $label = (string)($row[$labelKey] ?? '');
@@ -703,13 +705,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'return');
     } elseif ($postedAction === 'confirm_cash') {
-        if (!in_array($authUser['role'], ['Admin', 'Manager'], true)) {
+        if (!in_array($authUser['role'], ['Admin'], true)) {
             http_response_code(403);
-            exit('Only an Administrator or authorized Manager can confirm receipt of cash handover.');
-        }
-        if ($authUser['role'] === 'Manager' && !auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')) {
-            http_response_code(403);
-            exit('Manager permission to review shift summaries is required to confirm cash handover.');
+            exit('Only an Administrator can confirm receipt of cash handover.');
         }
     } elseif (in_array($postedAction, ['gd_service_earned', 'gd_cancel', 'gd_request_refund', 'gd_review_refund', 'gd_disburse_refund'], true)) {
         // Authorized within specific action blocks
@@ -745,13 +743,9 @@ if (
         http_response_code(403);
         exit('Only a Manager or Administrator can review and verify a shift report.');
     }
-    if ($action === 'confirm_cash' && !in_array($authUser['role'], ['Admin', 'Manager'], true)) {
+    if ($action === 'confirm_cash' && !in_array($authUser['role'], ['Admin'], true)) {
         http_response_code(403);
-        exit('Only an Administrator or authorized Manager can confirm receipt of cash handover.');
-    }
-    if ($action === 'confirm_cash' && $authUser['role'] === 'Manager' && !auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')) {
-        http_response_code(403);
-        exit('Manager permission to review shift summaries is required to confirm cash handover.');
+        exit('Only an Administrator can confirm receipt of cash handover.');
     }
 
     $returnReason = trim((string)($_POST['return_reason'] ?? ''));
@@ -811,21 +805,13 @@ if (
             $update->execute([$authUser['name'], $reportIdForAction]);
             pi_audit($pdo, 'Check Shift Report', 'daily_sales_reports', $reportIdForAction);
 
-            // Notify Admin and Managers eligible to confirm physical cash receipt.
+            // Notify Admin to confirm physical cash receipt
             notifications_create(
                 $pdo,
                 'Admin',
                 null,
                 'Confirm Cash Handover',
-                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. An eligible Manager or Admin may confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
-                "collections.php?report_id={$reportIdForAction}"
-            );
-            notifications_create(
-                $pdo,
-                'Manager',
-                null,
-                'Confirm Cash Handover',
-                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. An eligible Manager or Admin may confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
+                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. Please confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
                 "collections.php?report_id={$reportIdForAction}"
             );
 
@@ -836,7 +822,7 @@ if (
                     null,
                     $staffUserId,
                     'Shift Summary Verified',
-                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. Forwarded for cash handover confirmation.",
+                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. Forwarded to Admin for cash handover confirmation.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
@@ -855,23 +841,7 @@ if (
             }
         } elseif ($action === 'confirm_cash') {
             if ($report['status'] !== 'Checked' || empty($report['checked_by'])) {
-                throw new RuntimeException('Only a checked shift summary can be confirmed as received.');
-            }
-            if ($authUser['role'] === 'Manager') {
-                if (strcasecmp(trim((string)$report['checked_by']), trim((string)$authUser['name'])) === 0) {
-                    throw new RuntimeException('A different Manager must verify the shift before you can confirm its cash handover.');
-                }
-                $managerChecker = $pdo->prepare("
-                    SELECT 1
-                    FROM app_users checker
-                    JOIN app_roles checker_role ON checker_role.id = checker.role_id
-                    WHERE checker.full_name = ? AND checker_role.name = 'Manager'
-                    LIMIT 1
-                ");
-                $managerChecker->execute([(string)$report['checked_by']]);
-                if (!$managerChecker->fetchColumn()) {
-                    throw new RuntimeException('A Manager must verify the shift before a different Manager can confirm its cash handover.');
-                }
+                throw new RuntimeException('Only a shift summary checked and verified by a Manager can be received by Admin.');
             }
             $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Cash Received', cash_received_by=?, cash_handover_amount=?, cash_received_at=NOW() WHERE id=? AND status='Checked'");
             $update->execute([$authUser['name'], $shiftCashAmount, $reportIdForAction]);
@@ -880,15 +850,13 @@ if (
                 'checked_by' => $report['checked_by']
             ]);
 
-            $receiverIdentity = $authUser['role'] . ' ' . $authUser['name'];
-
-            // Notify Managers and Staff that the handover was received.
+            // Notify Manager
             notifications_create(
                 $pdo,
                 'Manager',
                 null,
                 'Cash Handover Confirmed',
-                "{$receiverIdentity} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for {$report['shift']} Shift on {$report['business_date']}.",
+                "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for {$report['shift']} Shift on {$report['business_date']}.",
                 "collections.php?report_id={$reportIdForAction}"
             );
 
@@ -899,7 +867,7 @@ if (
                     null,
                     $staffUserId,
                     'Cash Handover Confirmed',
-                    "{$receiverIdentity} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for your {$report['shift']} Shift on {$report['business_date']}.",
+                    "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for your {$report['shift']} Shift on {$report['business_date']}.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
@@ -2243,13 +2211,6 @@ $openAddModal = $openAddModal || (
 
 try {
     $reportListSql = 'SELECT id, business_date, shift, prepared_by, checked_by,
-                             EXISTS (
-                                 SELECT 1
-                                 FROM app_users checker
-                                 JOIN app_roles checker_role ON checker_role.id = checker.role_id
-                                 WHERE checker.full_name = daily_sales_reports.checked_by
-                                   AND checker_role.name = \'Manager\'
-                             ) AS checked_by_is_manager,
                              cash_received_by, cash_received_at, cash_handover_amount, remarks, status
                       FROM daily_sales_reports';
     if (strcasecmp((string)$authUser['role'], 'Staff') === 0) {
@@ -2411,22 +2372,58 @@ foreach ($shiftReports as $report) {
 $defaultDate = $currentReport['business_date'] ?? date('Y-m-d');
 $selectedReportId = $reportId !== null ? (int) $reportId : 0;
 $registerDate = trim((string)($_GET['register_date'] ?? date('Y-m-d')));
+$revenueChartRange = trim((string)($_GET['revenue_chart_range'] ?? 'this_month'));
+$revenueChartStart = trim((string)($_GET['revenue_chart_start'] ?? ''));
+$revenueChartEnd = trim((string)($_GET['revenue_chart_end'] ?? ''));
 $registerFilterRequested = count(array_intersect(
     ['register_date', 'register_department', 'register_shift', 'register_payment_status'],
     array_keys($_GET)
 )) > 0;
-$activeCollectionView = $canViewCollections && $registerFilterRequested ? 'daily-register' : 'shift-reports';
+$activeCollectionView = $canViewCollections && (
+    $registerFilterRequested || ($_GET['collection_view'] ?? '') === 'daily-register'
+) ? 'daily-register' : 'shift-reports';
 $registerError = '';
+$revenueChartError = '';
+$today = new DateTimeImmutable('today');
+if (!in_array($revenueChartRange, ['today', 'this_week', 'this_month', 'custom_range'], true)) {
+    $revenueChartError = 'Select a valid revenue chart date range.';
+    $revenueChartRange = 'this_month';
+}
+switch ($revenueChartRange) {
+    case 'today':
+        $revenueChartStart = $today->format('Y-m-d');
+        $revenueChartEnd = $revenueChartStart;
+        break;
+    case 'this_week':
+        $revenueChartStart = $today->modify('monday this week')->format('Y-m-d');
+        $revenueChartEnd = $today->modify('sunday this week')->format('Y-m-d');
+        break;
+    case 'this_month':
+        $revenueChartStart = $today->modify('first day of this month')->format('Y-m-d');
+        $revenueChartEnd = $today->modify('last day of this month')->format('Y-m-d');
+        break;
+    case 'custom_range':
+        if (!validDateValue($revenueChartStart) || !validDateValue($revenueChartEnd)) {
+            $revenueChartError = 'Select a valid start and end date for the custom range.';
+            $revenueChartStart = $today->modify('first day of this month')->format('Y-m-d');
+            $revenueChartEnd = $today->format('Y-m-d');
+        } elseif ($revenueChartEnd < $revenueChartStart) {
+            $revenueChartError = 'The custom range end date cannot be earlier than its start date.';
+        }
+        break;
+}
+$revenueChartCustomDatesValid = $revenueChartRange === 'custom_range'
+    && validDateValue($revenueChartStart)
+    && validDateValue($revenueChartEnd)
+    && $revenueChartEnd >= $revenueChartStart;
 if (!validDateValue($registerDate)) {
     $registerError = 'Select a valid date to view the Daily Collection Register.';
     $registerDate = date('Y-m-d');
 }
-$registerChartPeriod = trim((string)($_GET['register_chart_period'] ?? 'monthly'));
-if (!in_array($registerChartPeriod, ['daily', 'monthly'], true)) {
-    if ($registerError === '') {
-        $registerError = 'Select a valid revenue chart period.';
-    }
-    $registerChartPeriod = 'monthly';
+$revenueChartPeriod = trim((string)($_GET['revenue_chart_period'] ?? 'monthly'));
+if (!in_array($revenueChartPeriod, ['daily', 'monthly'], true)) {
+    $revenueChartError = 'Select a valid revenue chart period.';
+    $revenueChartPeriod = 'monthly';
 }
 $registerDepartment = canonicalCollectionDepartment(trim((string)($_GET['register_department'] ?? '')));
 $registerShift = trim((string)($_GET['register_shift'] ?? ''));
@@ -2442,8 +2439,8 @@ $registerSummary = [
     'paid_total' => 0.0,
     'balance_total' => 0.0,
 ];
-$registerDepartmentTotals = [];
-$registerCategoryTotals = [];
+$revenueDepartmentTotals = [];
+$revenueCategoryTotals = [];
 
 $registerRevenueExpr = 'COALESCE((SELECT SUM(cri.amount) FROM collection_revenue_items cri WHERE cri.collection_id = c.id), c.amount)';
 $registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0))';
@@ -2451,7 +2448,21 @@ $registerBalanceExpr = "({$registerRevenueExpr} - {$registerPaidExpr})";
 $registerPaymentStatusExpr = "CASE WHEN {$registerPaidExpr} = 0 AND {$registerRevenueExpr} > 0 THEN 'Unpaid' WHEN {$registerPaidExpr} > 0 AND {$registerPaidExpr} < {$registerRevenueExpr} THEN 'Partially Paid' ELSE 'Paid' END";
 $registerWhere = ["c.transaction_date = :register_date", "c.status = 'Posted'"];
 $registerParams = [':register_date' => $registerDate];
+$revenueChartWhere = ["c.status = 'Posted'"];
+$revenueChartWhere[] = 'c.transaction_date BETWEEN :revenue_chart_start AND :revenue_chart_end';
+$revenueChartParams = [
+    ':revenue_chart_start' => $revenueChartStart,
+    ':revenue_chart_end' => $revenueChartEnd,
+];
+$receiptVisibility = receiptSelectionVisibilityFilter($authUser);
+if ($receiptVisibility['sql'] !== '') {
+    $registerWhere[] = $receiptVisibility['sql'];
+    $registerParams += $receiptVisibility['params'];
+    $revenueChartWhere[] = $receiptVisibility['sql'];
+    $revenueChartParams += $receiptVisibility['params'];
+}
 
+if (!$isRevenueChartsPartial) {
 try {
     $departmentOptionsStatement = $pdo->query("SELECT DISTINCT department FROM collections WHERE department IS NOT NULL AND department <> '' ORDER BY department");
     foreach ($departmentOptionsStatement->fetchAll(PDO::FETCH_COLUMN) as $savedDepartment) {
@@ -2494,22 +2505,8 @@ try {
         }
     }
 
-    $registerVisibility = receiptSelectionVisibilityFilter($authUser);
-    if ($registerVisibility['sql'] !== '') {
-        $registerWhere[] = $registerVisibility['sql'];
-        $registerParams += $registerVisibility['params'];
-    }
     $registerWhereSql = implode(' AND ', $registerWhere);
     $registerFromSql = ' FROM collections c LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id ';
-    $registerChartWhere = $registerWhere;
-    $registerChartParams = $registerParams;
-    if ($registerChartPeriod === 'monthly') {
-        $registerChartWhere[0] = 'c.transaction_date BETWEEN :register_chart_start AND :register_chart_end';
-        unset($registerChartParams[':register_date']);
-        $registerChartParams[':register_chart_start'] = date('Y-m-01', strtotime($registerDate));
-        $registerChartParams[':register_chart_end'] = date('Y-m-t', strtotime($registerDate));
-    }
-    $registerChartWhereSql = implode(' AND ', $registerChartWhere);
 
     $registerRowsStatement = $pdo->prepare(
         "SELECT c.id, c.control_number, c.department, c.entered_by,
@@ -2545,57 +2542,55 @@ try {
     $registerSummaryStatement->execute($registerParams);
     $registerSummary = array_merge($registerSummary, $registerSummaryStatement->fetch(PDO::FETCH_ASSOC) ?: []);
 
-    $registerDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' WHEN LOWER(TRIM(c.department)) IN ('kitchen', 'pantry/kitchen') THEN 'Pantry/Kitchen' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
-    $registerDepartmentStatement = $pdo->prepare(
-        "SELECT {$registerDepartmentExpr} AS department,
-                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
-         {$registerFromSql}
-         WHERE {$registerChartWhereSql}
-         GROUP BY {$registerDepartmentExpr}
-         ORDER BY department"
-    );
-    $registerDepartmentStatement->execute($registerChartParams);
-    $registerDepartmentTotals = $registerDepartmentStatement->fetchAll(PDO::FETCH_ASSOC);
-
-    $registerCategoryStatement = $pdo->prepare(
-        "SELECT CASE WHEN cri.category = 'Others' AND NULLIF(TRIM(cri.other_description), '') IS NOT NULL
-                     THEN CONCAT('Others: ', cri.other_description) ELSE cri.category END AS category,
-                SUM(cri.amount) AS revenue_total
-         FROM collections c
-         LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id
-         JOIN collection_revenue_items cri ON cri.collection_id = c.id
-         WHERE {$registerChartWhereSql}
-         GROUP BY category"
-    );
-    $registerCategoryStatement->execute($registerChartParams);
-    $registerCategoryTotalsByName = [];
-    foreach ($registerCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $categoryTotal) {
-        $categoryName = (string)$categoryTotal['category'];
-        $registerCategoryTotalsByName[$categoryName] = (float)$categoryTotal['revenue_total'];
-    }
-
-    $legacyCategoryStatement = $pdo->prepare(
-        "SELECT CASE WHEN c.revenue_category = 'Others' AND NULLIF(TRIM(c.other_revenue_description), '') IS NOT NULL
-                     THEN CONCAT('Others: ', c.other_revenue_description) ELSE c.revenue_category END AS category,
-                SUM(c.amount) AS revenue_total
-         {$registerFromSql}
-         WHERE {$registerChartWhereSql}
-           AND NOT EXISTS (SELECT 1 FROM collection_revenue_items cri WHERE cri.collection_id = c.id)
-         GROUP BY category"
-    );
-    $legacyCategoryStatement->execute($registerChartParams);
-    foreach ($legacyCategoryStatement->fetchAll(PDO::FETCH_ASSOC) as $legacyCategoryTotal) {
-        $categoryName = (string)$legacyCategoryTotal['category'];
-        $registerCategoryTotalsByName[$categoryName] = ($registerCategoryTotalsByName[$categoryName] ?? 0.0)
-            + (float)$legacyCategoryTotal['revenue_total'];
-    }
-    uksort($registerCategoryTotalsByName, 'strnatcasecmp');
-    foreach ($registerCategoryTotalsByName as $categoryName => $categoryTotal) {
-        $registerCategoryTotals[] = ['category' => $categoryName, 'revenue_total' => $categoryTotal];
-    }
 } catch (PDOException $exception) {
     error_log('Daily collection register query failed: ' . $exception->getMessage());
     $registerError = 'Unable to load the Daily Collection Register.';
+}
+}
+
+$revenueChartWhereSql = implode(' AND ', $revenueChartWhere);
+$revenueChartFromSql = ' FROM collections c LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id ';
+if (!$isDailyRegisterPartial && $revenueChartError === '') {
+try {
+    $revenueDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' WHEN LOWER(TRIM(c.department)) IN ('kitchen', 'pantry/kitchen') THEN 'Pantry/Kitchen' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
+    $revenueDepartmentStatement = $pdo->prepare(
+        "SELECT {$revenueDepartmentExpr} AS department,
+                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
+         {$revenueChartFromSql}
+         WHERE {$revenueChartWhereSql}
+         GROUP BY {$revenueDepartmentExpr}
+         ORDER BY department"
+    );
+    $revenueDepartmentStatement->execute($revenueChartParams);
+    $revenueDepartmentTotals = $revenueDepartmentStatement->fetchAll(PDO::FETCH_ASSOC);
+
+    $itemCategoryExpr = revenueCategorySqlExpression('cri.category');
+    $itemDisplayCategoryExpr = "CASE WHEN {$itemCategoryExpr} = 'Others' AND NULLIF(TRIM(cri.other_description), '') IS NOT NULL
+                                     THEN CONCAT('Others: ', TRIM(cri.other_description)) ELSE {$itemCategoryExpr} END";
+    $legacyCategoryExpr = revenueCategorySqlExpression('c.revenue_category');
+    $legacyDisplayCategoryExpr = "CASE WHEN {$legacyCategoryExpr} = 'Others' AND NULLIF(TRIM(c.other_revenue_description), '') IS NOT NULL
+                                       THEN CONCAT('Others: ', TRIM(c.other_revenue_description)) ELSE {$legacyCategoryExpr} END";
+    $revenueCategoryExpr = "CASE WHEN cri.collection_id IS NULL
+                                 THEN {$legacyDisplayCategoryExpr}
+                                 ELSE {$itemDisplayCategoryExpr}
+                            END";
+    $revenueCategoryAmountExpr = 'CASE WHEN cri.collection_id IS NULL THEN c.amount ELSE cri.amount END';
+    $revenueCategoryStatement = $pdo->prepare(
+        "SELECT {$revenueCategoryExpr} AS category,
+                SUM({$revenueCategoryAmountExpr}) AS revenue_total
+         FROM collections c
+         LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id
+         LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
+         WHERE {$revenueChartWhereSql}
+         GROUP BY {$revenueCategoryExpr}
+         ORDER BY category"
+    );
+    $revenueCategoryStatement->execute($revenueChartParams);
+    $revenueCategoryTotals = $revenueCategoryStatement->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $exception) {
+    error_log('Revenue chart query failed: ' . $exception->getMessage());
+    $revenueChartError = 'Unable to load revenue charts.';
+}
 }
 
 $sortRegisterChartTotals = static function (array $totals, string $labelKey): array {
@@ -2607,8 +2602,8 @@ $sortRegisterChartTotals = static function (array $totals, string $labelKey): ar
     });
     return $totals;
 };
-$registerDepartmentTotals = $sortRegisterChartTotals($registerDepartmentTotals, 'department');
-$registerCategoryTotals = $sortRegisterChartTotals($registerCategoryTotals, 'category');
+$revenueDepartmentTotals = $sortRegisterChartTotals($revenueDepartmentTotals, 'department');
+$revenueCategoryTotals = $sortRegisterChartTotals($revenueCategoryTotals, 'category');
 
 $postValues = $_POST;
 $paperCategoryOptions = $paperCategories;
@@ -2658,7 +2653,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                 $items[] = [
                     'category' => $ri['category'],
                     'other_revenue_description' => $ri['other_description'] ?? '',
-                    'amount' => number_format((float)$ri['amount'], 2, '.', ''),
+                    'amount' => formatAmount($ri['amount']),
                 ];
             }
         } else {
@@ -2666,16 +2661,16 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             $items[] = [
                 'category' => $cat,
                 'other_revenue_description' => $transaction['other_revenue_description'] ?? '',
-                'amount' => number_format((float)$transaction['amount'], 2, '.', ''),
+                'amount' => formatAmount($transaction['amount']),
             ];
         }
         $editorReceipts[] = [
             'id' => (int)$transaction['id'],
             'control_number' => $ctrl,
             'items' => $items,
-            'cash_amount' => number_format((float)$transaction['cash_amount'], 2, '.', ''),
-            'card_amount' => number_format((float)$transaction['card_amount'], 2, '.', ''),
-            'online_amount' => number_format((float)$transaction['online_amount'], 2, '.', ''),
+            'cash_amount' => formatAmount($transaction['cash_amount']),
+            'card_amount' => formatAmount($transaction['card_amount']),
+            'online_amount' => formatAmount($transaction['online_amount']),
             'remarks' => $transaction['remarks'] ?? '',
         ];
     }
@@ -2694,18 +2689,20 @@ if ($canViewCollections) {
     ?>
     <section class="daily-register-charts-panel register-breakdown-grid" id="dailyRegisterCharts"
         aria-label="Daily collection revenue charts">
-        <div class="register-chart-toolbar">
-            <label for="registerChartPeriod">Revenue period</label>
-            <select id="registerChartPeriod">
-                <option value="daily" <?= $registerChartPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
-                <option value="monthly" <?= $registerChartPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
-            </select>
-        </div>
-        <?= renderRegisterRevenueChart($registerCategoryTotals, 'category', 'Revenue by Category', 'Revenue by category') ?>
-        <?= renderRegisterRevenueChart($registerDepartmentTotals, 'department', 'Revenue by Department', 'Revenue by department') ?>
+        <?php if ($revenueChartError !== ''): ?>
+            <p class="notice notice-error revenue-chart-error" role="alert"><?= escapeHtml($revenueChartError) ?></p>
+        <?php endif; ?>
+        <?= renderRegisterRevenueChart($revenueCategoryTotals, 'category', 'Revenue by Category', 'Revenue by category') ?>
+        <?= renderRegisterRevenueChart($revenueDepartmentTotals, 'department', 'Revenue by Department', 'Revenue by department') ?>
     </section>
     <?php
     $dailyRegisterChartsMarkup = (string)ob_get_clean();
+}
+if ($isRevenueChartsPartial) {
+    ob_end_clean();
+    header('Content-Type: text/html; charset=UTF-8');
+    echo $dailyRegisterChartsMarkup;
+    exit;
 }
 ?>
 <!DOCTYPE html>
@@ -2720,9 +2717,9 @@ if ($canViewCollections) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css">
-    <link rel="stylesheet" href="css/collections.css?v=20261222_05">
+    <link rel="stylesheet" href="css/collections.css?v=20261222_10">
 </head>
-<body>
+<body class="collections-page">
 
 <div class="page-layout">
 
@@ -2753,14 +2750,14 @@ if ($canViewCollections) {
             <div class="notice notice-info" role="status"><?= escapeHtml($ledgerNotice) ?> Open General Ledger to review and post the remaining drafts.</div>
         <?php endif; ?>
 
-        <nav class="filter-tabs collections-view-tabs" role="tablist" aria-label="Collections and revenue views">
-            <button type="button" class="filter-tab collections-view-tab <?= $activeCollectionView === 'shift-reports' ? 'active' : '' ?>" id="shiftReportsTab" role="tab"
+        <nav class="collections-view-tabs" role="tablist" aria-label="Collections and revenue views">
+            <button type="button" class="collections-view-tab <?= $activeCollectionView === 'shift-reports' ? 'active' : '' ?>" id="shiftReportsTab" role="tab"
                 aria-controls="shiftReportsPanel" aria-selected="<?= $activeCollectionView === 'shift-reports' ? 'true' : 'false' ?>"
                 tabindex="<?= $activeCollectionView === 'shift-reports' ? '0' : '-1' ?>" data-collection-tab="shift-reports">
                 Shift Reports
             </button>
             <?php if ($canViewCollections): ?>
-                <button type="button" class="filter-tab collections-view-tab <?= $activeCollectionView === 'daily-register' ? 'active' : '' ?>" id="dailyRegisterTab" role="tab"
+                <button type="button" class="collections-view-tab <?= $activeCollectionView === 'daily-register' ? 'active' : '' ?>" id="dailyRegisterTab" role="tab"
                     aria-controls="dailyRegisterPanel" aria-selected="<?= $activeCollectionView === 'daily-register' ? 'true' : 'false' ?>"
                     tabindex="<?= $activeCollectionView === 'daily-register' ? '0' : '-1' ?>" data-collection-tab="daily-register">
                     Daily Collection Register
@@ -2944,7 +2941,7 @@ if ($canViewCollections) {
                             <?php if (!$transactions): ?>
                                 <p class="empty-state">No transactions recorded for this shift.</p>
                             <?php else: ?>
-                                <div class="table-wrap">
+                                <div class="table-wrap shift-transaction-table-wrap">
                                     <table class="data-table transaction-table shift-transaction-table">
                                         <thead>
                                             <tr>
@@ -3093,13 +3090,7 @@ if ($canViewCollections) {
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Verified (Awaiting Cash)</span>
                                         </div>
-                                        <?php
-                                        $managerCanConfirmCash = $authUser['role'] === 'Manager'
-                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
-                                            && !empty($report['checked_by_is_manager'])
-                                            && strcasecmp(trim((string)$report['checked_by']), trim((string)$authUser['name'])) !== 0;
-                                        ?>
-                                        <?php if ($authUser['role'] === 'Admin' || $managerCanConfirmCash): ?>
+                                        <?php if (in_array($authUser['role'], ['Admin'], true)): ?>
                                             <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Confirm that you have physically received <?= formatAmount($totals['cash_amount']) ?> cash handover from <?= escapeHtml($report['checked_by'] ?: 'Manager') ?> for this checked shift summary?');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="confirm_cash">
@@ -3191,51 +3182,93 @@ if ($canViewCollections) {
             </section>
         <?php endif; ?>
         <?php if ($canViewCollections): ?>
-            <section class="panel daily-register-panel" id="dailyRegisterPanel" role="tabpanel" aria-labelledby="dailyRegisterTab"
+            <section class="daily-register-view" id="dailyRegisterPanel" role="tabpanel" aria-labelledby="dailyRegisterTab"
                 data-collection-tab-panel="daily-register" aria-hidden="<?= $activeCollectionView === 'daily-register' ? 'false' : 'true' ?>"
                 <?= $activeCollectionView === 'daily-register' ? '' : 'hidden' ?>>
-                <?= $dailyRegisterChartsMarkup ?>
-                <form method="get" action="collections.php" class="daily-register-filters">
-                    <input type="hidden" name="register_chart_period" id="registerChartPeriodValue" value="<?= escapeHtml($registerChartPeriod) ?>">
-                    <div class="filter-field">
-                        <label for="registerDate">Date</label>
-                        <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
-                    </div>
-                    <div class="filter-field">
-                        <label for="registerDepartment">Department</label>
-                        <select id="registerDepartment" name="register_department">
-                            <option value="">All departments</option>
-                            <?php foreach ($registerDepartmentOptions as $departmentOption): ?>
-                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml(displayCollectionDepartment($departmentOption)) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="filter-field">
-                        <label for="registerShift">Shift</label>
-                        <select id="registerShift" name="register_shift">
-                            <option value="">All shifts</option>
-                            <option value="Opening" <?= $registerShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
-                            <option value="Closing" <?= $registerShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
-                        </select>
-                    </div>
-                    <div class="filter-field">
-                        <label for="registerPaymentStatus">Payment status</label>
-                        <select id="registerPaymentStatus" name="register_payment_status">
-                            <option value="">All statuses</option>
-                            <?php foreach (['Paid', 'Partially Paid', 'Unpaid'] as $paymentStatusOption): ?>
-                                <option value="<?= escapeHtml($paymentStatusOption) ?>" <?= $registerPaymentStatus === $paymentStatusOption ? 'selected' : '' ?>><?= escapeHtml($paymentStatusOption) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <button type="submit" class="btn btn-primary">Apply filters</button>
-                </form>
-
-                <?php ob_start(); ?>
-                <div id="dailyRegisterResults">
+                <section class="panel revenue-charts-card" aria-label="Revenue charts">
+                    <form method="get" action="collections.php" class="revenue-chart-filters" id="revenueChartFilters">
+                        <input type="hidden" name="collection_view" value="daily-register">
+                        <div class="revenue-chart-filter-row">
+                            <div class="filter-field">
+                                <label for="revenueChartRange">Date range</label>
+                                <select id="revenueChartRange" name="revenue_chart_range">
+                                    <option value="today" <?= $revenueChartRange === 'today' ? 'selected' : '' ?>>Today</option>
+                                    <option value="this_week" <?= $revenueChartRange === 'this_week' ? 'selected' : '' ?>>This Week</option>
+                                    <option value="this_month" <?= $revenueChartRange === 'this_month' ? 'selected' : '' ?>>This Month</option>
+                                    <option value="custom_range" <?= $revenueChartRange === 'custom_range' ? 'selected' : '' ?>>Custom Range</option>
+                                </select>
+                            </div>
+                            <div class="filter-field">
+                                <label for="revenueChartPeriod">Revenue period</label>
+                                <select id="revenueChartPeriod" name="revenue_chart_period">
+                                    <option value="daily" <?= $revenueChartPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
+                                    <option value="monthly" <?= $revenueChartPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="revenue-chart-custom-row" id="revenueChartCustomRange"
+                            <?= $revenueChartRange === 'custom_range' ? '' : 'hidden' ?>>
+                            <div class="filter-field">
+                                <label for="revenueChartStart">Start date</label>
+                                <input type="date" id="revenueChartStart" name="revenue_chart_start"
+                                    value="<?= escapeHtml($revenueChartStart) ?>" required
+                                    <?= $revenueChartCustomDatesValid ? 'max="' . escapeHtml($revenueChartEnd) . '"' : '' ?>
+                                    <?= $revenueChartRange === 'custom_range' ? '' : 'disabled' ?>>
+                            </div>
+                            <div class="filter-field">
+                                <label for="revenueChartEnd">End date</label>
+                                <input type="date" id="revenueChartEnd" name="revenue_chart_end"
+                                    value="<?= escapeHtml($revenueChartEnd) ?>" required
+                                    <?= $revenueChartCustomDatesValid ? 'min="' . escapeHtml($revenueChartStart) . '"' : '' ?>
+                                    <?= $revenueChartRange === 'custom_range' ? '' : 'disabled' ?>>
+                            </div>
+                        </div>
+                    </form>
+                    <?= $dailyRegisterChartsMarkup ?>
+                </section>
+                <section class="panel daily-register-card" aria-label="Daily Collection Register">
+                    <form method="get" action="collections.php" class="daily-register-filters">
+                        <input type="hidden" name="collection_view" value="daily-register">
+                        <div class="daily-register-filter-row">
+                            <div class="filter-field">
+                                <label for="registerDate">Date</label>
+                                <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
+                            </div>
+                            <div class="filter-field">
+                                <label for="registerDepartment">Department</label>
+                                <select id="registerDepartment" name="register_department">
+                                    <option value="">All departments</option>
+                                    <?php foreach ($registerDepartmentOptions as $departmentOption): ?>
+                                        <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml(displayCollectionDepartment($departmentOption)) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="filter-field">
+                                <label for="registerShift">Shift</label>
+                                <select id="registerShift" name="register_shift">
+                                    <option value="">All shifts</option>
+                                    <option value="Opening" <?= $registerShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
+                                    <option value="Closing" <?= $registerShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
+                                </select>
+                            </div>
+                            <div class="filter-field">
+                                <label for="registerPaymentStatus">Payment status</label>
+                                <select id="registerPaymentStatus" name="register_payment_status">
+                                    <option value="">All statuses</option>
+                                    <?php foreach (['Paid', 'Partially Paid', 'Unpaid'] as $paymentStatusOption): ?>
+                                        <option value="<?= escapeHtml($paymentStatusOption) ?>" <?= $registerPaymentStatus === $paymentStatusOption ? 'selected' : '' ?>><?= escapeHtml($paymentStatusOption) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <button type="submit" class="btn btn-primary">Apply filters</button>
+                        </div>
+                    </form>
+                    <?php ob_start(); ?>
+                    <div id="dailyRegisterSummary" class="daily-register-summary">
                     <?php if ($registerError !== ''): ?>
-                        <div class="notice notice-error" role="alert" style="margin: 16px 20px 0;"><?= escapeHtml($registerError) ?></div>
+                        <div class="notice notice-error" role="alert"><?= escapeHtml($registerError) ?></div>
                     <?php endif; ?>
-                <div class="register-summary-grid">
+                    <div class="register-summary-grid">
                     <div class="register-summary-card register-summary-total"><span>Total Revenue</span><strong><?= formatAmount($registerSummary['revenue_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
@@ -3243,9 +3276,13 @@ if ($canViewCollections) {
                     <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
                     <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
                 </div>
-
+                    </div>
+                    <?php $dailyRegisterSummaryMarkup = (string)ob_get_clean(); ?>
+                    <?= $dailyRegisterSummaryMarkup ?>
+                <?php ob_start(); ?>
+                <div id="dailyRegisterResults" class="daily-register-results" aria-labelledby="dailyRegisterHeading">
                 <div class="daily-register-header">
-                    <h2>Daily Register</h2>
+                    <h2 id="dailyRegisterHeading">Daily Register</h2>
                     <button type="button" class="btn btn-secondary daily-register-download" id="downloadDailyRegister">Download PDF</button>
                 </div>
 
@@ -3299,9 +3336,8 @@ if ($canViewCollections) {
                                 <?php endforeach; ?>
                             <?php endif; ?>
                         </tbody>
-                    </table>
-                </div>
-
+                        </table>
+                    </div>
                 </div>
             <?php
             $dailyRegisterMarkup = ob_get_clean();
@@ -3309,13 +3345,14 @@ if ($canViewCollections) {
                 ob_end_clean();
                 header('Content-Type: text/html; charset=UTF-8');
                 echo '<div id="dailyRegisterPartialResponse">';
+                echo $dailyRegisterSummaryMarkup;
                 echo $dailyRegisterMarkup;
-                echo $dailyRegisterChartsMarkup;
                 echo '</div>';
                 exit;
             }
             echo $dailyRegisterMarkup;
             ?>
+                </section>
             </section>
         <?php endif; ?>
     </main>
@@ -3594,6 +3631,7 @@ if ($canViewCollections) {
                                        class="category-amount-input"
                                        name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][amount]"
                                        value=""
+                                       placeholder="0.00"
                                        required>
                             </div>
                         </div>
@@ -3784,7 +3822,7 @@ if ($canViewCollections) {
                 </div>
             </div>
 
-            <div class="table-wrap">
+            <div class="table-wrap report-table-wrap">
                 <table class="data-table" id="reportTable">
                     <thead>
                         <tr>
@@ -4101,6 +4139,6 @@ if ($canViewCollections) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/collections.js?v=20261222_04" defer></script>
+<script src="js/collections.js?v=20261222_09" defer></script>
 </body>
 </html>

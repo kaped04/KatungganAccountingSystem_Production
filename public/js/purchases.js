@@ -610,10 +610,17 @@ document.addEventListener('DOMContentLoaded', function () {
     const rcvReceiptKey = document.getElementById('rcvReceiptKey');
     const rcvPoNumberDisplay = document.getElementById('rcvPoNumberDisplay');
     const rcvActualSupplier = document.getElementById('rcvActualSupplier');
+    const rcvActualSupplierDisplay = document.getElementById('rcvActualSupplierDisplay');
     const rcvDateDisplay = document.getElementById('rcvDateDisplay');
     const rcvInvNum = document.getElementById('rcvInvNum');
     const receiveModalTableBody = document.getElementById('receiveModalTableBody');
     const receiveItemsForm = document.getElementById('receiveItemsForm');
+    function syncReceivingSupplierDisplay() {
+        if (rcvActualSupplierDisplay) {
+            rcvActualSupplierDisplay.textContent = rcvActualSupplier?.value.trim() || '—';
+        }
+    }
+    rcvActualSupplier?.addEventListener('input', syncReceivingSupplierDisplay);
 
     const rcvPaymentStatus = document.getElementById('rcvPaymentStatus');
     const rcvPaymentMethodWrap = document.getElementById('rcvPaymentMethodWrap');
@@ -641,6 +648,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (rcvActualSupplier) {
                 rcvActualSupplier.value = initialSupplier === '—' ? '' : initialSupplier;
             }
+            syncReceivingSupplierDisplay();
             if (rcvDateDisplay) rcvDateDisplay.textContent = btn.dataset.date || '—';
 
             if (rcvPaymentStatus) {
@@ -669,6 +677,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (rcvActualSupplier && !rcvActualSupplier.value.trim() && poSupplier !== '') {
                         rcvActualSupplier.value = poSupplier;
                     }
+                    syncReceivingSupplierDisplay();
                     const items = data.items || [];
                     const isPoCompleted = ['Cancelled', 'Rejected', 'Closed', 'Received', 'Fully Received', 'Completed'].includes(po.status);
 

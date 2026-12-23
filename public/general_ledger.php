@@ -623,7 +623,7 @@ $cosStructure = [
     ['key' => 'cafe_cost',     'code' => '5030', 'name' => 'Café Cost',     'remark' => ''],
     ['key' => 'souvenir_cost', 'code' => '5040', 'name' => 'Souvenir Cost', 'remark' => ''],
     ['key' => 'transpo_cost',  'code' => '5050', 'name' => 'Transpo Cost',  'remark' => 'Transportation and Tour Costs'],
-    ['key' => 'tour_cost',     'code' => '',     'name' => 'Tour Cost',     'remark' => 'Bundled under Account 5050 Transpo Cost'],
+    ['key' => 'tour_cost',     'code' => '',     'name' => 'Tour Cost',     'remark' => 'Bundled under Transpo Cost'],
 ];
 
 $cosRows = [];
@@ -663,11 +663,11 @@ $eventSuppliesVal = isset($balancesByCode['5070']) ? (float)$balancesByCode['507
 $miscDirectVal = isset($balancesByCode['5090']) ? (float)$balancesByCode['5090']['value'] : 0.0;
 
 $otherOpexDepartmentLines = [
-    ['code' => '', 'name' => 'Room',                 'remark' => 'Direct room supplies classified under COS (5020)', 'value' => 0.0],
-    ['code' => '', 'name' => 'Café',                 'remark' => 'Direct café supplies classified under COS (5030)', 'value' => 0.0],
-    ['code' => '', 'name' => 'Souvenir',             'remark' => 'Direct souvenir costs classified under COS (5040)', 'value' => 0.0],
-    ['code' => '', 'name' => 'Transpo',              'remark' => 'Direct transport costs classified under COS (5050)', 'value' => 0.0],
-    ['code' => '', 'name' => 'Tour',                 'remark' => 'Direct tour costs classified under COS (5050)', 'value' => 0.0],
+    ['code' => '', 'name' => 'Room',                 'remark' => 'Direct room supplies classified under COS', 'value' => 0.0],
+    ['code' => '', 'name' => 'Café',                 'remark' => 'Direct café supplies classified under COS', 'value' => 0.0],
+    ['code' => '', 'name' => 'Souvenir',             'remark' => 'Direct souvenir costs classified under COS', 'value' => 0.0],
+    ['code' => '', 'name' => 'Transpo',              'remark' => 'Direct transport costs classified under COS', 'value' => 0.0],
+    ['code' => '', 'name' => 'Tour',                 'remark' => 'Direct tour costs classified under COS', 'value' => 0.0],
     ['code' => ($poolSuppliesVal > 0 ? '5060' : ''), 'name' => 'Pool + Lunch Package', 'remark' => ($poolSuppliesVal > 0 ? 'Pool and Recreation Supplies' : 'No separate OPEX account in COA'), 'value' => $poolSuppliesVal],
     ['code' => ($eventSuppliesVal > 0 ? '5070' : ''), 'name' => 'Event',                'remark' => ($eventSuppliesVal > 0 ? 'Event Supplies' : 'No separate OPEX account in COA'), 'value' => $eventSuppliesVal],
 ];
@@ -704,25 +704,6 @@ $totalOtherOpex = round($totalOtherOpex, 2);
 
 $totalOPEX = round($totalPayroll + $totalUtilities + $totalOtherOpex, 2);
 
-// 4. TOTAL COST & OPERATING EXPENSES
-$totalCostAndOpex = round($totalCOS + $totalOPEX, 2);
-
-// 5. GROSS OPERATING PROFIT (GOP)
-$gop = round($totalRevenue - $totalCostAndOpex, 2);
-$gopPercent = ($totalRevenue > 0) ? round(($gop / $totalRevenue) * 100, 1) : null;
-$gopPercentDisplay = ($totalRevenue <= 0.0) ? 'N/A' : (number_format($gopPercent, 1) . '%');
-
-// 6. COST PERCENTAGES
-$rentalExpense = 0.0;
-foreach ($balances as $b) {
-    if (stripos($b['account_name'], 'rent') !== false && stripos($b['account_name'], 'pool') === false) {
-        $rentalExpense += (float)$b['value'];
-    }
-}
-$rentalExpense = round($rentalExpense, 2);
-$foodCost = isset($balancesByCode['5000']) ? (float)$balancesByCode['5000']['value'] : 0.0;
-$beverageCost = isset($balancesByCode['5010']) ? (float)$balancesByCode['5010']['value'] : 0.0;
-
 $draftsQuery = $pdo->prepare("SELECT
     (SELECT COUNT(*) FROM collections c WHERE c.status='Posted' AND c.transaction_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='collections' AND je.source_id=c.id AND je.status='Posted'))+
     (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND e.expense_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
@@ -730,16 +711,6 @@ $draftsQuery->execute([$fromFR, $toFR, $fromFR, $toFR]);
 $unpostedCount = (int)$draftsQuery->fetchColumn();
 $complete = ($unpostedCount === 0);
 $generatedAt = date('Y-m-d H:i:s');
-
-$percent = static function (float $value) use ($totalRevenue, $complete): string {
-    return (!$complete || $totalRevenue == 0.0) ? '—' : number_format($value / $totalRevenue * 100, 1) . '%';
-};
-
-$calcCostPct = static function (float $amount) use ($totalRevenue, $complete): string {
-    if (!$complete) return '—';
-    if ($totalRevenue <= 0.0) return 'N/A';
-    return number_format(round(($amount / $totalRevenue) * 100, 1), 1) . '%';
-};
 
 if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     auth_require_permission($pdo, 'Financial Reports', 'export');
@@ -754,58 +725,42 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     fputcsv($out, []);
 
     // 1. REVENUE
-    fputcsv($out, ['1. REVENUE', 'Code', 'Amount', '% of Revenue', 'Remarks']);
+    fputcsv($out, ['1. REVENUE']);
     foreach ($revenueRows as $line) {
-        fputcsv($out, [$line['name'], $line['code'], number_format($line['value'], 2, '.', ''), $percent($line['value']), $line['remark']]);
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL REVENUE', '', number_format($totalRevenue, 2, '.', ''), '100.0%']);
+    fputcsv($out, ['TOTAL REVENUE', number_format($totalRevenue, 2, '.', '')]);
     fputcsv($out, []);
 
     // 2. COST OF SERVICES
-    fputcsv($out, ['2. COST OF SERVICES', 'Code', 'Amount', '% of Revenue', 'Remarks']);
+    fputcsv($out, ['2. COST OF SERVICES']);
     foreach ($cosRows as $line) {
-        fputcsv($out, [$line['name'], $line['code'], number_format($line['value'], 2, '.', ''), $percent($line['value']), $line['remark']]);
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL COST OF SERVICES', '', number_format($totalCOS, 2, '.', ''), $percent($totalCOS)]);
+    fputcsv($out, ['TOTAL COST OF SERVICES', number_format($totalCOS, 2, '.', '')]);
     fputcsv($out, []);
 
     // 3. OPERATING EXPENSES
     fputcsv($out, ['3. OPERATING EXPENSES']);
-    fputcsv($out, ['PAYROLL', 'Code', 'Amount', '% of Revenue', 'Remarks']);
+    fputcsv($out, ['PAYROLL']);
     foreach ($payrollRows as $line) {
-        fputcsv($out, [$line['name'], $line['code'], number_format($line['value'], 2, '.', ''), $percent($line['value']), $line['remark']]);
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL PAYROLL', '', number_format($totalPayroll, 2, '.', ''), $percent($totalPayroll)]);
+    fputcsv($out, ['TOTAL PAYROLL', number_format($totalPayroll, 2, '.', '')]);
 
-    fputcsv($out, ['UTILITIES', 'Code', 'Amount', '% of Revenue', 'Remarks']);
+    fputcsv($out, ['UTILITIES']);
     foreach ($utilityRows as $line) {
-        fputcsv($out, [$line['name'], $line['code'], number_format($line['value'], 2, '.', ''), $percent($line['value']), $line['remark']]);
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL UTILITIES', '', number_format($totalUtilities, 2, '.', ''), $percent($totalUtilities)]);
+    fputcsv($out, ['TOTAL UTILITIES', number_format($totalUtilities, 2, '.', '')]);
 
-    fputcsv($out, ['OTHER OPERATING EXPENSES', 'Code', 'Amount', '% of Revenue', 'Remarks']);
+    fputcsv($out, ['OTHER OPERATING EXPENSES']);
     foreach ($otherOpexRows as $line) {
-        fputcsv($out, [$line['name'], $line['code'], number_format($line['value'], 2, '.', ''), $percent($line['value']), $line['remark']]);
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL OTHER OPERATING EXPENSES', '', number_format($totalOtherOpex, 2, '.', ''), $percent($totalOtherOpex)]);
-    fputcsv($out, ['TOTAL OPERATING EXPENSES', '', number_format($totalOPEX, 2, '.', ''), $percent($totalOPEX)]);
+    fputcsv($out, ['TOTAL OTHER OPERATING EXPENSES', number_format($totalOtherOpex, 2, '.', '')]);
+    fputcsv($out, ['TOTAL OPERATING EXPENSES', number_format($totalOPEX, 2, '.', '')]);
     fputcsv($out, []);
-
-    // 4. TOTAL COST & OPERATING EXPENSES
-    fputcsv($out, ['4. TOTAL COST & OPERATING EXPENSES', '', number_format($totalCostAndOpex, 2, '.', ''), $percent($totalCostAndOpex)]);
-    fputcsv($out, []);
-
-    // 5. GROSS OPERATING PROFIT
-    fputcsv($out, ['5. GROSS OPERATING PROFIT (GOP)', '', $complete ? number_format($gop, 2, '.', '') : 'WITHHELD', $complete ? $gopPercentDisplay : 'WITHHELD']);
-    fputcsv($out, []);
-
-    // 6. COST PERCENTAGES
-    fputcsv($out, ['6. COST PERCENTAGES', 'Base Amount', 'Percentage']);
-    fputcsv($out, ['Payroll Cost %', number_format($totalPayroll, 2, '.', ''), $calcCostPct($totalPayroll)]);
-    fputcsv($out, ['Utilities Cost %', number_format($totalUtilities, 2, '.', ''), $calcCostPct($totalUtilities)]);
-    fputcsv($out, ['Rental Cost %', number_format($rentalExpense, 2, '.', ''), $calcCostPct($rentalExpense)]);
-    fputcsv($out, ['Food Cost %', number_format($foodCost, 2, '.', ''), $calcCostPct($foodCost)]);
-    fputcsv($out, ['Beverage Cost %', number_format($beverageCost, 2, '.', ''), $calcCostPct($beverageCost)]);
 
     fclose($out);
     exit;
@@ -1411,24 +1366,14 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 <a href="#report-section-revenue" class="summary-card is-clickable js-report-jump" title="Click to view posted revenue breakdown">
                     <div class="summary-label">Total Revenue</div>
                     <div class="summary-value" style="color: #15803d;"><?= gl_money($totalRevenue) ?></div>
-                    <div class="summary-note">12 department revenue lines</div>
                 </a>
                 <a href="#report-section-cos" class="summary-card is-clickable js-report-jump" title="Click to view Cost of Services breakdown">
                     <div class="summary-label">Cost of Services (COS)</div>
                     <div class="summary-value" style="color: #b45309;"><?= gl_money($totalCOS) ?></div>
-                    <div class="summary-note"><?= $percent($totalCOS) ?> of total revenue</div>
                 </a>
                 <a href="#report-section-opex" class="summary-card is-clickable js-report-jump" title="Click to view Operating Expenses breakdown">
                     <div class="summary-label">Operating Expenses (OPEX)</div>
                     <div class="summary-value" style="color: #4338ca;"><?= gl_money($totalOPEX) ?></div>
-                    <div class="summary-note"><?= $percent($totalOPEX) ?> of total revenue</div>
-                </a>
-                <a href="#report-section-gop" class="summary-card is-clickable js-report-jump" title="Click to view Gross Operating Profit">
-                    <div class="summary-label">Gross Operating Profit (GOP)</div>
-                    <div class="summary-value" style="color: <?= $gop >= 0 ? '#08306b' : '#b91c1c' ?>;">
-                        <?= $complete ? gl_money($gop) : '—' ?>
-                    </div>
-                    <div class="summary-note"><?= $complete ? ($gopPercentDisplay . ' GOP margin') : 'Totals withheld' ?></div>
                 </a>
             </div>
 
@@ -1442,8 +1387,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <?php else: ?>
                 <?php if (!$complete): ?>
                     <div class="accounting-warning">
-                        <strong>Incomplete accounting activity: Aggregate profit metrics withheld.</strong>
-                        <?= number_format($unpostedCount) ?> recorded collection or expense source transaction(s) in this date range have no Posted General Ledger entry. The itemized report below reflects posted journal activity only; summary profit figures and margins are withheld until all source transactions are posted.
+                        <strong>Incomplete accounting activity.</strong>
+                        <?= number_format($unpostedCount) ?> recorded collection or expense source transaction(s) in this date range have no Posted General Ledger entry. The report below reflects posted journal activity only.
                     </div>
                 <?php endif; ?>
 
@@ -1473,21 +1418,16 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <div class="report-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['code']): ?>
-                                        <span class="text-muted" style="font-size: 11px; font-weight: normal;">(<?= gl_h($line['code']) ?>)</span>
-                                    <?php endif; ?>
                                     <?php if ($line['remark'] !== ''): ?>
                                         <span class="report-remark"><?= gl_h($line['remark']) ?></span>
                                     <?php endif; ?>
                                 </span>
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
-                                <span class="percent-col"><?= $percent($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
                         <div class="report-line total">
                             <span>TOTAL REVENUE</span>
                             <span class="numeric"><?= gl_money($totalRevenue) ?></span>
-                            <span class="percent-col">100.0%</span>
                         </div>
                     </div>
 
@@ -1501,21 +1441,16 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <div class="report-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['code']): ?>
-                                        <span class="text-muted" style="font-size: 11px; font-weight: normal;">(<?= gl_h($line['code']) ?>)</span>
-                                    <?php endif; ?>
                                     <?php if ($line['remark'] !== ''): ?>
                                         <span class="report-remark"><?= gl_h($line['remark']) ?></span>
                                     <?php endif; ?>
                                 </span>
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
-                                <span class="percent-col"><?= $percent($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
                         <div class="report-line total">
                             <span>TOTAL COST OF SERVICES</span>
                             <span class="numeric"><?= gl_money($totalCOS) ?></span>
-                            <span class="percent-col"><?= $percent($totalCOS) ?></span>
                         </div>
                     </div>
 
@@ -1532,21 +1467,16 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <div class="report-line sub-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['code']): ?>
-                                        <span class="text-muted" style="font-size: 11px; font-weight: normal;">(<?= gl_h($line['code']) ?>)</span>
-                                    <?php endif; ?>
                                     <?php if ($line['remark'] !== ''): ?>
                                         <span class="report-remark"><?= gl_h($line['remark']) ?></span>
                                     <?php endif; ?>
                                 </span>
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
-                                <span class="percent-col"><?= $percent($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
                         <div class="report-line sub-total">
                             <span>TOTAL PAYROLL</span>
                             <span class="numeric"><?= gl_money($totalPayroll) ?></span>
-                            <span class="percent-col"><?= $percent($totalPayroll) ?></span>
                         </div>
 
                         <!-- UTILITIES -->
@@ -1555,21 +1485,16 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <div class="report-line sub-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['code']): ?>
-                                        <span class="text-muted" style="font-size: 11px; font-weight: normal;">(<?= gl_h($line['code']) ?>)</span>
-                                    <?php endif; ?>
                                     <?php if ($line['remark'] !== ''): ?>
                                         <span class="report-remark"><?= gl_h($line['remark']) ?></span>
                                     <?php endif; ?>
                                 </span>
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
-                                <span class="percent-col"><?= $percent($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
                         <div class="report-line sub-total">
                             <span>TOTAL UTILITIES</span>
                             <span class="numeric"><?= gl_money($totalUtilities) ?></span>
-                            <span class="percent-col"><?= $percent($totalUtilities) ?></span>
                         </div>
 
                         <!-- OTHER OPERATING EXPENSES -->
@@ -1578,281 +1503,101 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <div class="report-line sub-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['code']): ?>
-                                        <span class="text-muted" style="font-size: 11px; font-weight: normal;">(<?= gl_h($line['code']) ?>)</span>
-                                    <?php endif; ?>
                                     <?php if ($line['remark'] !== ''): ?>
                                         <span class="report-remark"><?= gl_h($line['remark']) ?></span>
                                     <?php endif; ?>
                                 </span>
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
-                                <span class="percent-col"><?= $percent($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
                         <div class="report-line sub-total">
                             <span>TOTAL OTHER OPERATING EXPENSES</span>
                             <span class="numeric"><?= gl_money($totalOtherOpex) ?></span>
-                            <span class="percent-col"><?= $percent($totalOtherOpex) ?></span>
                         </div>
 
                         <!-- TOTAL OPERATING EXPENSES -->
                         <div class="report-line total" style="margin-top: 8px;">
                             <span>TOTAL OPERATING EXPENSES</span>
                             <span class="numeric"><?= gl_money($totalOPEX) ?></span>
-                            <span class="percent-col"><?= $percent($totalOPEX) ?></span>
                         </div>
                     </div>
-
-                    <!-- 4. TOTAL COST & OPERATING EXPENSES -->
-                    <div class="report-line total cost-opex-total">
-                        <span>4. TOTAL COST &amp; OPERATING EXPENSES</span>
-                        <span class="numeric"><?= gl_money($totalCostAndOpex) ?></span>
-                        <span class="percent-col"><?= $percent($totalCostAndOpex) ?></span>
-                    </div>
-
-                    <!-- 5. GROSS OPERATING PROFIT (GOP) -->
-                    <div class="report-line grand-total" id="report-section-gop" style="scroll-margin-top: 80px;">
-                        <span>5. GROSS OPERATING PROFIT (GOP)</span>
-                        <span class="numeric"><?= $complete ? gl_money($gop) : '—' ?></span>
-                        <span class="percent-col"><?= $complete ? $gopPercentDisplay : '—' ?></span>
-                    </div>
-
-                    <!-- 6. COST PERCENTAGES -->
-                    <div class="report-section">
-                        <h3><span>6. Cost Percentages (% of Total Revenue)</span></h3>
-                        <div class="report-line">
-                            <span>
-                                <strong>Payroll Cost %</strong>
-                                <span class="report-remark">(Total Payroll / Total Revenue) &times; 100</span>
-                            </span>
-                            <span class="numeric"><?= gl_money($totalPayroll) ?></span>
-                            <span class="percent-col"><?= $calcCostPct($totalPayroll) ?></span>
-                        </div>
-                        <div class="report-line">
-                            <span>
-                                <strong>Utilities Cost %</strong>
-                                <span class="report-remark">(Total Utilities / Total Revenue) &times; 100</span>
-                            </span>
-                            <span class="numeric"><?= gl_money($totalUtilities) ?></span>
-                            <span class="percent-col"><?= $calcCostPct($totalUtilities) ?></span>
-                        </div>
-                        <div class="report-line">
-                            <span>
-                                <strong>Rental Cost %</strong>
-                                <span class="report-remark">No separate Rental Expense account in Chart of Accounts</span>
-                            </span>
-                            <span class="numeric"><?= gl_money($rentalExpense) ?></span>
-                            <span class="percent-col"><?= $calcCostPct($rentalExpense) ?></span>
-                        </div>
-                        <div class="report-line">
-                            <span>
-                                <strong>Food Cost %</strong>
-                                <span class="report-remark">Account 5000 (Food Supplies); excludes Room Service &amp; Pool F&amp;B double-counting</span>
-                            </span>
-                            <span class="numeric"><?= gl_money($foodCost) ?></span>
-                            <span class="percent-col"><?= $calcCostPct($foodCost) ?></span>
-                        </div>
-                        <div class="report-line">
-                            <span>
-                                <strong>Beverage Cost %</strong>
-                                <span class="report-remark">Account 5010 (Beverage Supplies)</span>
-                            </span>
-                            <span class="numeric"><?= gl_money($beverageCost) ?></span>
-                            <span class="percent-col"><?= $calcCostPct($beverageCost) ?></span>
-                        </div>
-                    </div>
-
-                    <p class="accounting-note">
-                        <strong>Accounting Standard:</strong> Gross Operating Profit (GOP) = Total Revenue &minus; Total Cost &amp; Operating Expenses. Derived strictly from posted double-entry General Ledger records.
-                    </p>
                 </div>
 
-                <!-- Print / Save as PDF Excel-Type Table (Only printed to PDF) -->
+                <!-- Print / Save as PDF table -->
                 <div class="pnl-print-only" style="display: none;">
                     <table class="excel-print-table">
                         <thead>
                             <tr>
-                                <th style="text-align: left;">Account / Line Item Description</th>
-                                <th style="text-align: center; width: 100px;">Account Code</th>
-                                <th style="text-align: right; width: 130px;">Amount (₱)</th>
-                                <th style="text-align: right; width: 90px;">% of Revenue</th>
+                                <th style="text-align: left;">Line Item</th>
+                                <th style="text-align: right; width: 150px;">Amount (₱)</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <!-- 1. REVENUE -->
-                            <tr class="excel-section-row">
-                                <td colspan="4"><strong>1. REVENUE</strong></td>
-                            </tr>
+                            <tr class="excel-section-row"><td colspan="2"><strong>1. REVENUE</strong></td></tr>
                             <?php foreach ($revenueRows as $line): ?>
                                 <tr class="excel-data-row">
-                                    <td>
-                                        <?= gl_h($line['name']) ?>
-                                        <?php if ($line['remark'] !== ''): ?>
-                                            <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span>
-                                        <?php endif; ?>
-                                    </td>
-                                    <td class="text-center"><?= gl_h($line['code']) ?></td>
+                                    <td><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                    <td class="numeric"><?= $percent($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL REVENUE</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalRevenue) ?></strong></td>
-                                <td class="numeric"><strong>100.0%</strong></td>
                             </tr>
+                            <tr class="excel-spacer-row"><td colspan="2"></td></tr>
 
-                            <tr class="excel-spacer-row"><td colspan="4"></td></tr>
-
-                            <!-- 2. COST OF SERVICES -->
-                            <tr class="excel-section-row">
-                                <td colspan="4"><strong>2. COST OF SERVICES</strong></td>
-                            </tr>
+                            <tr class="excel-section-row"><td colspan="2"><strong>2. COST OF SERVICES</strong></td></tr>
                             <?php foreach ($cosRows as $line): ?>
                                 <tr class="excel-data-row">
-                                    <td>
-                                        <?= gl_h($line['name']) ?>
-                                        <?php if ($line['remark'] !== ''): ?>
-                                            <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span>
-                                        <?php endif; ?>
-                                    </td>
-                                    <td class="text-center"><?= gl_h($line['code']) ?></td>
+                                    <td><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                    <td class="numeric"><?= $percent($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL COST OF SERVICES</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalCOS) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalCOS) ?></strong></td>
                             </tr>
+                            <tr class="excel-spacer-row"><td colspan="2"></td></tr>
 
-                            <tr class="excel-spacer-row"><td colspan="4"></td></tr>
-
-                            <!-- 3. OPERATING EXPENSES -->
-                            <tr class="excel-section-row">
-                                <td colspan="4"><strong>3. OPERATING EXPENSES</strong></td>
-                            </tr>
-                            <tr class="excel-subsection-row"><td colspan="4">PAYROLL</td></tr>
+                            <tr class="excel-section-row"><td colspan="2"><strong>3. OPERATING EXPENSES</strong></td></tr>
+                            <tr class="excel-subsection-row"><td colspan="2">PAYROLL</td></tr>
                             <?php foreach ($payrollRows as $line): ?>
                                 <tr class="excel-data-row">
                                     <td style="padding-left: 18px;"><?= gl_h($line['name']) ?></td>
-                                    <td class="text-center"><?= gl_h($line['code']) ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                    <td class="numeric"><?= $percent($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <tr class="excel-subtotal-row">
                                 <td style="padding-left: 18px;"><strong>TOTAL PAYROLL</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalPayroll) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalPayroll) ?></strong></td>
                             </tr>
 
-                            <tr class="excel-subsection-row"><td colspan="4">UTILITIES</td></tr>
+                            <tr class="excel-subsection-row"><td colspan="2">UTILITIES</td></tr>
                             <?php foreach ($utilityRows as $line): ?>
                                 <tr class="excel-data-row">
-                                    <td style="padding-left: 18px;">
-                                        <?= gl_h($line['name']) ?>
-                                        <?php if ($line['remark'] !== ''): ?>
-                                            <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span>
-                                        <?php endif; ?>
-                                    </td>
-                                    <td class="text-center"><?= gl_h($line['code']) ?></td>
+                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                    <td class="numeric"><?= $percent($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <tr class="excel-subtotal-row">
                                 <td style="padding-left: 18px;"><strong>TOTAL UTILITIES</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalUtilities) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalUtilities) ?></strong></td>
                             </tr>
 
-                            <tr class="excel-subsection-row"><td colspan="4">OTHER OPERATING EXPENSES</td></tr>
+                            <tr class="excel-subsection-row"><td colspan="2">OTHER OPERATING EXPENSES</td></tr>
                             <?php foreach ($otherOpexRows as $line): ?>
                                 <tr class="excel-data-row">
-                                    <td style="padding-left: 18px;">
-                                        <?= gl_h($line['name']) ?>
-                                        <?php if ($line['remark'] !== ''): ?>
-                                            <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span>
-                                        <?php endif; ?>
-                                    </td>
-                                    <td class="text-center"><?= gl_h($line['code']) ?></td>
+                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                    <td class="numeric"><?= $percent($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             <tr class="excel-subtotal-row">
                                 <td style="padding-left: 18px;"><strong>TOTAL OTHER OPERATING EXPENSES</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalOtherOpex) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalOtherOpex) ?></strong></td>
                             </tr>
-
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL OPERATING EXPENSES</strong></td>
-                                <td class="text-center"></td>
                                 <td class="numeric"><strong><?= gl_money($totalOPEX) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalOPEX) ?></strong></td>
-                            </tr>
-
-                            <tr class="excel-spacer-row"><td colspan="4"></td></tr>
-
-                            <!-- 4. TOTAL COST & OPERATING EXPENSES -->
-                            <tr class="excel-combined-total-row">
-                                <td colspan="2"><strong>4. TOTAL COST &amp; OPERATING EXPENSES</strong></td>
-                                <td class="numeric"><strong><?= gl_money($totalCostAndOpex) ?></strong></td>
-                                <td class="numeric"><strong><?= $percent($totalCostAndOpex) ?></strong></td>
-                            </tr>
-
-                            <tr class="excel-spacer-row"><td colspan="4"></td></tr>
-
-                            <!-- 5. GROSS OPERATING PROFIT -->
-                            <tr class="excel-grand-total-row">
-                                <td colspan="2"><strong>5. GROSS OPERATING PROFIT (GOP)</strong></td>
-                                <td class="numeric"><strong><?= $complete ? gl_money($gop) : '—' ?></strong></td>
-                                <td class="numeric"><strong><?= $complete ? $gopPercentDisplay : '—' ?></strong></td>
-                            </tr>
-
-                            <tr class="excel-spacer-row"><td colspan="4"></td></tr>
-
-                            <!-- 6. COST PERCENTAGES -->
-                            <tr class="excel-section-row">
-                                <td colspan="4"><strong>6. COST PERCENTAGES (% OF TOTAL REVENUE)</strong></td>
-                            </tr>
-                            <tr class="excel-data-row">
-                                <td>Payroll Cost % <span class="excel-remark">((Total Payroll / Total Revenue) &times; 100)</span></td>
-                                <td class="text-center">6000</td>
-                                <td class="numeric"><?= gl_money($totalPayroll) ?></td>
-                                <td class="numeric"><strong><?= $calcCostPct($totalPayroll) ?></strong></td>
-                            </tr>
-                            <tr class="excel-data-row">
-                                <td>Utilities Cost % <span class="excel-remark">((Total Utilities / Total Revenue) &times; 100)</span></td>
-                                <td class="text-center">6010-6040</td>
-                                <td class="numeric"><?= gl_money($totalUtilities) ?></td>
-                                <td class="numeric"><strong><?= $calcCostPct($totalUtilities) ?></strong></td>
-                            </tr>
-                            <tr class="excel-data-row">
-                                <td>Rental Cost % <span class="excel-remark">(No separate Rental Expense in COA)</span></td>
-                                <td class="text-center">&mdash;</td>
-                                <td class="numeric"><?= gl_money($rentalExpense) ?></td>
-                                <td class="numeric"><strong><?= $calcCostPct($rentalExpense) ?></strong></td>
-                            </tr>
-                            <tr class="excel-data-row">
-                                <td>Food Cost % <span class="excel-remark">(Account 5000; excludes Room Service &amp; Pool F&amp;B)</span></td>
-                                <td class="text-center">5000</td>
-                                <td class="numeric"><?= gl_money($foodCost) ?></td>
-                                <td class="numeric"><strong><?= $calcCostPct($foodCost) ?></strong></td>
-                            </tr>
-                            <tr class="excel-data-row">
-                                <td>Beverage Cost % <span class="excel-remark">(Account 5010)</span></td>
-                                <td class="text-center">5010</td>
-                                <td class="numeric"><?= gl_money($beverageCost) ?></td>
-                                <td class="numeric"><strong><?= $calcCostPct($beverageCost) ?></strong></td>
                             </tr>
                         </tbody>
                     </table>

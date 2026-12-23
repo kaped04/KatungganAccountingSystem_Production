@@ -8,6 +8,8 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
+require_once __DIR__ . '/../app/inventory_catalog.php';
+require_once __DIR__ . '/../app/inventory_import.php';
 
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Inventory', 'view');
@@ -30,6 +32,7 @@ $editFormOld = [];
 $reopenEditModal = false;
 $deleteFormOld = [];
 $reopenDeleteModal = false;
+$reopenImportModal = false;
 
 // Flash message check
 $flash = pi_get_flash();
@@ -259,12 +262,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     $requiredPermission = [
         'add_item' => 'add',
+        'import_items' => 'add',
         'edit_item' => 'edit',
         'stock_out' => 'stock_out',
         'classify_stock_out' => 'edit',
     ][$action] ?? null;
 
-    if ($action === 'delete_item' && !$isAdmin) {
+    if (in_array($action, ['delete_item', 'bulk_delete_items'], true) && !$isAdmin) {
         if ($isAjax) {
             http_response_code(403);
             echo json_encode(['success' => false, 'error' => 'Only Admin users may delete inventory items.']);
@@ -273,7 +277,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         http_response_code(403);
         exit('Only Admin users may delete inventory items.');
     }
-    if ($requiredPermission === null && $action !== 'delete_item') {
+    if ($requiredPermission === null && !in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
         if ($isAjax) {
             http_response_code(400);
             echo json_encode(['success' => false, 'error' => 'Unsupported inventory action.']);
@@ -282,11 +286,247 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         http_response_code(400);
         exit('Unsupported inventory action.');
     }
-    if ($action !== 'delete_item') {
+    if (!in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
         auth_require_permission($pdo, 'Inventory', $requiredPermission);
     }
 
     try {
+        // ==========================================
+        // 0. IMPORT INVENTORY ITEMS FROM CSV / XLSX
+        // ==========================================
+        if ($action === 'import_items') {
+            if (!isset($_FILES['inventory_file']) || !is_array($_FILES['inventory_file'])) {
+                throw new RuntimeException('Choose a CSV or .xlsx inventory file to import.');
+            }
+            $upload = $_FILES['inventory_file'];
+            if ((int)($upload['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                throw new RuntimeException('The inventory file upload failed. Please choose the file again.');
+            }
+            if ((int)($upload['size'] ?? 0) <= 0 || (int)$upload['size'] > 10000000) {
+                throw new RuntimeException('The inventory file must be smaller than 10 MB.');
+            }
+            $extension = strtolower(pathinfo((string)($upload['name'] ?? ''), PATHINFO_EXTENSION));
+            $rows = pi_inventory_import_rows((string)$upload['tmp_name'], $extension);
+            if (count($rows) < 2) {
+                throw new RuntimeException('The inventory file must include a header row and at least one product.');
+            }
+
+            $normalizeHeader = static function ($header): string {
+                $header = preg_replace('/^\xEF\xBB\xBF/', '', trim((string)$header));
+                return strtolower((string)preg_replace('/[^a-z0-9]/i', '', $header));
+            };
+            $headerAliases = [
+                'name' => ['productname', 'itemname', 'name'],
+                'item_code' => ['itemcode', 'sku', 'code'],
+                'category' => ['category'],
+                'unit' => ['unit', 'unitofmeasure'],
+                'initial_quantity' => ['initialquantity', 'openingquantity', 'openingstock', 'quantity'],
+                'reorder_level' => ['minimumstocklevel', 'minimumstock', 'reorderlevel'],
+                'remarks' => ['remarks', 'notes'],
+            ];
+            $headerIndexes = [];
+            foreach ($rows[0] as $index => $header) {
+                $normalized = $normalizeHeader($header);
+                foreach ($headerAliases as $field => $aliases) {
+                    if (in_array($normalized, $aliases, true) && !array_key_exists($field, $headerIndexes)) {
+                        $headerIndexes[$field] = (int)$index;
+                    }
+                }
+            }
+            if (!array_key_exists('name', $headerIndexes)) {
+                throw new RuntimeException('The file must include a Product Name column.');
+            }
+
+            $validCategories = [
+                'Food & Kitchen Ingredients',
+                'Beverage & Bar',
+                'Room Supplies & Linens',
+                'Guest Amenities',
+                'Maintenance & Cleaning',
+                'Pool & Grounds',
+            ];
+            $storedCategories = $pdo->query("SELECT DISTINCT category FROM inventory_items WHERE category IS NOT NULL AND TRIM(category) <> ''")
+                ->fetchAll(PDO::FETCH_COLUMN);
+            $validCategories = array_values(array_unique(array_merge($validCategories, array_map('strval', $storedCategories))));
+            $newCodeNumber = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
+            $importedItems = [];
+
+            $pdo->beginTransaction();
+            $insertItem = $pdo->prepare("
+                INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
+                VALUES (:code, :name, :category, :unit, :reorder_level, 1, :remarks, NOW())
+            ");
+            foreach (array_slice($rows, 1) as $rowIndex => $row) {
+                $values = [];
+                foreach ($headerIndexes as $field => $columnIndex) {
+                    $values[$field] = trim((string)($row[$columnIndex] ?? ''));
+                }
+                if (!$values || count(array_filter($values, static fn($value): bool => $value !== '')) === 0) {
+                    continue;
+                }
+
+                $fileRowNumber = $rowIndex + 2;
+                $name = $values['name'] ?? '';
+                if ($name === '') {
+                    throw new RuntimeException("Product Name is required on file row {$fileRowNumber}.");
+                }
+                if (mb_strlen($name, 'UTF-8') > 180) {
+                    throw new RuntimeException("Product Name exceeds 180 characters on file row {$fileRowNumber}.");
+                }
+
+                $code = $values['item_code'] ?? '';
+                $category = $values['category'] ?? 'Food & Kitchen Ingredients';
+                $unitRaw = $values['unit'] ?? 'kg';
+                $initialQtyRaw = $values['initial_quantity'] ?? '0';
+                $reorderLevelRaw = $values['reorder_level'] ?? '0';
+                $remarks = $values['remarks'] ?? '';
+                if ($category === '') {
+                    $category = 'Food & Kitchen Ingredients';
+                }
+                if (!in_array($category, $validCategories, true)) {
+                    throw new RuntimeException("Unknown category '{$category}' on file row {$fileRowNumber}.");
+                }
+                if (mb_strlen($code, 'UTF-8') > 60 || mb_strlen($category, 'UTF-8') > 100 || mb_strlen($remarks, 'UTF-8') > 60000) {
+                    throw new RuntimeException("Item Code, Category, or Remarks is too long on file row {$fileRowNumber}.");
+                }
+                if (strcasecmp($unitRaw, 'other') === 0) {
+                    throw new RuntimeException("Enter the actual unit (for example, bundle) instead of 'Other' on file row {$fileRowNumber}.");
+                }
+                $unit = pi_normalize_unit($unitRaw !== '' ? $unitRaw : 'kg');
+                if (mb_strlen($unit, 'UTF-8') > 40) {
+                    throw new RuntimeException("Unit exceeds 40 characters on file row {$fileRowNumber}.");
+                }
+
+                $initialQty = is_numeric($initialQtyRaw) ? (float)$initialQtyRaw : -1;
+                $reorderLevel = is_numeric($reorderLevelRaw) ? (float)$reorderLevelRaw : -1;
+                foreach (['Initial Quantity' => $initialQty, 'Minimum Stock Level' => $reorderLevel] as $label => $quantity) {
+                    if (!is_finite($quantity) || $quantity < 0 || $quantity > 99999999999.999 || abs($quantity - round($quantity, 3)) > 0.000001) {
+                        throw new RuntimeException("{$label} must be a non-negative number with up to 3 decimal places on file row {$fileRowNumber}.");
+                    }
+                }
+                if ($initialQty > 0.0001 && !$canStockIn) {
+                    throw new RuntimeException("Stock-in permission is required for an opening quantity on file row {$fileRowNumber}.");
+                }
+
+                $duplicate = pi_check_item_duplicate($pdo, $name, $code !== '' ? $code : null);
+                if (!empty($duplicate['code_match'])) {
+                    throw new RuntimeException("Item Code '{$code}' already exists (file row {$fileRowNumber}).");
+                }
+                if (!empty($duplicate['exact'])) {
+                    throw new RuntimeException("Product '{$name}' already exists in inventory (file row {$fileRowNumber}).");
+                }
+                if ($code === '') {
+                    do {
+                        $code = sprintf('INV-%04d', $newCodeNumber++);
+                        $codeCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE item_code = ? LIMIT 1');
+                        $codeCheck->execute([$code]);
+                    } while ($codeCheck->fetchColumn() !== false);
+                }
+
+                $insertItem->execute([
+                    ':code' => $code,
+                    ':name' => $name,
+                    ':category' => $category,
+                    ':unit' => $unit,
+                    ':reorder_level' => $reorderLevel,
+                    ':remarks' => $remarks !== '' ? $remarks : null,
+                ]);
+                $newItemId = (int)$pdo->lastInsertId();
+                if ($initialQty > 0.0001) {
+                    pi_record_stock_movement(
+                        $pdo,
+                        $newItemId,
+                        'Opening Stock',
+                        $initialQty,
+                        0.000,
+                        'Bulk Inventory Import Opening Balance',
+                        $code,
+                        null,
+                        null,
+                        $currentUser['name'],
+                        'Initial catalog import'
+                    );
+                }
+                pi_audit($pdo, 'Add Inventory Item (Bulk Import)', 'inventory_items', $newItemId, [
+                    'name' => $name,
+                    'code' => $code,
+                    'initial_qty' => $initialQty,
+                ]);
+                $importedItems[] = $name;
+            }
+
+            if (!$importedItems) {
+                throw new RuntimeException('The inventory file contains no product rows to import.');
+            }
+            $pdo->commit();
+            $importCount = count($importedItems);
+            pi_set_flash('success', "{$importCount} inventory item" . ($importCount === 1 ? '' : 's') . ' imported successfully.');
+            header('Location: inventory.php');
+            exit;
+        }
+
+        // ==========================================
+        // 0. BULK DELETE / DEACTIVATE SELECTED ITEMS
+        // ==========================================
+        if ($action === 'bulk_delete_items') {
+            $rawIds = $_POST['item_ids'] ?? [];
+            if ((!is_array($rawIds) || !$rawIds) && isset($_POST['item_id'])) {
+                $rawIds = [$_POST['item_id']];
+            }
+            if (!is_array($rawIds) || !$rawIds) {
+                throw new RuntimeException('Select at least one inventory item.');
+            }
+            if (count($rawIds) > 500) {
+                throw new RuntimeException('Select no more than 500 inventory items at a time.');
+            }
+            $itemIds = [];
+            foreach ($rawIds as $rawId) {
+                if (!is_scalar($rawId)) {
+                    throw new RuntimeException('One or more selected inventory items are invalid.');
+                }
+                $validId = filter_var((string)$rawId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($validId === false) {
+                    throw new RuntimeException('One or more selected inventory items are invalid.');
+                }
+                $itemIds[] = (int)$validId;
+            }
+
+            $pdo->beginTransaction();
+            $removalResult = pi_delete_or_deactivate_inventory_items($pdo, $itemIds);
+            foreach ($removalResult['deleted'] as $item) {
+                pi_audit($pdo, 'Delete Inventory Item', 'inventory_items', (int)$item['id'], [
+                    'item_code' => $item['item_code'],
+                    'name' => $item['name'],
+                    'bulk_action' => true,
+                ]);
+            }
+            foreach ($removalResult['deactivated'] as $item) {
+                pi_audit($pdo, 'Deactivate Inventory Item', 'inventory_items', (int)$item['id'], [
+                    'item_code' => $item['item_code'],
+                    'name' => $item['name'],
+                    'reason' => 'Historical records preserved during bulk removal',
+                ]);
+            }
+            $pdo->commit();
+
+            $deletedCount = count($removalResult['deleted']);
+            $deactivatedCount = count($removalResult['deactivated']);
+            $successMsg = "{$deletedCount} item" . ($deletedCount === 1 ? '' : 's') . ' permanently deleted; '
+                . "{$deactivatedCount} item" . ($deactivatedCount === 1 ? '' : 's') . ' with history deactivated.';
+            pi_set_flash('success', $successMsg);
+            if ($isAjax) {
+                echo json_encode([
+                    'success' => true,
+                    'message' => $successMsg,
+                    'deleted_count' => $deletedCount,
+                    'deactivated_count' => $deactivatedCount,
+                ]);
+                exit;
+            }
+            header('Location: inventory.php');
+            exit;
+        }
+
         // ==========================================
         // 1. ADD NEW INVENTORY ITEM
         // ==========================================
@@ -640,7 +880,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             ? 'This item cannot be deleted because it has existing inventory or purchase records. Consider marking it inactive instead.'
             : $e->getMessage();
 
-        if ($action === 'delete_item') {
+        if (in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
             $deleteModalError = $errorMessage;
             if ($isAjax) {
                 http_response_code(400);
@@ -650,20 +890,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 ]);
                 exit;
             }
-            if (isset($_POST['item_id']) && is_scalar($_POST['item_id'])) {
-                $deleteFormOld['item_id'] = (string)$_POST['item_id'];
-                $failedItemId = filter_var($_POST['item_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-                if ($failedItemId !== false) {
-                    $failedItemStmt = $pdo->prepare('SELECT item_code, name FROM inventory_items WHERE id = ?');
-                    $failedItemStmt->execute([$failedItemId]);
-                    $failedItem = $failedItemStmt->fetch(PDO::FETCH_ASSOC);
-                    if ($failedItem) {
-                        $deleteFormOld['item_code'] = (string)($failedItem['item_code'] ?? '');
-                        $deleteFormOld['item_name'] = (string)$failedItem['name'];
+            $postedIds = $_POST['item_ids'] ?? (isset($_POST['item_id']) ? [$_POST['item_id']] : []);
+            if (is_array($postedIds)) {
+                foreach ($postedIds as $postedId) {
+                    $validId = is_scalar($postedId) ? filter_var((string)$postedId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false;
+                    if ($validId !== false) {
+                        $deleteFormOld['item_ids'][] = (string)$validId;
                     }
                 }
             }
+            if (count($deleteFormOld['item_ids'] ?? []) === 1) {
+                $deleteFormOld['item_id'] = $deleteFormOld['item_ids'][0];
+                $failedItemStmt = $pdo->prepare('SELECT item_code, name FROM inventory_items WHERE id = ?');
+                $failedItemStmt->execute([(int)$deleteFormOld['item_id']]);
+                $failedItem = $failedItemStmt->fetch(PDO::FETCH_ASSOC);
+                if ($failedItem) {
+                    $deleteFormOld['item_code'] = (string)($failedItem['item_code'] ?? '');
+                    $deleteFormOld['item_name'] = (string)$failedItem['name'];
+                }
+            }
             $reopenDeleteModal = true;
+        } elseif ($action === 'import_items') {
+            $reopenImportModal = true;
         } elseif ($action === 'edit_item') {
             foreach (['item_id', 'name', 'item_code', 'category', 'unit', 'custom_unit', 'reorder_level', 'active', 'remarks'] as $field) {
                 if (isset($_POST[$field]) && is_scalar($_POST[$field])) {
@@ -936,6 +1184,9 @@ if ($canEditInventory && !$isStaff) {
                     Reports
                 </button>
                 <?php if ($canAddInventory): ?>
+                    <button type="button" class="btn btn-secondary" data-open-modal="importInventoryModal">Import Items</button>
+                <?php endif; ?>
+                <?php if ($canAddInventory): ?>
                     <button type="button" class="btn btn-primary" id="openAddItemModal">+ Add Item</button>
                 <?php endif; ?>
             </div>
@@ -997,7 +1248,7 @@ if ($canEditInventory && !$isStaff) {
 
                 <div class="filter-field">
                     <label for="invStatus">Stock Status</label>
-                    <select id="invStatus" name="status">
+                    <select id="invStatus" name="status" onchange="this.form.requestSubmit()">
                         <option value="All" <?= $filterStatus === 'All' ? 'selected' : '' ?>>All Statuses</option>
                         <option value="In Stock" <?= $filterStatus === 'In Stock' ? 'selected' : '' ?>>In Stock</option>
                         <option value="Low Stock" <?= $filterStatus === 'Low Stock' ? 'selected' : '' ?>>Low Stock</option>
@@ -1008,7 +1259,7 @@ if ($canEditInventory && !$isStaff) {
                 <div class="filter-field">
                     <label for="invSort">Sort By</label>
                     <select id="invSort" name="sort" onchange="this.form.requestSubmit()">
-                        <option value="recent_activity" <?= ($sort === 'recent_activity') ? 'selected' : '' ?>>Recent Stock Activity (Latest Stock In &amp; Out first)</option>
+                        <option value="recent_activity" <?= ($sort === 'recent_activity') ? 'selected' : '' ?>>Recent Stock Activity</option>
                         <option value="name_asc" <?= ($sort === 'name_asc') ? 'selected' : '' ?>>Name: A &mdash; Z ↑</option>
                         <option value="name_desc" <?= ($sort === 'name_desc') ? 'selected' : '' ?>>Name: Z &mdash; A ↓</option>
                         <option value="newest" <?= ($sort === 'newest') ? 'selected' : '' ?>>Date Added: Newest to Oldest ↓</option>
@@ -1016,15 +1267,19 @@ if ($canEditInventory && !$isStaff) {
                     </select>
                 </div>
 
-                <button type="submit" class="btn btn-primary" style="height: 40px;">Filter</button>
-                <a href="inventory.php" class="btn btn-secondary btn-clear-filters" style="height: 40px;">Clear</a>
+                <div class="inventory-filter-actions">
+                    <a href="inventory.php?export=excel" class="btn btn-secondary inventory-download-btn" title="Download all inventory items as an Excel file">
+                        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>
+                        <span>Download</span>
+                    </a>
+                </div>
             </form>
 
             <!-- Catalog Table -->
             <?php if ($canEditInventory || $canDeleteInventory): ?>
                 <div class="inventory-table-toolbar" id="inventoryTableToolbar" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>
                     <?php if ($canEditInventory): ?><button type="button" class="btn btn-secondary" id="btnEditSelectedItem" disabled <?= $reopenEditModal ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
-                    <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= $reopenDeleteModal ? '' : 'hidden' ?>>Delete Item</button><?php endif; ?>
+                    <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= $reopenDeleteModal ? '' : 'hidden' ?>>Delete Selected</button><?php endif; ?>
                     <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite">Select one item.</span>
                 </div>
             <?php endif; ?>
@@ -1037,14 +1292,7 @@ if ($canEditInventory && !$isStaff) {
                             <th class="col-category">Category</th>
                             <th class="numeric col-stock">Current Stock</th>
                             <th class="col-stock-status">Status</th>
-                            <th class="action-column col-actions">
-                                <div class="inventory-action-header">
-                                    <span>Actions</span>
-                                    <a href="inventory.php?export=excel" class="btn inventory-download-btn" title="Download all inventory items as an Excel file" aria-label="Download all inventory items as an Excel file">
-                                        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg><span>Download</span>
-                                    </a>
-                                </div>
-                            </th>
+                            <th class="action-column col-actions" scope="col">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1063,7 +1311,7 @@ if ($canEditInventory && !$isStaff) {
                                 ?>
                                 <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>">
                                     <?php if ($canEditInventory || $canDeleteInventory): ?>
-                                        <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && ($deleteFormOld['item_id'] ?? '') === (string)$it['id'])) ? 'checked' : '' ?>></td>
+                                        <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && (in_array((string)$it['id'], $deleteFormOld['item_ids'] ?? [], true) || ($deleteFormOld['item_id'] ?? '') === (string)$it['id']))) ? 'checked' : '' ?>></td>
                                     <?php endif; ?>
                                     <td class="col-item-name">
                                         <button type="button" class="link-btn open-history-btn item-name-link" data-item-id="<?= (int) $it['id'] ?>">
@@ -1164,6 +1412,43 @@ if ($canEditInventory && !$isStaff) {
         </section>
     </main>
 </div>
+
+    <!-- ========================================================================= -->
+    <!-- INITIAL INVENTORY IMPORT                                                   -->
+    <!-- ========================================================================= -->
+    <div class="modal" id="importInventoryModal" aria-hidden="true" data-reopen="<?= $reopenImportModal ? 'true' : 'false' ?>">
+        <div class="modal-dialog">
+            <form method="POST" action="inventory.php" enctype="multipart/form-data" id="importInventoryForm">
+                <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+                <input type="hidden" name="action" value="import_items">
+                <div class="modal-header">
+                    <div>
+                        <h2>Import Initial Inventory</h2>
+                        <p>Upload an Excel .xlsx or CSV .csv file to add inventory items in bulk.</p>
+                    </div>
+                    <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="filter-field">
+                        <label for="inventoryImportFile">Inventory File *</label>
+                        <input type="file" id="inventoryImportFile" name="inventory_file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+                    </div>
+                    <div class="notice notice-info" style="margin-top:14px;">
+                        <strong>Required column:</strong> Product Name<br>
+                        <strong>Optional columns:</strong> Item Code, Category, Unit, Initial Quantity, Minimum Stock Level, Remarks
+                    </div>
+                    <p style="margin:12px 0 0;color:#64748b;font-size:13px;">
+                        The first worksheet is read for .xlsx files. Categories must match an existing inventory category.
+                        Positive Initial Quantity values require stock-in permission.
+                    </p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                    <button type="submit" class="btn btn-primary">Import Items</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
 <!-- ========================================================================= -->
 <!-- SECTION 3 & 4: ADD NEW INVENTORY ITEM MODAL (+ Add Item)                  -->
@@ -1334,19 +1619,24 @@ if ($canEditInventory && !$isStaff) {
     <div class="modal-dialog">
         <form method="POST" action="inventory.php" id="deleteItemForm">
             <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="delete_item">
+            <input type="hidden" name="action" value="bulk_delete_items">
             <input type="hidden" name="item_id" id="deleteItemId" value="<?= pi_h($deleteFormOld['item_id'] ?? '') ?>">
             <input type="hidden" name="item_code" id="deleteItemCode" value="<?= pi_h($deleteFormOld['item_code'] ?? '') ?>">
             <input type="hidden" name="item_name" id="deleteItemName" value="<?= pi_h($deleteFormOld['item_name'] ?? '') ?>">
+            <div id="deleteItemIds">
+                <?php foreach (($deleteFormOld['item_ids'] ?? []) as $selectedId): ?>
+                    <input type="hidden" name="item_ids[]" value="<?= pi_h($selectedId) ?>">
+                <?php endforeach; ?>
+            </div>
             <div class="modal-header">
-                <div><h2>Delete Inventory Item?</h2></div>
+                <div><h2>Delete Selected Inventory Items?</h2></div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
             <div class="modal-body">
-                <p>Are you sure you want to permanently delete this inventory item? This action cannot be undone.</p>
+                <p>Items without inventory history will be permanently deleted. Items with stock, purchase, receipt, issue, or correction history will be deactivated so their records remain available.</p>
                 <div class="delete-item-summary">
-                    <div><span>Item Code</span><strong id="deleteItemCodeDisplay"><?= pi_h($deleteFormOld['item_code'] ?? '') ?></strong></div>
-                    <div><span>Item Name</span><strong id="deleteItemNameDisplay"><?= pi_h($deleteFormOld['item_name'] ?? '') ?></strong></div>
+                    <div><span>Selected items</span><strong id="deleteItemCountDisplay"><?= count($deleteFormOld['item_ids'] ?? []) ?></strong></div>
+                    <div><span>Items</span><strong id="deleteItemNameDisplay"><?= pi_h($deleteFormOld['item_name'] ?? '') ?></strong></div>
                 </div>
                 <div id="deleteItemModalError" class="notice notice-error delete-modal-notice" role="alert" style="<?= ($reopenDeleteModal && !empty($deleteModalError)) ? 'display: block;' : 'display: none;' ?> margin-top: 14px; margin-bottom: 0;">
                     <?= pi_h($deleteModalError ?? '') ?>
@@ -1354,7 +1644,7 @@ if ($canEditInventory && !$isStaff) {
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-danger" id="btnConfirmDeleteItem">Delete Permanently</button>
+                <button type="submit" class="btn btn-danger" id="btnConfirmDeleteItem">Delete Selected</button>
             </div>
         </form>
     </div>

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../app/database.php';
+require_once __DIR__ . '/../app/revenue_categories.php';
 
 $passed = 0;
 $failed = 0;
@@ -21,11 +22,12 @@ function collectionRegisterCheck(bool $condition, string $name): void
 
 $dateOne = '2099-12-16';
 $dateTwo = '2099-12-17';
-$controlNumbers = ['00001', '00002', '00003', '00004', '00008'];
+$dateThree = '2099-11-18';
+$controlNumbers = ['00001', '00002', '00003', '00004', '00008', '00009', '00010'];
 $existingTestRows = $pdo->prepare(
-    'SELECT COUNT(*) FROM collections WHERE transaction_date IN (?, ?) AND control_number IN (?, ?, ?, ?, ?)'
+    'SELECT COUNT(*) FROM collections WHERE transaction_date IN (?, ?, ?) AND control_number IN (?, ?, ?, ?, ?, ?, ?)'
 );
-$existingTestRows->execute(array_merge([$dateOne, $dateTwo], $controlNumbers));
+$existingTestRows->execute(array_merge([$dateOne, $dateTwo, $dateThree], $controlNumbers));
 if ((int)$existingTestRows->fetchColumn() > 0) {
     fwrite(STDERR, "Test control numbers already exist for the reserved test dates.\n");
     exit(2);
@@ -67,6 +69,8 @@ try {
     $insertReceipt->execute([$dateOne, 'Kitchen', '00004', 'Food', 100.00, 100.00, 0.00, 0.00]);
     $record($dateOne, '00002', 'Kitchen', 400.00, 0.00, 0.00, 0.00, [['Room', 400.00]]);
     $record($dateOne, '00003', 'Kitchen', 700.00, 500.00, 0.00, 0.00, [['Food', 700.00]]);
+    $record($dateThree, '00009', 'Front Desk', 9300.00, 9300.00, 0.00, 0.00, [['Cafe', 9300.00]]);
+    $record($dateThree, '00010', 'Kitchen', 15000.00, 15000.00, 0.00, 0.00, [['Food', 15000.00]]);
 
     $duplicateRejected = false;
     try {
@@ -226,6 +230,23 @@ try {
         'Daily totals count receipts once and aggregate revenue and payments separately'
     );
 
+    $monthlyChartTotalsStatement = $pdo->prepare(
+        "SELECT COUNT(*) AS receipt_count,
+                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
+         FROM collections c
+         WHERE c.transaction_date BETWEEN ? AND ? AND c.status = 'Posted'"
+    );
+    $monthlyChartTotalsStatement->execute([
+        date('Y-m-01', strtotime($dateOne)),
+        date('Y-m-t', strtotime($dateOne)),
+    ]);
+    $monthlyChartTotals = $monthlyChartTotalsStatement->fetch(PDO::FETCH_ASSOC);
+    collectionRegisterCheck(
+        (int)$monthlyChartTotals['receipt_count'] === 6
+        && (float)$monthlyChartTotals['revenue_total'] === 2300.0,
+        'Monthly chart range aggregates posted receipts across the selected month'
+    );
+
     $categoryTotalsStatement = $pdo->prepare(
         "SELECT category, SUM(revenue_total) AS revenue_total
          FROM (
@@ -254,6 +275,23 @@ try {
         ($categoryTotals['Food'] ?? 0.0) === 1600.0
         && array_sum($categoryTotals) === 2200.0,
         'Category totals merge legacy and detailed revenue without double-counting receipts'
+    );
+
+    $normalizedCafeExpr = revenueCategorySqlExpression('cri.category');
+    $normalizedCafeStatement = $pdo->prepare(
+        "SELECT {$normalizedCafeExpr} AS category, SUM(cri.amount) AS revenue_total
+         FROM collections c
+         JOIN collection_revenue_items cri ON cri.collection_id = c.id
+         WHERE c.transaction_date = ?
+         GROUP BY {$normalizedCafeExpr}"
+    );
+    $normalizedCafeStatement->execute([$dateThree]);
+    $normalizedCafeRows = $normalizedCafeStatement->fetchAll(PDO::FETCH_ASSOC);
+    collectionRegisterCheck(
+        count($normalizedCafeRows) === 1
+        && $normalizedCafeRows[0]['category'] === 'Café'
+        && (float)$normalizedCafeRows[0]['revenue_total'] === 24300.0,
+        'Mixed Cafe and Food values consolidate into one Café total'
     );
 
     $indexExists = $pdo->query("SHOW INDEX FROM collections WHERE Key_name = 'uq_collections_date_control_number'")->fetch(PDO::FETCH_ASSOC);

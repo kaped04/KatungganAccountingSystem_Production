@@ -211,13 +211,13 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 #inventoryTable.inventory-catalog-table tbody td,
 #inventoryTable.inventory-catalog-table tfoot td {
     padding: 9px 10px !important;
-    border-bottom: 1px solid #edf1f7 !important;
-    color: #1e293b !important;
-    font-family: "Segoe UI", Arial, sans-serif !important;
     font-size: 12.5px !important;
-    line-height: 1.4 !important;
-    overflow-wrap: anywhere !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
     vertical-align: middle !important;
+    border-bottom: 1px solid #edf1f7 !important;
+    line-height: 1.4 !important;
+    color: #1e293b !important;
+    overflow-wrap: anywhere !important;
 }
 
 #inventoryTable.inventory-catalog-table .inventory-select-column {
@@ -226,11 +226,11 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 #inventoryTable.inventory-catalog-table .col-item-name {
-    width: 24% !important;
+    width: 28% !important;
 }
 
 #inventoryTable.inventory-catalog-table .col-category {
-    width: 19% !important;
+    width: 20% !important;
 }
 
 #inventoryTable.inventory-catalog-table .col-stock {
@@ -243,15 +243,16 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 #inventoryTable.inventory-catalog-table .col-actions {
-    width: 21% !important;
+    width: 16% !important;
+    text-align: right !important;
 }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-item-name {
-    width: 25% !important;
+    width: 29% !important;
 }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-category {
-    width: 20% !important;
+    width: 21% !important;
 }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-stock {
@@ -263,7 +264,8 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-actions {
-    width: 22% !important;
+    width: 16% !important;
+    text-align: right !important;
 }
 
 #inventoryTable .item-name-link {
@@ -316,14 +318,13 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     white-space: nowrap;
 }
 
-.inventory-action-header {
+.inventory-filter-actions {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    align-items: flex-end;
+    margin-left: auto;
 }
 
-#inventoryTable .inventory-download-btn {
+.inventory-filter-actions .inventory-download-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -340,9 +341,22 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     text-decoration: none;
 }
 
+.inventory-filter-actions .inventory-download-btn:hover {
+    background: #f8fafc;
+}
+
+#inventoryTable.inventory-catalog-table thead th.col-actions {
+    text-align: right !important;
+}
+
 @media (max-width: 800px) {
-    #inventoryTable.inventory-catalog-table .inventory-action-header span {
-        display: none;
+    .inventory-filter-actions {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .inventory-filter-actions .inventory-download-btn {
+        width: 100%;
     }
 }
 

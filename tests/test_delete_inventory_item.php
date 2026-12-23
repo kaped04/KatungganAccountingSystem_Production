@@ -3,6 +3,8 @@
  * Test Runner for Inventory Item Delete Functionality & Confirmation Modal Behavior
  */
 
+require_once __DIR__ . '/../app/database.php';
+
 function runSubTest(string $code): array {
     $descriptor = [
         0 => ["pipe", "r"],
@@ -28,6 +30,18 @@ echo "=== INVENTORY ITEM DELETE TEST SUITE ===\n\n";
 
 // TEST 1: Delete item with records -> must return HTTP 400 and JSON error
 echo "[1] Testing deletion of item with dependent records...\n";
+$testSuffix = strtoupper(bin2hex(random_bytes(5)));
+$testItemCode = 'TEST-DEL-HISTORY-' . $testSuffix;
+$pdo->beginTransaction();
+$pdo->prepare(
+    "INSERT INTO inventory_items (item_code, name, category, unit, active, created_at) VALUES (?, ?, 'Guest Amenities', 'piece', 1, NOW())"
+)->execute([$testItemCode, 'Test History Delete ' . $testSuffix]);
+$historyItemId = (int)$pdo->lastInsertId();
+$pdo->prepare(
+    "INSERT INTO stock_movements (inventory_item_id, movement_type, quantity_added, reason) VALUES (?, 'Opening Stock', 1, 'Delete test history')"
+)->execute([$historyItemId]);
+$pdo->commit();
+
 $code1 = <<<'PHP'
 <?php
 session_start();
@@ -49,14 +63,23 @@ $_SERVER['HTTP_ACCEPT'] = 'application/json';
 $_POST = [
     '_csrf' => $token,
     'action' => 'delete_item',
-    'item_id' => '1',
-    'item_code' => 'INV-0001',
-    'item_name' => 'Egg'
+    'item_id' => '__HISTORY_ITEM_ID__',
+    'item_code' => '__HISTORY_ITEM_CODE__',
+    'item_name' => 'Test History Delete'
 ];
 include __DIR__ . '/public/inventory.php';
 PHP;
 
+$code1 = str_replace(
+    ['__HISTORY_ITEM_ID__', '__HISTORY_ITEM_CODE__'],
+    [(string)$historyItemId, $testItemCode],
+    $code1
+);
 $res1 = runSubTest($code1);
+$pdo->beginTransaction();
+$pdo->prepare('DELETE FROM stock_movements WHERE inventory_item_id = ?')->execute([$historyItemId]);
+$pdo->prepare('DELETE FROM inventory_items WHERE id = ?')->execute([$historyItemId]);
+$pdo->commit();
 $json1 = json_decode(trim($res1['stdout']), true);
 $expectedMsg = 'This item cannot be deleted because it has existing inventory or purchase records. Consider marking it inactive instead.';
 if ($json1 && ($json1['error'] ?? '') === $expectedMsg && ($json1['success'] ?? null) === false) {

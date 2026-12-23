@@ -2543,17 +2543,26 @@ if ($canViewPurchaseFinancials) {
             <div class="modal-body">
                 <div class="notice notice-info rcv-header-banner">
                     <div class="rcv-header-grid">
-                        <div class="rcv-header-item rcv-po-header-item">
+                        <div class="rcv-header-item">
                             <span class="rcv-header-label">Purchase Order:</span>
                             <strong id="rcvPoNumberDisplay">-</strong>
                         </div>
-                        <div class="rcv-header-item rcv-date-header-item">
+                        <div class="rcv-header-item rcv-supplier-header-item">
+                            <div>
+                                <label class="rcv-header-label" for="rcvActualSupplier">Actual Supplier / Store Name:</label>
+                                <input type="text" id="rcvActualSupplier" name="supplier_name" placeholder="Enter actual supplier" style="max-width: 220px;">
+                            </div>
+                            <div class="rcv-supplier-live-display" aria-live="polite">
+                                Store / Supplier Name: <strong id="rcvActualSupplierDisplay">—</strong>
+                            </div>
+                        </div>
+                        <div class="rcv-header-item">
                             <span class="rcv-header-label">Date:</span>
                             <span id="rcvDateDisplay">-</span>
                         </div>
-                        <div class="rcv-header-item rcv-supplier-header-item">
-                            <label class="rcv-header-label" for="rcvActualSupplier">Actual Supplier / Store Name:</label>
-                            <input type="text" id="rcvActualSupplier" name="supplier_name" placeholder="Enter actual supplier">
+                        <div class="rcv-header-item rcv-header-receiver">
+                            <span class="rcv-header-label">Receiver:</span>
+                            <span><strong><?= pi_h($currentUser['name']) ?> [<?= pi_h($currentUser['role']) ?>]</strong> (Session-locked)</span>
                         </div>
                     </div>
                 </div>

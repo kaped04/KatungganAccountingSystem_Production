@@ -8,6 +8,7 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
+require_once __DIR__ . '/../app/revenue_categories.php';
 
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Dashboard', 'view');
@@ -42,11 +43,7 @@ $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 
 // Operational counts are queried only for roles permitted to see those records.
 $openShifts = 0;
 $submittedShifts = 0;
-$checkedShifts = 0;
 $myShiftReports = [];
-$checkedShiftReports = [];
-$recentHandoverReports = [];
-$totalAwaitingCash = 0.0;
 $submittedShiftReports = [];
 
 if ($isStaff && $canViewShifts) {
@@ -58,46 +55,6 @@ if ($isStaff && $canViewShifts) {
 } elseif (($isAdmin || $isManager) && $canViewShifts) {
     $openShifts = (int)$pdo->query("SELECT COUNT(*) FROM daily_sales_reports WHERE status = 'Open'")->fetchColumn();
     $submittedShifts = (int)$pdo->query("SELECT COUNT(*) FROM daily_sales_reports WHERE status = 'Submitted'")->fetchColumn();
-    $checkedShifts = (int)$pdo->query("SELECT COUNT(*) FROM daily_sales_reports WHERE status = 'Checked'")->fetchColumn();
-
-    if ($isAdmin) {
-        try {
-            $checkedStmt = $pdo->query(
-                "SELECT r.id, r.business_date, r.shift, r.prepared_by, r.checked_by, r.status,
-                        COALESCE(r.cash_handover_amount, (
-                            SELECT COALESCE(SUM(c.cash_amount), 0)
-                            FROM collections c
-                            WHERE c.daily_sales_report_id = r.id AND c.status = 'Posted'
-                        )) AS cash_amount
-                 FROM daily_sales_reports r
-                 WHERE r.status = 'Checked'
-                 ORDER BY r.business_date DESC, r.id DESC
-                 LIMIT 5"
-            );
-            $checkedShiftReports = $checkedStmt->fetchAll(PDO::FETCH_ASSOC);
-            foreach ($checkedShiftReports as $csr) {
-                $totalAwaitingCash += (float)($csr['cash_amount'] ?? 0);
-            }
-
-            if (empty($checkedShiftReports)) {
-                $recentHandoverStmt = $pdo->query(
-                    "SELECT r.id, r.business_date, r.shift, r.prepared_by, r.checked_by, r.cash_received_by, r.status,
-                            COALESCE(r.cash_handover_amount, (
-                                SELECT COALESCE(SUM(c.cash_amount), 0)
-                                FROM collections c
-                                WHERE c.daily_sales_report_id = r.id AND c.status = 'Posted'
-                            )) AS cash_amount
-                     FROM daily_sales_reports r
-                     WHERE r.status = 'Cash Received'
-                     ORDER BY r.business_date DESC, r.id DESC
-                     LIMIT 5"
-                );
-                $recentHandoverReports = $recentHandoverStmt->fetchAll(PDO::FETCH_ASSOC);
-            }
-        } catch (Throwable $e) {
-            error_log('Cash handover queue query error: ' . $e->getMessage());
-        }
-    }
 
     if ($isManager && $canReviewShifts) {
         try {
@@ -142,19 +99,17 @@ if ($canViewFinancial) {
     $todayRevStmt->execute([$today]);
     $todayRevenue = (float)$todayRevStmt->fetchColumn();
 
+    $normalizedRevenueCategoryExpr = revenueCategorySqlExpression('cri.category');
+    $dashboardRevenueCategoryExpr = "CASE
+            WHEN {$normalizedRevenueCategoryExpr} = 'Others' THEN 'Others'
+            ELSE COALESCE(NULLIF(TRIM(cri.other_description), ''), {$normalizedRevenueCategoryExpr})
+         END";
     $revenueCategoryStmt = $pdo->prepare(
-        "SELECT CASE
-            WHEN LOWER(TRIM(cri.category)) IN ('others', 'other', 'corkage') THEN 'Others'
-            WHEN LOWER(TRIM(cri.category)) IN ('pool f&b', 'pool & f&b', 'pool and f&b', 'pool towel', 'entrance') THEN 'Entrance'
-            WHEN LOWER(TRIM(cri.category)) IN ('food', 'cafe', 'café', 'tab') THEN 'Café'
-            WHEN LOWER(TRIM(cri.category)) IN ('beverage', 'souvenir') THEN 'Souvenir'
-            WHEN LOWER(TRIM(cri.category)) IN ('transportation', 'transportation revenue', 'transpo', 'tour') THEN 'Tour'
-            ELSE COALESCE(NULLIF(TRIM(cri.other_description), ''), cri.category)
-         END AS category, SUM(cri.amount) AS total
+        "SELECT {$dashboardRevenueCategoryExpr} AS category, SUM(cri.amount) AS total
          FROM collection_revenue_items cri
          JOIN collections c ON c.id = cri.collection_id
-         WHERE c.status = 'Posted' AND cri.category <> 'Guest Deposit' AND (c.room_transaction_type IS NULL OR c.room_transaction_type <> 'Guest Deposit') AND c.transaction_date BETWEEN ? AND ?
-         GROUP BY category ORDER BY total DESC, category"
+         WHERE c.status = 'Posted' AND LOWER(TRIM(cri.category)) <> 'guest deposit' AND (c.room_transaction_type IS NULL OR c.room_transaction_type <> 'Guest Deposit') AND c.transaction_date BETWEEN ? AND ?
+         GROUP BY {$dashboardRevenueCategoryExpr} ORDER BY total DESC, category"
     );
     $revenueCategoryStmt->execute([$monthStart, $monthEnd]);
     $revenueByCategory = $revenueCategoryStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -846,121 +801,6 @@ if ($canViewAudit) {
                                                 <strong style="color: #0f172a; font-size: 13.5px;">No Shifts Awaiting Review</strong>
                                                 <span style="color: #64748b; font-size: 12px; max-width: 320px;">
                                                     All staff shift summaries have been checked and verified.
-                                                </span>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
-            <?php elseif ($isAdmin && $canViewShifts): ?>
-                <section class="panel" id="cash-handover-queue">
-                    <div class="panel-header">
-                        <div>
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <h2 class="panel-title" style="margin: 0;">Cash Handover Queue</h2>
-                                <?php if ($checkedShifts > 0): ?>
-                                    <span class="status-pill status-cancelled" style="background: #fef3c7; color: #92400e; font-weight: 700;">
-                                        <?= number_format($checkedShifts) ?> Awaiting Cash
-                                    </span>
-                                <?php else: ?>
-                                    <span class="status-pill status-posted" style="background: #dcfce7; color: #166534; font-weight: 600;">
-                                        ✓ Up to Date
-                                    </span>
-                                <?php endif; ?>
-                            </div>
-                            <p class="panel-subtitle">Checked summaries awaiting cash receipt</p>
-                        </div>
-                        <a href="collections.php" class="btn btn-secondary btn-sm">All Shift Summaries</a>
-                    </div>
-
-                    <?php if ($checkedShifts > 0): ?>
-                        <div style="background: #fffbeb; border-bottom: 1px solid #fef3c7; padding: 10px 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px;">
-                            <div style="display: flex; align-items: center; gap: 8px; color: #92400e;">
-                                <svg style="width: 17px; height: 17px; color: #d97706; flex-shrink: 0;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-                                </svg>
-                                <span><strong><?= number_format($checkedShifts) ?> shift summary<?= $checkedShifts > 1 ? 'ies' : '' ?></strong> verified by Manager, awaiting physical cash handover.</span>
-                            </div>
-                            <strong style="color: #166534; font-size: 14px; white-space: nowrap;">Total Cash: <?= pi_money($totalAwaitingCash) ?></strong>
-                        </div>
-                    <?php endif; ?>
-
-                    <div class="table-wrap">
-                        <table class="data-table">
-                            <thead>
-                                <tr>
-                                    <th>Business Date</th>
-                                    <th>Shift</th>
-                                    <th>Verified By</th>
-                                    <th style="text-align: right;">Cash Handover</th>
-                                    <th style="text-align: right;">Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php if ($checkedShifts > 0 && !empty($checkedShiftReports)): ?>
-                                    <?php foreach ($checkedShiftReports as $report): ?>
-                                        <tr>
-                                            <td>
-                                                <strong><?= pi_date($report['business_date']) ?></strong>
-                                            </td>
-                                            <td>
-                                                <span class="status-pill status-other"><?= pi_h($report['shift']) ?></span>
-                                            </td>
-                                            <td>
-                                                <strong><?= pi_h($report['checked_by'] ?: 'Manager') ?></strong>
-                                                <?php if (!empty($report['prepared_by'])): ?>
-                                                    <br><small style="color: var(--muted);">Prep: <?= pi_h($report['prepared_by']) ?></small>
-                                                <?php endif; ?>
-                                            </td>
-                                            <td style="text-align: right;">
-                                                <strong style="color: #166534; font-size: 14px;"><?= pi_money($report['cash_amount']) ?></strong>
-                                            </td>
-                                            <td style="text-align: right;">
-                                                <a href="collections.php?report_id=<?= (int)$report['id'] ?>" class="btn btn-primary btn-sm" style="background: #166534; border-color: #166534; font-weight: 600; white-space: nowrap;">
-                                                    Confirm Cash
-                                                </a>
-                                            </td>
-                                        </tr>
-                                    <?php endforeach; ?>
-                                <?php elseif (!empty($recentHandoverReports)): ?>
-                                    <!-- When queue is clear, display recent handovers so admin has full visibility -->
-                                    <?php foreach ($recentHandoverReports as $report): ?>
-                                        <tr>
-                                            <td>
-                                                <strong><?= pi_date($report['business_date']) ?></strong>
-                                            </td>
-                                            <td>
-                                                <span class="status-pill status-other"><?= pi_h($report['shift']) ?></span>
-                                            </td>
-                                            <td>
-                                                <?= pi_h($report['checked_by'] ?: 'Manager') ?>
-                                                <?php if (!empty($report['prepared_by'])): ?>
-                                                    <br><small style="color: var(--muted);">Prep: <?= pi_h($report['prepared_by']) ?></small>
-                                                <?php endif; ?>
-                                            </td>
-                                            <td style="text-align: right;">
-                                                <strong style="color: #166534; font-size: 13.5px;"><?= pi_money($report['cash_amount']) ?></strong>
-                                            </td>
-                                            <td style="text-align: right;">
-                                                <span class="status-pill status-posted" style="font-size: 11px;">✓ Received</span>
-                                            </td>
-                                        </tr>
-                                    <?php endforeach; ?>
-                                <?php else: ?>
-                                    <tr>
-                                        <td colspan="5" class="empty-state" style="padding: 28px 16px; text-align: center;">
-                                            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;">
-                                                <span style="display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; background: #ecfdf5; color: #16a34a;">
-                                                    <svg style="width: 20px; height: 20px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                        <path d="M20 6L9 17l-5-5"></path>
-                                                    </svg>
-                                                </span>
-                                                <strong style="color: #0f172a; font-size: 13.5px;">All Cash Handovers Up to Date</strong>
-                                                <span style="color: #64748b; font-size: 12px; max-width: 320px;">
-                                                    No checked shift summaries are awaiting cash confirmation.
                                                 </span>
                                             </div>
                                         </td>

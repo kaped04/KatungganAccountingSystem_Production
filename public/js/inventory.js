@@ -68,7 +68,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const deleteBtn = document.getElementById('btnConfirmDeleteItem');
             if (deleteBtn) {
                 deleteBtn.disabled = false;
-                deleteBtn.textContent = 'Delete Permanently';
+                deleteBtn.textContent = 'Delete Selected';
             }
             const deleteForm = document.getElementById('deleteItemForm');
             if (deleteForm) {
@@ -122,6 +122,34 @@ document.addEventListener('DOMContentLoaded', function () {
     let inventorySearchController = null;
     if (inventorySearch && inventorySearchResults && inventorySearchForm) {
         document.body.appendChild(inventorySearchResults);
+        const inventoryCatalogRows = Array.from(document.querySelectorAll('#inventoryTable tbody .inventory-item-row'));
+        const inventoryTableBody = document.querySelector('#inventoryTable tbody');
+        let inventoryLiveEmptyRow = null;
+
+        function filterVisibleInventoryRows(term) {
+            if (!inventoryCatalogRows.length) return;
+            const query = term.toLowerCase();
+            let visibleCount = 0;
+            inventoryCatalogRows.forEach(function (row) {
+                const searchableText = ((row.dataset.itemName || '') + ' ' + (row.dataset.itemCode || '')).toLowerCase();
+                row.hidden = query !== '' && !searchableText.includes(query);
+                if (!row.hidden) visibleCount++;
+            });
+
+            if (visibleCount === 0 && !inventoryLiveEmptyRow && inventoryTableBody) {
+                inventoryLiveEmptyRow = document.createElement('tr');
+                inventoryLiveEmptyRow.className = 'inventory-live-empty-row';
+                const cell = document.createElement('td');
+                cell.className = 'empty-state';
+                cell.colSpan = document.querySelectorAll('#inventoryTable thead th').length;
+                cell.textContent = 'No matching inventory items on this page.';
+                inventoryLiveEmptyRow.appendChild(cell);
+                inventoryTableBody.appendChild(inventoryLiveEmptyRow);
+            } else if (visibleCount > 0 && inventoryLiveEmptyRow) {
+                inventoryLiveEmptyRow.remove();
+                inventoryLiveEmptyRow = null;
+            }
+        }
 
         function hideInventorySuggestions() {
             inventorySearchResults.hidden = true;
@@ -137,12 +165,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
         inventorySearch.addEventListener('input', function () {
             const term = this.value.trim();
+            filterVisibleInventoryRows(term);
             clearTimeout(inventorySearchTimer);
             clearTimeout(inventoryFilterTimer);
             if (inventorySearchController) inventorySearchController.abort();
-            inventoryFilterTimer = window.setTimeout(function () {
-                inventorySearchForm.requestSubmit();
-            }, 350);
             if (!term) {
                 hideInventorySuggestions();
                 return;
@@ -375,8 +401,9 @@ document.addEventListener('DOMContentLoaded', function () {
     const deleteItemId = document.getElementById('deleteItemId');
     const deleteItemCode = document.getElementById('deleteItemCode');
     const deleteItemName = document.getElementById('deleteItemName');
-    const deleteItemCodeDisplay = document.getElementById('deleteItemCodeDisplay');
     const deleteItemNameDisplay = document.getElementById('deleteItemNameDisplay');
+    const deleteItemCountDisplay = document.getElementById('deleteItemCountDisplay');
+    const deleteItemIdsContainer = document.getElementById('deleteItemIds');
     const deleteItemForm = document.getElementById('deleteItemForm');
     const deleteItemSubmitButton = document.getElementById('btnConfirmDeleteItem');
     const deleteItemModalError = document.getElementById('deleteItemModalError');
@@ -401,12 +428,12 @@ document.addEventListener('DOMContentLoaded', function () {
             editSelectedItemButton.disabled = !hasSingleSelection;
         }
         if (deleteSelectedItemButton) {
-            deleteSelectedItemButton.hidden = !hasSingleSelection;
-            deleteSelectedItemButton.disabled = !hasSingleSelection;
+            deleteSelectedItemButton.hidden = selected.length === 0;
+            deleteSelectedItemButton.disabled = selected.length === 0 || selected.length > 500;
         }
         if (selectionFeedback) {
             if (selected.length === 1) selectionFeedback.textContent = '1 item selected.';
-            else if (selected.length > 1) selectionFeedback.textContent = 'Please select only one item to edit or delete.';
+            else if (selected.length > 1) selectionFeedback.textContent = selected.length + ' items selected.';
             else selectionFeedback.textContent = '';
         }
 
@@ -501,27 +528,42 @@ document.addEventListener('DOMContentLoaded', function () {
 
     deleteSelectedItemButton?.addEventListener('click', function () {
         const selected = selectedInventoryCheckboxes();
-        if (selected.length !== 1) {
+        if (selected.length === 0 || selected.length > 500) {
             updateInventorySelection();
             return;
         }
-        const checkbox = selected[0];
-        const row = checkbox.closest('.inventory-item-row');
-        const itemId = checkbox.value;
-        if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
-            showInventoryToast('The selected inventory item is no longer available. Refresh the list and select it again.');
-            return;
+
+        const selectedItems = [];
+        for (const checkbox of selected) {
+            const row = checkbox.closest('.inventory-item-row');
+            const itemId = checkbox.value;
+            if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
+                showInventoryToast('A selected inventory item is no longer available. Refresh the list and select it again.');
+                return;
+            }
+            selectedItems.push({
+                id: itemId,
+                code: row.dataset.itemCode || '',
+                name: row.dataset.itemName || ''
+            });
         }
 
-        const itemCode = row.dataset.itemCode || '';
-        const itemName = row.dataset.itemName || '';
-        deleteItemId.value = itemId;
-        deleteItemCode.value = itemCode;
-        deleteItemName.value = itemName;
-        deleteItemCodeDisplay.textContent = itemCode || '—';
-        deleteItemNameDisplay.textContent = itemName;
+        deleteItemId.value = selectedItems.length === 1 ? selectedItems[0].id : '';
+        deleteItemCode.value = selectedItems.length === 1 ? selectedItems[0].code : '';
+        deleteItemName.value = selectedItems.length === 1 ? selectedItems[0].name : '';
+        deleteItemIdsContainer.replaceChildren();
+        selectedItems.forEach(function (item) {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'item_ids[]';
+            input.value = item.id;
+            deleteItemIdsContainer.appendChild(input);
+        });
+        deleteItemCountDisplay.textContent = String(selectedItems.length);
+        const itemNames = selectedItems.slice(0, 8).map(function (item) { return item.name; });
+        deleteItemNameDisplay.textContent = itemNames.join(', ') + (selectedItems.length > 8 ? ', …' : '');
         deleteItemSubmitButton.disabled = false;
-        deleteItemSubmitButton.textContent = 'Delete Permanently';
+        deleteItemSubmitButton.textContent = 'Delete Selected';
         deleteItemForm.dataset.submitting = 'false';
         clearDeleteModalError();
         openModal(deleteItemModal);
@@ -541,6 +583,8 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     if (deleteItemModal?.dataset.reopen === 'true') openModal(deleteItemModal);
+    const importInventoryModal = document.getElementById('importInventoryModal');
+    if (importInventoryModal?.dataset.reopen === 'true') openModal(importInventoryModal);
 
     editItemForm?.addEventListener('submit', function (event) {
         if (editItemForm.dataset.submitting === 'true') {
@@ -560,9 +604,10 @@ document.addEventListener('DOMContentLoaded', function () {
         if (deleteItemForm.dataset.submitting === 'true') {
             return;
         }
-        if (!/^[1-9][0-9]*$/.test(deleteItemId.value)) {
+        const selectedIds = deleteItemIdsContainer?.querySelectorAll('input[name="item_ids[]"]') || [];
+        if (selectedIds.length === 0 || selectedIds.length > 500) {
             if (deleteItemModalError) {
-                deleteItemModalError.textContent = 'Please select a valid inventory item to delete.';
+                deleteItemModalError.textContent = 'Select between 1 and 500 inventory items.';
                 deleteItemModalError.style.display = 'block';
             }
             return;
@@ -615,7 +660,7 @@ document.addEventListener('DOMContentLoaded', function () {
             deleteItemForm.dataset.submitting = 'false';
             if (deleteItemSubmitButton) {
                 deleteItemSubmitButton.disabled = false;
-                deleteItemSubmitButton.textContent = 'Delete Permanently';
+                deleteItemSubmitButton.textContent = 'Delete Selected';
             }
             if (deleteItemModalError) {
                 deleteItemModalError.textContent = error.message || 'Failed to delete inventory item.';

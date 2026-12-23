@@ -1028,6 +1028,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const successModal = document.getElementById('feedbackSuccessModal');
 
     let dailyRegisterRequestSequence = 0;
+    let revenueChartsRequestSequence = 0;
 
     function downloadDailyRegisterPdf(panel) {
         const table = panel.querySelector('.daily-register-table');
@@ -1079,18 +1080,18 @@ document.addEventListener('DOMContentLoaded', function () {
             .then(function (markup) {
                 if (requestSequence !== dailyRegisterRequestSequence) return;
                 const responseDocument = new DOMParser().parseFromString(markup, 'text/html');
+                const replacementSummary = responseDocument.getElementById('dailyRegisterSummary');
                 const replacement = responseDocument.getElementById('dailyRegisterResults');
-                const replacementCharts = responseDocument.getElementById('dailyRegisterCharts');
+                const currentSummary = document.getElementById('dailyRegisterSummary');
                 const currentResults = document.getElementById('dailyRegisterResults');
-                const currentCharts = document.getElementById('dailyRegisterCharts');
-                if (!replacement || !replacementCharts || !currentResults || !currentCharts) {
+                if (!replacementSummary || !replacement || !currentSummary || !currentResults) {
                     throw new Error('The Daily Collection Register response was incomplete.');
                 }
+                currentSummary.replaceWith(replacementSummary);
                 currentResults.replaceWith(replacement);
-                currentCharts.replaceWith(replacementCharts);
 
                 const pageUrl = new URL(window.location.href);
-                new FormData(document.querySelector('.daily-register-filters')).forEach(function (value, key) {
+                new FormData(form).forEach(function (value, key) {
                     pageUrl.searchParams.set(key, value);
                 });
                 window.history.replaceState({}, document.title, pageUrl.toString());
@@ -1130,20 +1131,117 @@ document.addEventListener('DOMContentLoaded', function () {
     const dailyRegisterPanel = document.getElementById('dailyRegisterPanel');
     if (dailyRegisterPanel) bindDailyRegisterPanel(dailyRegisterPanel);
 
-    document.addEventListener('change', function (event) {
-        const periodSelect = event.target;
-        if (!(periodSelect instanceof HTMLSelectElement) || periodSelect.id !== 'registerChartPeriod') return;
+    let revenueChartsFilterTimer = null;
 
-        const registerForm = document.querySelector('.daily-register-filters');
-        const periodInput = document.getElementById('registerChartPeriodValue');
-        if (!registerForm || !periodInput) {
-            window.alert('The Daily Collection Register filters are unavailable. Reload the page and try again.');
-            return;
+    function refreshRevenueCharts(event) {
+        event.preventDefault();
+        window.clearTimeout(revenueChartsFilterTimer);
+        revenueChartsFilterTimer = null;
+        const form = event.currentTarget;
+        const requestSequence = ++revenueChartsRequestSequence;
+        const params = new URLSearchParams(new FormData(form));
+        params.set('revenue_charts_partial', '1');
+        const requestUrl = new URL(form.action, window.location.href);
+        requestUrl.search = params.toString();
+
+        fetch(requestUrl.toString(), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (response) {
+                return response.text().then(function (markup) {
+                    if (!response.ok) throw new Error('Unable to load the revenue charts.');
+                    return markup;
+                });
+            })
+            .then(function (markup) {
+                if (requestSequence !== revenueChartsRequestSequence) return;
+                const responseDocument = new DOMParser().parseFromString(markup, 'text/html');
+                const replacementCharts = responseDocument.getElementById('dailyRegisterCharts');
+                const currentCharts = document.getElementById('dailyRegisterCharts');
+                if (!replacementCharts || !currentCharts) {
+                    throw new Error('The revenue charts response was incomplete.');
+                }
+                currentCharts.replaceWith(replacementCharts);
+
+                const pageUrl = new URL(window.location.href);
+                new FormData(form).forEach(function (value, key) {
+                    pageUrl.searchParams.set(key, value);
+                });
+                if (form.querySelector('[name="revenue_chart_range"]')?.value !== 'custom_range') {
+                    pageUrl.searchParams.delete('revenue_chart_start');
+                    pageUrl.searchParams.delete('revenue_chart_end');
+                }
+                window.history.replaceState({}, document.title, pageUrl.toString());
+            })
+            .catch(function (error) {
+                if (requestSequence === revenueChartsRequestSequence) {
+                    window.alert(error.message || 'Unable to refresh the revenue charts.');
+                }
+            });
+    }
+
+    const revenueChartForm = document.getElementById('revenueChartFilters');
+    if (revenueChartForm) {
+        const rangeSelect = document.getElementById('revenueChartRange');
+        const customRangeRow = document.getElementById('revenueChartCustomRange');
+        const customStartDate = document.getElementById('revenueChartStart');
+        const customEndDate = document.getElementById('revenueChartEnd');
+
+        function updateCustomRangeControls() {
+            const customRangeSelected = rangeSelect?.value === 'custom_range';
+            if (customRangeRow) customRangeRow.hidden = !customRangeSelected;
+            if (customStartDate) customStartDate.disabled = !customRangeSelected;
+            if (customEndDate) customEndDate.disabled = !customRangeSelected;
+            if (customStartDate) customStartDate.max = customRangeSelected ? (customEndDate?.value || '') : '';
+            if (customEndDate) customEndDate.min = customRangeSelected ? (customStartDate?.value || '') : '';
+
+            const endIsBeforeStart = Boolean(
+                customRangeSelected
+                && customStartDate?.value
+                && customEndDate?.value
+                && customEndDate.value < customStartDate.value
+            );
+            customEndDate?.setCustomValidity(
+                endIsBeforeStart ? 'End date cannot be earlier than start date.' : ''
+            );
+            return customRangeSelected ? !endIsBeforeStart : true;
         }
 
-        periodInput.value = periodSelect.value;
-        registerForm.requestSubmit();
-    });
+        revenueChartForm.addEventListener('submit', refreshRevenueCharts);
+        rangeSelect?.addEventListener('change', function () {
+            if (updateCustomRangeControls()) {
+                window.clearTimeout(revenueChartsFilterTimer);
+                revenueChartsRequestSequence += 1;
+                revenueChartsFilterTimer = window.setTimeout(function () {
+                    revenueChartForm.requestSubmit();
+                }, 250);
+            }
+        });
+        [customStartDate, customEndDate].forEach(function (field) {
+            field?.addEventListener('change', function () {
+                if (!updateCustomRangeControls()) {
+                    window.clearTimeout(revenueChartsFilterTimer);
+                    revenueChartsFilterTimer = null;
+                    revenueChartsRequestSequence += 1;
+                    customEndDate?.reportValidity();
+                    return;
+                }
+                window.clearTimeout(revenueChartsFilterTimer);
+                revenueChartsRequestSequence += 1;
+                revenueChartsFilterTimer = window.setTimeout(function () {
+                    revenueChartForm.requestSubmit();
+                }, 250);
+            });
+        });
+        revenueChartForm.querySelectorAll('[name="revenue_chart_period"]').forEach(function (field) {
+            field.addEventListener('change', function () {
+                window.clearTimeout(revenueChartsFilterTimer);
+                revenueChartsRequestSequence += 1;
+                revenueChartsFilterTimer = window.setTimeout(function () {
+                    revenueChartForm.requestSubmit();
+                }, 250);
+            });
+        });
+        updateCustomRangeControls();
+    }
 
     const dateFilter = document.getElementById('reportDateFilter');
     const shiftFilter = document.getElementById('reportShiftFilter');
