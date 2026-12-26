@@ -7,6 +7,7 @@ $currentTab = str_replace('_', '-', trim((string)($_GET['tab'] ?? '')));
 $sidebarUser = isset($pdo) ? auth_current_user($pdo) : null;
 $sidebarIsItSuperAdmin = $sidebarUser !== null && auth_is_it_super_admin($pdo, $sidebarUser);
 $sidebarIsTinManager = $sidebarUser !== null && auth_is_tin_manager($sidebarUser);
+$sidebarCanSaveAndQuit = $sidebarUser !== null && auth_can_save_and_quit($pdo, $sidebarUser);
 $sidebarCanAccessSettings = $sidebarUser !== null
     && (
         $sidebarIsItSuperAdmin
@@ -111,6 +112,11 @@ $menuItems = [
         'permission' => 'view',
         'active_tab' => 'financial-reports'
     ],
+    [
+        'section' => 'account_settings',
+        'icon' => 'settings',
+        'file' => 'settings.php',
+    ],
 ];
 ?>
 
@@ -158,12 +164,13 @@ $menuItems = [
     </div>
 
     <nav class="sidebar-navigation" aria-label="Main navigation">
-        <?php $renderedSection = null; ?>
         <?php foreach ($menuItems as $item): ?>
             <?php
+            $isAccountSettingsItem = ($item['section'] ?? '') === 'account_settings';
+            if ($isAccountSettingsItem && $sidebarUser === null) continue;
             if (!empty($item['it_only']) && !$sidebarIsItSuperAdmin) continue;
-            $canView = $sidebarUser !== null && auth_user_can($pdo, $item['module'], $item['permission']);
-            if (!$canView && !empty($item['alternate']) && $sidebarUser !== null) {
+            $canView = $isAccountSettingsItem || ($sidebarUser !== null && auth_user_can($pdo, $item['module'], $item['permission']));
+            if (!$isAccountSettingsItem && !$canView && !empty($item['alternate']) && $sidebarUser !== null) {
                 if (is_array($item['alternate'])) {
                     foreach ($item['alternate'] as $alt) {
                         if (auth_user_can($pdo, $alt, 'view')) {
@@ -176,13 +183,11 @@ $menuItems = [
                 }
             }
             if (!$canView) continue;
-            $section = (string)($item['section'] ?? 'General');
-            if ($renderedSection !== $section) {
-                if ($renderedSection !== null): ?>
-                    <div class="sidebar-divider" aria-hidden="true"></div>
-                <?php endif; ?>
-                <p class="sidebar-section-title"><?= htmlspecialchars($section, ENT_QUOTES, 'UTF-8') ?></p>
-                <?php $renderedSection = $section;
+            if ($isAccountSettingsItem) {
+                $item['label'] = $sidebarCanAccessSettings
+                    ? ($sidebarIsItSuperAdmin ? 'IT Settings' : ($sidebarIsTinManager ? 'Settings & Security' : 'Settings & User Accounts'))
+                    : 'My Profile';
+                $item['url'] = $sidebarCanAccessSettings ? 'settings.php' : 'settings.php#section-profile';
             }
             $isActive = !empty($item['related_files'])
                 ? in_array($currentPage, $item['related_files'], true)
@@ -211,35 +216,19 @@ $menuItems = [
             </a>
         <?php endforeach; ?>
 
-        <?php if ($sidebarCanAccessSettings): ?>
-            <?php if ($renderedSection !== null): ?>
-                <div class="sidebar-divider" aria-hidden="true"></div>
-            <?php endif; ?>
-            <p class="sidebar-section-title">Management</p>
-            <a href="settings.php" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>" title="<?= htmlspecialchars($sidebarIsItSuperAdmin ? 'IT Settings' : ($sidebarIsTinManager ? 'Settings & Security' : 'Settings & User Accounts'), ENT_QUOTES, 'UTF-8') ?>">
-                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
-                <span><?= $sidebarIsTinManager ? 'Settings & Security' : ($sidebarIsItSuperAdmin ? 'IT Settings' : 'Settings & User Accounts') ?></span>
-            </a>
-        <?php elseif ($sidebarUser !== null): ?>
-            <?php if ($renderedSection !== null): ?>
-                <div class="sidebar-divider" aria-hidden="true"></div>
-            <?php endif; ?>
-            <p class="sidebar-section-title">Account</p>
-            <a href="settings.php#section-profile" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>" title="My Profile">
-                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
-                <span>My Profile</span>
-            </a>
-        <?php endif; ?>
     </nav>
 
     <div class="sidebar-footer">
+        <?php if ($sidebarCanSaveAndQuit): ?>
         <button type="button" class="sidebar-link save-quit-link" id="openSaveQuitModal" title="Save &amp; Quit">
             <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
             <span>Save &amp; Quit</span>
         </button>
+        <?php endif; ?>
         <form method="post" action="logout.php" id="logoutForm">
             <input type="hidden" name="_auth_csrf" value="<?= htmlspecialchars(auth_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
-            <button type="button" class="sidebar-link logout-link" id="openLogoutConfirm" title="Logout">
+            <?php if ($sidebarCanSaveAndQuit): ?><input type="hidden" id="saveQuitExitMarker" value="1"><?php endif; ?>
+            <button type="submit" class="sidebar-link logout-link" title="Logout">
                 <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['log-out'] ?></svg>
                 <span>Logout</span>
             </button>
@@ -248,6 +237,7 @@ $menuItems = [
 </aside>
 <button type="button" class="sidebar-backdrop" id="sidebarBackdrop" aria-label="Close navigation" hidden></button>
 
+<?php if ($sidebarCanSaveAndQuit): ?>
 <!-- Save & Quit / Logout Confirmation Modal -->
 <div class="modal" id="saveQuitModal" role="dialog" aria-modal="true" aria-labelledby="saveQuitTitle" style="display:none;">
     <div class="modal-dialog" style="max-width: 520px;">
@@ -265,7 +255,7 @@ $menuItems = [
                     Choose how you would like to exit the system:
                 </p>
                 <div style="display:flex; flex-direction:column; gap:10px;">
-                    <?php if ($sidebarCanAccessBackups): ?>
+                    <?php if ($sidebarCanSaveAndQuit): ?>
                     <button type="button" class="btn btn-primary" id="sqBackupQuit" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                         <div style="text-align:left;">
@@ -350,7 +340,10 @@ $menuItems = [
         sqResultActions.innerHTML = actions;
     }
     function doLogout() {
-        if (logoutForm) logoutForm.submit();
+        if (!logoutForm) return;
+        var saveQuitExitMarker = document.getElementById('saveQuitExitMarker');
+        if (saveQuitExitMarker) saveQuitExitMarker.name = '_save_quit_exit';
+        logoutForm.submit();
     }
     function runBackup(thenLogout) {
         showProgress(
@@ -378,7 +371,7 @@ $menuItems = [
                     }
                     var actions = '';
                     if (thenLogout) {
-                        actions = '<button type="button" class="btn btn-primary" onclick="document.getElementById(\'logoutForm\').submit();">Quit Now</button>';
+                        actions = '<button type="button" class="btn btn-primary" onclick="window.submitSaveQuitExit();">Quit Now</button>';
                     } else {
                         actions = '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'saveQuitModal\').style.display=\'none\';">Close</button>';
                     }
@@ -406,14 +399,14 @@ $menuItems = [
     }
 
     document.getElementById('openSaveQuitModal')?.addEventListener('click', showModal);
-    document.getElementById('openLogoutConfirm')?.addEventListener('click', showModal);
+    window.submitSaveQuitExit = doLogout;
     document.getElementById('sqBackupQuit')?.addEventListener('click', function() { runBackup(true); });
     document.getElementById('sqBackupOnly')?.addEventListener('click', function() { runBackup(false); });
     document.getElementById('sqQuitNoBackup')?.addEventListener('click', function() {
         showResult(
             '<div style="background:#fef3c7; border:1.5px solid #f59e0b; border-radius:10px; padding:14px 18px; color:#92400e;"><strong>Are you sure?</strong><div style="font-size:13px; margin-top:6px;">You will exit the system without creating a backup. Any recent changes will still be saved in the database, but no backup file will be created.</div></div>',
             '<button type="button" class="btn btn-secondary" onclick="document.getElementById(\'sqOptionsPanel\').style.display=\'\'; document.getElementById(\'sqResultPanel\').style.display=\'none\';">Go Back</button>'
-            + '<button type="button" class="btn btn-primary" style="background:#dc2626; border-color:#dc2626;" onclick="document.getElementById(\'logoutForm\').submit();">Yes, Quit Without Backup</button>'
+            + '<button type="button" class="btn btn-primary" style="background:#dc2626; border-color:#dc2626;" onclick="window.submitSaveQuitExit();">Yes, Quit Without Backup</button>'
         );
     });
 
@@ -426,3 +419,4 @@ $menuItems = [
     });
 })();
 </script>
+<?php endif; ?>

@@ -24,6 +24,7 @@ $canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $canApproveExcess = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
 $canClosePo = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'delete');
 $canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'view');
+$purchaseOtherPaymentAccounts = $pdo->query("SELECT id,account_code,account_name FROM chart_of_accounts WHERE account_type='Asset' AND is_active=1 AND (account_name LIKE '%Cash%' OR account_name LIKE '%Bank%' OR account_name LIKE '%Wallet%' OR account_name LIKE '%Clearing%') ORDER BY account_code,account_name")->fetchAll(PDO::FETCH_ASSOC);
 $successMessage = '';
 $errorMessage = '';
 
@@ -177,29 +178,30 @@ if (isset($_GET['api'])) {
             $pricedSubtotal = 0.0;
             $acceptedGoodsValue = 0.0;
             $receiptCostSelect = $canViewPurchaseFinancials
-                ? 'SUM(CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END)'
+                ? "SUM(CASE WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) THEN CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END ELSE NULL END)"
                 : 'NULL';
 
             $sriTotStmt = $pdo->prepare("
                 SELECT 
-                    COALESCE(SUM(sri.quantity_delivered), 0) AS total_delivered,
-                    COALESCE(SUM(sri.quantity_accepted), 0) AS total_accepted,
-                    COALESCE(SUM(sri.quantity_received), 0) AS total_received,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_delivered ELSE 0 END), 0) AS total_delivered,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_accepted ELSE 0 END), 0) AS total_accepted,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_received ELSE 0 END), 0) AS total_received,
+                    COUNT(sri.id) AS receipt_line_count,
                     {$receiptCostSelect} AS total_received_cost,
                     GROUP_CONCAT(
-                        DISTINCT NULLIF(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, '')), '')
+                        DISTINCT CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')
+                            THEN NULLIF(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, '')), '') END
                         ORDER BY COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''))
                         SEPARATOR ', '
                     ) AS received_suppliers,
-                    GROUP_CONCAT(DISTINCT NULLIF(sr.invoice_number, '') ORDER BY sr.invoice_number SEPARATOR ', ') AS received_invoice_numbers,
-                    GROUP_CONCAT(DISTINCT NULLIF(sr.receipt_reference, '') ORDER BY sr.receipt_reference SEPARATOR ', ') AS received_receipt_references,
-                    COALESCE(SUM(sri.quantity_rejected), 0) AS total_rejected,
-                    COALESCE(SUM(sri.quantity_excess), 0) AS total_excess,
-                    COALESCE(SUM(sri.quantity_pending_approval), 0) AS total_pending_excess
+                    GROUP_CONCAT(DISTINCT CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN NULLIF(sr.invoice_number, '') END ORDER BY sr.invoice_number SEPARATOR ', ') AS received_invoice_numbers,
+                    GROUP_CONCAT(DISTINCT CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN NULLIF(sr.receipt_reference, '') END ORDER BY sr.receipt_reference SEPARATOR ', ') AS received_receipt_references,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_rejected ELSE 0 END), 0) AS total_rejected,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_excess ELSE 0 END), 0) AS total_excess,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_pending_approval ELSE 0 END), 0) AS total_pending_excess
                 FROM stock_receipt_items sri
                 JOIN stock_receipts sr ON sr.id = sri.receipt_id
                 WHERE sri.purchase_order_item_id = ?
-                    AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
             ");
 
             foreach ($items as &$it) {
@@ -211,11 +213,9 @@ if (isset($_GET['api'])) {
                 $sriTotStmt->execute([(int)$it['id']]);
                 $sriTot = $sriTotStmt->fetch(PDO::FETCH_ASSOC);
 
-                $dbReceivedQty = (float)(
-                    ($sriTot && (float)$sriTot['total_received'] > 0)
-                        ? (float)$sriTot['total_received']
-                        : (($sriTot && (float)$sriTot['total_accepted'] > 0) ? (float)$sriTot['total_accepted'] : $received)
-                );
+                $dbReceivedQty = (int)($sriTot['receipt_line_count'] ?? 0) > 0
+                    ? max((float)($sriTot['total_received'] ?? 0), (float)($sriTot['total_accepted'] ?? 0))
+                    : $received;
                 $it['quantity_received'] = $dbReceivedQty;
                 $it['total_accepted'] = (float)($sriTot['total_accepted'] ?? $dbReceivedQty);
                 $it['total_delivered'] = (float)($sriTot['total_delivered'] ?? 0);
@@ -234,20 +234,19 @@ if (isset($_GET['api'])) {
                 $it['total_rejected'] = (float)($sriTot['total_rejected'] ?? 0);
                 $it['total_excess'] = (float)($sriTot['total_excess'] ?? 0);
                 $it['total_pending_excess'] = (float)($sriTot['total_pending_excess'] ?? 0);
-                $it['remaining_qty'] = null;
-
                 $isFullyReceived = $ordered === null
                     ? ($dbReceivedQty > 0.0001 || $cancelled > 0.0001)
                     : ($dbReceivedQty + $cancelled >= $ordered - 0.0001);
-                $it['remaining_qty'] = $isFullyReceived || $ordered === null
+                $it['remaining_qty'] = $ordered === null
                     ? null
                     : max(0.0, $ordered - $cancelled - $dbReceivedQty);
                 $it['is_fully_received'] = $isFullyReceived;
+                $it['is_cancelled'] = $ordered !== null && $cancelled >= $ordered - 0.0001;
                 if ($dbReceivedQty > 0) {
-                    $it['item_status'] = 'Received';
+                    $it['item_status'] = $isFullyReceived ? 'Received' : 'Partially Received';
                     $it['is_received'] = true;
                 } else {
-                    $it['item_status'] = 'Pending';
+                    $it['item_status'] = $it['is_cancelled'] ? 'Cancelled' : 'Pending';
                     $it['is_received'] = false;
                 }
                 $it['is_pending_receivable'] = pi_is_pending_receivable($it);
@@ -291,6 +290,21 @@ if (isset($_GET['api'])) {
                 }
             }
             unset($it);
+            if (!in_array((string)$po['status'], ['Cancelled', 'Closed', 'Completed', 'Rejected', 'Pending Excess Approval'], true) && $items !== []) {
+                $allItemsFulfilled = true;
+                $hasReceivedQuantity = false;
+                foreach ($items as $item) {
+                    $hasReceivedQuantity = $hasReceivedQuantity || (float)$item['quantity_received'] > 0.0001;
+                    if ($item['quantity_ordered'] === null) {
+                        if ((float)$item['quantity_received'] <= 0.0001 && (float)$item['quantity_cancelled'] <= 0.0001) $allItemsFulfilled = false;
+                    } elseif ((float)$item['remaining_qty'] > 0.0001) {
+                        $allItemsFulfilled = false;
+                    }
+                }
+                $po['status'] = $allItemsFulfilled
+                    ? 'Fully Received'
+                    : ($hasReceivedQuantity ? 'Partially Received' : 'Pending');
+            }
             $pendingItems = array_values(array_filter(
                 $items,
                 static fn(array $item): bool => !empty($item['is_pending_receivable'])
@@ -298,8 +312,9 @@ if (isset($_GET['api'])) {
 
             // Receipts with detailed line breakdown
             $rcvStmt = $pdo->prepare("
-                SELECT r.*
+                SELECT r.*, coa.account_name AS payment_account_name
                 FROM stock_receipts r
+                LEFT JOIN chart_of_accounts coa ON coa.id = r.payment_account_id
                 WHERE r.purchase_order_id = ?
                 ORDER BY r.id ASC
             ");
@@ -653,12 +668,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $receiptTotalsStmt = $pdo->prepare("
                 SELECT
                     sri.purchase_order_item_id,
-                    COALESCE(SUM(sri.quantity_received), 0) AS total_received,
-                    COALESCE(SUM(sri.quantity_accepted), 0) AS total_accepted
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_received ELSE 0 END), 0) AS total_received,
+                    COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_accepted ELSE 0 END), 0) AS total_accepted,
+                    COUNT(sri.id) AS receipt_line_count
                 FROM stock_receipt_items sri
                 JOIN stock_receipts sr ON sr.id = sri.receipt_id
                 WHERE sr.purchase_order_id = ?
-                    AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
                 GROUP BY sri.purchase_order_item_id
             ");
             $receiptTotalsStmt->execute([$poId]);
@@ -671,9 +686,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 if (isset($receiptTotals[$itemId])) {
                     $receiptReceived = (float)$receiptTotals[$itemId]['total_received'];
                     $receiptAccepted = (float)$receiptTotals[$itemId]['total_accepted'];
-                    $item['quantity_received'] = $receiptReceived > 0.0001
-                        ? $receiptReceived
-                        : ($receiptAccepted > 0.0001 ? $receiptAccepted : (float)$item['quantity_received']);
+                    $item['quantity_received'] = (int)$receiptTotals[$itemId]['receipt_line_count'] > 0
+                        ? max($receiptReceived, $receiptAccepted)
+                        : (float)$item['quantity_received'];
                 }
                 $poiMap[$itemId] = $item;
             }
@@ -685,9 +700,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             if (!is_array($submittedGroups)) {
                 throw new RuntimeException('Invalid receipt-group submission. Review the form and try again.');
             }
-            $groups = pi_prepare_receipt_groups($submittedGroups, $poiMap);
-            $paymentReference = trim((string)($_POST['payment_reference'] ?? ''));
-            if ($paymentReference === '') $paymentReference = pi_generate_payment_reference($pdo);
+            $groups = pi_prepare_receipt_groups($pdo, $submittedGroups, $poiMap);
             $actorUser = [
                 'id' => (int)$currentUser['id'],
                 'username' => (string)$currentUser['username'],
@@ -702,8 +715,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $groups,
                 $transactionKey,
                 $currentUser,
-                $actorUser,
-                $paymentReference
+                $actorUser
             );
             if ($result['duplicate']) {
                 $pdo->rollBack();
@@ -715,7 +727,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $pdo->commit();
             $receiptCount = count($result['receipt_references']);
             $successMsg = "The received items were recorded in {$receiptCount} receipt group(s).";
-            if ($result['po_status'] === 'Received') {
+            if (in_array($result['po_status'], ['Received', 'Fully Received'], true)) {
                 $successMsg .= " All items on Purchase Order {$po['po_number']} are fulfilled.";
             } else {
                 $successMsg .= " Purchase Order {$po['po_number']} remains open for its unreceived quantities.";
@@ -1082,13 +1094,20 @@ $requestedViewPoId = filter_input(INPUT_GET, 'view_po', FILTER_VALIDATE_INT)
 
 $search = trim($_GET['search'] ?? '');
 
-$pendingItemCondition = static function (string $itemAlias): string {
-    $validReceived = "(SELECT COALESCE(SUM(received_sri.quantity_received), 0)
+$receivedQuantityExpression = static function (string $itemAlias): string {
+    $receiptLineCount = "(SELECT COUNT(*) FROM stock_receipt_items all_sri WHERE all_sri.purchase_order_item_id = {$itemAlias}.id)";
+    $validReceived = "(SELECT COALESCE(SUM(CASE WHEN received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN received_sri.quantity_received ELSE 0 END), 0)
         FROM stock_receipt_items received_sri
         JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
-        WHERE received_sri.purchase_order_item_id = {$itemAlias}.id
-            AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled')))";
-    $received = "GREATEST(COALESCE({$itemAlias}.quantity_received, 0), {$validReceived})";
+        WHERE received_sri.purchase_order_item_id = {$itemAlias}.id)";
+    $validAccepted = "(SELECT COALESCE(SUM(CASE WHEN accepted_sr.approval_status IS NULL OR accepted_sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN accepted_sri.quantity_accepted ELSE 0 END), 0)
+        FROM stock_receipt_items accepted_sri
+        JOIN stock_receipts accepted_sr ON accepted_sr.id = accepted_sri.receipt_id
+        WHERE accepted_sri.purchase_order_item_id = {$itemAlias}.id)";
+    return "(CASE WHEN {$receiptLineCount} > 0 THEN GREATEST({$validReceived}, {$validAccepted}) ELSE COALESCE({$itemAlias}.quantity_received, 0) END)";
+};
+$pendingItemCondition = static function (string $itemAlias) use ($receivedQuantityExpression): string {
+    $received = $receivedQuantityExpression($itemAlias);
     return "(
         ({$itemAlias}.quantity_ordered IS NULL
             AND {$received} <= 0.0001
@@ -1098,36 +1117,24 @@ $pendingItemCondition = static function (string $itemAlias): string {
             AND {$received} + COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
     )";
 };
-$receivableItemCondition = static function (string $itemAlias): string {
-    $validReceived = "(SELECT COALESCE(SUM(received_sri.quantity_received), 0)
-        FROM stock_receipt_items received_sri
-        JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
-        WHERE received_sri.purchase_order_item_id = {$itemAlias}.id
-            AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled')))";
-    $validAccepted = "(SELECT COALESCE(SUM(accepted_sri.quantity_accepted), 0)
-        FROM stock_receipt_items accepted_sri
-        JOIN stock_receipts accepted_sr ON accepted_sr.id = accepted_sri.receipt_id
-        WHERE accepted_sri.purchase_order_item_id = {$itemAlias}.id
-            AND (accepted_sr.approval_status IS NULL OR accepted_sr.approval_status NOT IN ('Rejected', 'Cancelled')))";
-    $received = "GREATEST(COALESCE({$itemAlias}.quantity_received, 0), {$validReceived}, {$validAccepted})";
-    return "(
-        {$received} <= 0.0001
-        AND (
-            ({$itemAlias}.quantity_ordered IS NULL
-                AND COALESCE({$itemAlias}.quantity_cancelled, 0) <= 0.0001)
-            OR
-            ({$itemAlias}.quantity_ordered IS NOT NULL
-                AND COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
-        )
-    )";
+$receivableItemCondition = static function (string $itemAlias) use ($pendingItemCondition): string {
+    return $pendingItemCondition($itemAlias);
 };
 $receivableOrderItemCondition = $receivableItemCondition('poi');
 $pendingPendingItemCondition = $pendingItemCondition('pending_poi');
+$receivedForPoi = $receivedQuantityExpression('received_poi');
+$receivedForUnreceivedPoi = $receivedQuantityExpression('unreceived_poi');
 $hasPendingItems = "EXISTS (
     SELECT 1
     FROM purchase_order_items pending_poi
     WHERE pending_poi.purchase_order_id = po.id
         AND " . $pendingPendingItemCondition . "
+)";
+$hasReceivedItems = "EXISTS (
+    SELECT 1
+    FROM purchase_order_items received_poi
+    WHERE received_poi.purchase_order_id = po.id
+        AND {$receivedForPoi} > 0.0001
 )";
 $fullyReceivedOrderCondition = "(
     EXISTS (
@@ -1139,39 +1146,12 @@ $fullyReceivedOrderCondition = "(
         FROM purchase_order_items unreceived_poi
         WHERE unreceived_poi.purchase_order_id = po.id
             AND (
-                (
-                    unreceived_poi.quantity_ordered IS NULL
-                    AND GREATEST(
-                        COALESCE(unreceived_poi.quantity_received, 0),
-                        (SELECT COALESCE(SUM(received_sri.quantity_received), 0)
-                         FROM stock_receipt_items received_sri
-                         JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
-                         WHERE received_sri.purchase_order_item_id = unreceived_poi.id
-                             AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled'))),
-                        (SELECT COALESCE(SUM(accepted_sri.quantity_accepted), 0)
-                         FROM stock_receipt_items accepted_sri
-                         JOIN stock_receipts accepted_sr ON accepted_sr.id = accepted_sri.receipt_id
-                         WHERE accepted_sri.purchase_order_item_id = unreceived_poi.id
-                             AND (accepted_sr.approval_status IS NULL OR accepted_sr.approval_status NOT IN ('Rejected', 'Cancelled')))
-                    ) <= 0.0001
-                )
+                (unreceived_poi.quantity_ordered IS NULL
+                    AND {$receivedForUnreceivedPoi} <= 0.0001
+                    AND COALESCE(unreceived_poi.quantity_cancelled, 0) <= 0.0001)
                 OR
-                (
-                    unreceived_poi.quantity_ordered IS NOT NULL
-                    AND GREATEST(
-                        COALESCE(unreceived_poi.quantity_received, 0),
-                        (SELECT COALESCE(SUM(received_sri.quantity_received), 0)
-                         FROM stock_receipt_items received_sri
-                         JOIN stock_receipts received_sr ON received_sr.id = received_sri.receipt_id
-                         WHERE received_sri.purchase_order_item_id = unreceived_poi.id
-                             AND (received_sr.approval_status IS NULL OR received_sr.approval_status NOT IN ('Rejected', 'Cancelled'))),
-                        (SELECT COALESCE(SUM(accepted_sri.quantity_accepted), 0)
-                         FROM stock_receipt_items accepted_sri
-                         JOIN stock_receipts accepted_sr ON accepted_sr.id = accepted_sri.receipt_id
-                         WHERE accepted_sri.purchase_order_item_id = unreceived_poi.id
-                             AND (accepted_sr.approval_status IS NULL OR accepted_sr.approval_status NOT IN ('Rejected', 'Cancelled')))
-                    ) < unreceived_poi.quantity_ordered - 0.0001
-                )
+                (unreceived_poi.quantity_ordered IS NOT NULL
+                    AND {$receivedForUnreceivedPoi} + COALESCE(unreceived_poi.quantity_cancelled, 0) < unreceived_poi.quantity_ordered - 0.0001)
             )
     )
 )";
@@ -1180,16 +1160,16 @@ $where = ['1=1'];
 $params = [];
 
 if ($activeTab === 'pending') {
-    $where[] = "po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered')";
+    $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')";
     $where[] = "({$hasPendingItems} OR po.status = 'Pending Excess Approval')";
 } elseif ($activeTab === 'cancelled') {
     $where[] = "po.status IN ('Cancelled', 'Rejected')";
 } else {
     if ($requestedViewPoId && $requestedViewPoId > 0) {
-        $where[] = "(po.status NOT IN ('Received', 'Fully Received', 'Over-Received') OR po.id = :view_po)";
+        $where[] = "(po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected') AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') OR po.id = :view_po)";
         $params[':view_po'] = $requestedViewPoId;
     } else {
-        $where[] = "po.status NOT IN ('Received', 'Fully Received', 'Over-Received')";
+        $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')";
     }
     if (!$requestedViewPoId || $requestedViewPoId < 1) {
         $where[] = "(NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval')";
@@ -1251,7 +1231,12 @@ $poQuery = "
         po.expected_delivery_date,
         COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier,
         received_suppliers.actual_supplier_names,
-        po.status AS po_status,
+        CASE
+            WHEN po.status IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Pending Excess Approval', 'Over-Received') THEN po.status
+            WHEN {$fullyReceivedOrderCondition} THEN 'Fully Received'
+            WHEN {$hasReceivedItems} THEN 'Partially Received'
+            ELSE 'Pending'
+        END AS po_status,
         po.remarks,
         po.created_by,
         GROUP_CONCAT(DISTINCT ii.name ORDER BY ii.name SEPARATOR ', ') AS item_names,
@@ -1311,10 +1296,10 @@ $poTabQueryParams['tab'] = $activeTab;
 $poTabQueryParams['per_page'] = $poPagination['per_page'];
 
 $tabCountStmt = $pdo->query("SELECT
-    SUM(CASE WHEN po.status IN ('Pending', 'Partially Received', 'Pending Excess Approval', 'Ordered')
+    SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
         AND ({$hasPendingItems} OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS pending_count,
     SUM(CASE WHEN po.status IN ('Cancelled', 'Rejected') THEN 1 ELSE 0 END) AS cancelled_count,
-    SUM(CASE WHEN po.status NOT IN ('Received', 'Fully Received', 'Over-Received')
+    SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
         AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS total_count
     FROM purchase_orders po");
 $tabCountsRow = $tabCountStmt->fetch(PDO::FETCH_ASSOC) ?: [];
@@ -1368,6 +1353,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
+                <button type="button" class="btn btn-secondary" id="btnPrintPendingItems">Print Pending PO</button>
                 <?php if ($canCreatePo): ?>
                     <button type="button" class="btn btn-primary" id="openNewPoModal" data-open-modal="createPoModal">+ New PO</button>
                 <?php endif; ?>
@@ -1414,9 +1400,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         </div>
 
         <!-- Purchase Orders Table -->
-        <div class="po-pending-print-bar">
-            <button type="button" class="btn btn-secondary" id="btnPrintPendingItems">Print Pending Items</button>
-        </div>
         <section class="panel">
             <div class="table-wrap po-table-wrap">
                 <table class="data-table" id="poTable">
@@ -1867,6 +1850,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 
 
 
+<script>window.purchaseOtherPaymentAccounts = <?= json_encode($purchaseOtherPaymentAccounts, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;</script>
 <script src="js/plain_report_print.js?v=20261124_03"></script>
 <script src="js/purchases.js?v=<?= filemtime(__DIR__ . '/js/purchases.js') ?>" defer></script>
 </body>

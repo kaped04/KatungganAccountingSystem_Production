@@ -783,12 +783,13 @@
 
     body.sidebar-collapsed .sidebar {
         width: 78px;
+        overflow: visible;
     }
 
     body.sidebar-collapsed .sidebar-brand {
         justify-content: center;
-        min-height: 100px;
-        padding: 38px 8px 8px;
+        min-height: 86px;
+        padding: 14px 8px;
     }
 
     body.sidebar-collapsed .sidebar-brand-copy {
@@ -798,11 +799,34 @@
 
     body.sidebar-collapsed .sidebar-toggle {
         position: absolute;
-        top: 7px;
-        right: 7px;
-        width: 26px;
-        height: 26px;
-        flex-basis: 26px;
+        top: 50%;
+        right: -15px;
+        transform: translateY(-50%);
+        z-index: 1005;
+        width: 28px;
+        height: 28px;
+        flex-basis: 28px;
+        border-radius: 50%;
+        background: #ffffff;
+        border: 1.5px solid #cbd5e1;
+        color: #08306b;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+    }
+
+    body.sidebar-collapsed .sidebar-toggle:hover {
+        background: #eaf1f9;
+        border-color: #08306b;
+        color: #08306b;
+    }
+
+    body.sidebar-collapsed .sidebar-toggle:focus-visible {
+        outline: 2px solid #08306b;
+        outline-offset: 2px;
+    }
+
+    body.sidebar-collapsed .sidebar-toggle svg {
+        width: 16px;
+        height: 16px;
     }
 
     body.sidebar-collapsed .sidebar-brand-text,
@@ -821,6 +845,9 @@
     }
 
     body.sidebar-collapsed .sidebar-navigation {
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
         padding-right: 8px;
         padding-left: 8px;
     }

@@ -279,8 +279,9 @@ CREATE TABLE `expenses` (
   `category` varchar(100) NOT NULL,
   `payee` varchar(160) DEFAULT NULL,
   `amount` decimal(12,2) NOT NULL,
-  `payment_method` enum('Cash','Card','Online','Check','Credit Card','GCash','Bank Transfer') NOT NULL,
+  `payment_method` enum('Cash','Card','Online','Check','Credit Card','GCash','Bank Transfer','Maya') NOT NULL,
   `reference_number` varchar(100) DEFAULT NULL,
+  `payment_reference_number` varchar(100) DEFAULT NULL,
   `voucher_type` enum('Standard','Cash Voucher','Check Voucher') NOT NULL DEFAULT 'Standard',
   `bank_name` varchar(160) DEFAULT NULL,
   `bank_account_number` varchar(80) DEFAULT NULL,
@@ -297,7 +298,8 @@ CREATE TABLE `expenses` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_expenses_submission_token` (`submission_token`),
   UNIQUE KEY `uq_expenses_voucher_reference` (`voucher_type`,`reference_number`),
-  UNIQUE KEY `uq_expenses_check_number` (`check_number`),
+  UNIQUE KEY `uq_expenses_bank_check` (`bank_name`,`bank_account_number`,`check_number`),
+  UNIQUE KEY `uq_expenses_payment_reference` (`payment_method`,`payment_reference_number`),
   KEY `idx_expenses_date_status` (`expense_date`,`status`),
   KEY `idx_expenses_class_category` (`classification`,`category`),
   KEY `idx_expenses_payee` (`payee`),
@@ -581,6 +583,7 @@ CREATE TABLE `stock_receipts` (
   `grni_status` enum('Unbilled','Partially Invoiced','Invoiced','Written Off') NOT NULL DEFAULT 'Unbilled',
   `payment_status` enum('Paid','Unpaid') DEFAULT NULL,
   `payment_method` varchar(50) DEFAULT NULL,
+  `payment_account_id` int(10) unsigned DEFAULT NULL,
   `payment_reference` varchar(100) DEFAULT NULL,
   `payment_receipt_attachment` varchar(255) DEFAULT NULL,
   `amount_paid` decimal(14,2) NOT NULL DEFAULT 0.00,
@@ -602,7 +605,9 @@ CREATE TABLE `stock_receipts` (
   KEY `idx_receipt_po` (`purchase_order_id`),
   KEY `idx_receipt_date` (`receipt_date`),
   KEY `idx_receipt_approval_status` (`approval_status`),
-  CONSTRAINT `fk_receipt_po` FOREIGN KEY (`purchase_order_id`) REFERENCES `purchase_orders` (`id`) ON UPDATE CASCADE
+  KEY `idx_receipt_payment_account` (`payment_account_id`),
+  CONSTRAINT `fk_receipt_po` FOREIGN KEY (`purchase_order_id`) REFERENCES `purchase_orders` (`id`) ON UPDATE CASCADE,
+  CONSTRAINT `fk_receipt_payment_account` FOREIGN KEY (`payment_account_id`) REFERENCES `chart_of_accounts` (`id`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: stock_receipt_items
@@ -708,7 +713,7 @@ CREATE TABLE `supplier_payments` (
   `payment_reference` varchar(100) NOT NULL,
   `payment_date` date NOT NULL,
   `amount` decimal(14,2) NOT NULL,
-  `payment_method` enum('Cash','Card','Bank Transfer','Online','Check','Other') NOT NULL DEFAULT 'Other',
+  `payment_method` enum('Cash','Card','Bank Transfer','GCash','Online','Check','Other','Security Bank','Maya') NOT NULL DEFAULT 'Other',
   `payment_key` char(64) NOT NULL,
   `remarks` text DEFAULT NULL,
   `recorded_by` varchar(100) DEFAULT NULL,

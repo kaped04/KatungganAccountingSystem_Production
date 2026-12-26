@@ -26,7 +26,15 @@ migration that is missing from that installation. The active
 [`migrations/029_daily_collection_register.sql`](./migrations/029_daily_collection_register.sql)
 is for older databases that lack collection department attribution and the
 date/control-number unique key; both are already present in the fresh-install
-schema.
+schema. [`migrations/032_bank_maya_gl_mappings.sql`](./migrations/032_bank_maya_gl_mappings.sql)
+adds separate Security Bank and Maya asset mappings for expense and receipt
+posting. The fresh-install schema and seed already include these accounts and
+mappings. [`migrations/033_expense_payment_reference_scopes.sql`](./migrations/033_expense_payment_reference_scopes.sql)
+stores Maya transaction references separately and scopes check-number uniqueness
+to the bank and account number without changing existing expense rows.
+[`migrations/034_receipt_payment_accounts.sql`](./migrations/034_receipt_payment_accounts.sql)
+adds explicit paid receipt account storage and Security Bank/Maya purchase-payment
+mappings without changing existing receipt history.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

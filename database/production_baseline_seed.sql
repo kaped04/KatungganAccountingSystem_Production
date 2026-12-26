@@ -396,6 +396,7 @@ INSERT INTO `chart_of_accounts`
 VALUES
   ('1001','Nata – Revolving Petty Cash','Asset','Balance Sheet','Debit','Revolving petty cash fund',1,0),
   ('1011','Cash in Bank – Security Bank','Asset','Balance Sheet','Debit','Security Bank bank account',1,0),
+  ('1013','Cash in Bank – Maya','Asset','Balance Sheet','Debit','Maya e-wallet account',1,0),
   ('2001','Long-Term Loan','Liability','Balance Sheet','Credit','Long-term financing liability',1,0)
 ON DUPLICATE KEY UPDATE
   `account_name`=VALUES(`account_name`),
@@ -498,6 +499,48 @@ INSERT INTO `accounting_category_mappings`
 ('Expenses Payment','Online','ASSET',4,'Default online clearing for expense payments',1),
 ('Expenses Payment','Other','ASSET',1,'Default cash account for other expense payments',1)
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=VALUES(`is_active`);
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Expenses Payment','Maya','ASSET',c.id,'Maya e-wallet expense payments',1
+FROM `chart_of_accounts` c WHERE c.account_name LIKE 'Cash in Bank%Maya' AND c.account_name NOT LIKE '%Security Bank%'
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Expenses Payment','Check Voucher - Security Bank','ASSET',c.id,'Security Bank check voucher payments',1
+FROM `chart_of_accounts` c WHERE c.account_name LIKE 'Cash in Bank%Security Bank'
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Expenses Payment','Check Voucher - Maya','ASSET',c.id,'Maya check voucher payments',1
+FROM `chart_of_accounts` c WHERE c.account_name LIKE 'Cash in Bank%Maya' AND c.account_name NOT LIKE '%Security Bank%'
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Collections Payment','Online','ASSET',c.id,'Maya receipt payments (existing Online collection source)',1
+FROM `chart_of_accounts` c WHERE c.account_name LIKE 'Cash in Bank%Maya' AND c.account_name NOT LIKE '%Security Bank%'
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Collections Payment','Bank Transfer','ASSET',c.id,'Security Bank receipt payments (existing Bank Transfer collection source)',1
+FROM `chart_of_accounts` c WHERE c.account_name LIKE 'Cash in Bank%Security Bank'
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Purchases Payment','Security Bank','ASSET',c.id,'Security Bank payments recorded on goods receipts',1
+FROM `chart_of_accounts` c WHERE c.account_name='Cash in Bank – Security Bank' AND c.is_active=1
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT INTO `accounting_category_mappings`
+(`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
+SELECT 'Purchases Payment','Maya','ASSET',c.id,'Maya payments recorded on goods receipts',1
+FROM `chart_of_accounts` c WHERE c.account_name='Cash in Bank – Maya' AND c.is_active=1
+ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- =============================================================================

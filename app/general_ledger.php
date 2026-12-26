@@ -142,8 +142,6 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
         $defaultCodes = [
             'Collections Payment|Cash|ASSET' => '1000',
             'Collections Payment|Card|ASSET' => '1020',
-            'Collections Payment|Online|ASSET' => '1030',
-            'Collections Payment|Bank Transfer|ASSET' => '1010',
             'Collections|Guest Deposit|LIABILITY' => '2020',
             'Expenses Payment|Cash|ASSET' => '1000',
             'Expenses Payment|Bank Transfer|ASSET' => '1010',
@@ -196,11 +194,24 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
             'Guest Deposits Payment|Check|ASSET' => '1010',
             'Guest Deposits Payment|Other|ASSET' => '1000',
         ];
+        $defaultAccountNames = [
+            'Collections Payment|Online|ASSET' => 'Cash in Bank – Maya',
+            'Collections Payment|Bank Transfer|ASSET' => 'Cash in Bank – Security Bank',
+            'Purchases Payment|Security Bank|ASSET' => 'Cash in Bank – Security Bank',
+            'Purchases Payment|Maya|ASSET' => 'Cash in Bank – Maya',
+            'Expenses Payment|Maya|ASSET' => 'Cash in Bank – Maya',
+            'Expenses Payment|Check Voucher - Security Bank|ASSET' => 'Cash in Bank – Security Bank',
+            'Expenses Payment|Check Voucher - Maya|ASSET' => 'Cash in Bank – Maya',
+        ];
         $key = "{$module}|{$category}|{$role}";
-        if (isset($defaultCodes[$key])) {
-            $defCode = $defaultCodes[$key];
-            $defStmt = $pdo->prepare('SELECT id AS account_id, account_code, account_name, account_type, report_group, is_active FROM chart_of_accounts WHERE account_code=? AND is_active=1 LIMIT 1');
-            $defStmt->execute([$defCode]);
+        if (isset($defaultAccountNames[$key]) || isset($defaultCodes[$key])) {
+            if (isset($defaultAccountNames[$key])) {
+                $defStmt = $pdo->prepare('SELECT id AS account_id, account_code, account_name, account_type, report_group, is_active FROM chart_of_accounts WHERE account_name=? AND is_active=1 LIMIT 1');
+                $defStmt->execute([$defaultAccountNames[$key]]);
+            } else {
+                $defStmt = $pdo->prepare('SELECT id AS account_id, account_code, account_name, account_type, report_group, is_active FROM chart_of_accounts WHERE account_code=? AND is_active=1 LIMIT 1');
+                $defStmt->execute([$defaultCodes[$key]]);
+            }
             $defAccount = $defStmt->fetch(PDO::FETCH_ASSOC);
             if ($defAccount && $defAccount['account_type'] === $expectedType) {
                 $mappingUser = function_exists('auth_current_user') ? auth_current_user($pdo) : null;
@@ -548,10 +559,13 @@ function gl_source_lines(PDO $pdo, array $entry): array
         if (($source['voucher_type'] ?? 'Standard') === 'Check Voucher' && $payment['report_group'] !== 'Balance Sheet') {
             throw new RuntimeException('The check voucher bank mapping must use a Balance Sheet account.');
         }
+        $effectivePaymentReference = trim((string)($source['payment_reference_number'] ?? '')) ?: trim((string)($source['reference_number'] ?? ''));
         $paymentDescription = match ($source['voucher_type'] ?? 'Standard') {
             'Cash Voucher' => 'Paid by Cash Voucher · Ref ' . (string)$source['reference_number'],
-            'Check Voucher' => 'Paid by Check Voucher (' . (string)$source['bank_name'] . ') · Check ' . (string)$source['check_number'] . ' · Ref ' . (string)$source['reference_number'],
-            default => 'Paid by ' . $source['payment_method'] . ($source['reference_number'] ? ' · ' . $source['reference_number'] : ''),
+            'Check Voucher' => (string)$source['bank_name'] === 'Maya'
+                ? 'Paid electronically via Maya · Transaction Ref ' . (string)$source['payment_reference_number'] . ' · Voucher Ref ' . (string)$source['reference_number']
+                : 'Paid by Check Voucher (' . (string)$source['bank_name'] . ') · Check ' . (string)$source['check_number'] . ' · Ref ' . (string)$source['reference_number'],
+            default => 'Paid by ' . $source['payment_method'] . ($effectivePaymentReference !== '' ? ' · Ref ' . $effectivePaymentReference : ''),
         };
         $lines = [
             ['account_id' => (int)$expense['account_id'], 'description' => mb_substr((string)$source['description'], 0, 255), 'debit' => $amount, 'credit' => 0.0],
@@ -562,9 +576,11 @@ function gl_source_lines(PDO $pdo, array $entry): array
             : (string)$source['voucher_type'] . ' ';
         $entryDescription = $entryLabel . $source['category'];
         if (($source['voucher_type'] ?? 'Standard') === 'Check Voucher') {
-            $entryDescription .= ' · ' . (string)$source['bank_name'] . ' · Check ' . (string)$source['check_number'];
+            $entryDescription .= (string)$source['bank_name'] === 'Maya'
+                ? ' · Maya Transaction Ref ' . (string)$source['payment_reference_number']
+                : ' · ' . (string)$source['bank_name'] . ' · Check ' . (string)$source['check_number'];
         }
-        $entryDescription .= ' · ' . ($source['reference_number'] ?: ('#' . $source['id']));
+        $entryDescription .= ' · ' . ((string)($source['reference_number'] ?? '') ?: ($effectivePaymentReference ?: ('#' . $source['id'])));
         return ['date' => $source['expense_date'], 'description' => $entryDescription, 'lines' => $lines];
     }
 
@@ -616,7 +632,14 @@ function gl_source_lines(PDO $pdo, array $entry): array
 
             if ($amountPaid > 0.009) {
                 $method = trim((string)($receipt['payment_method'] ?? 'Cash')) ?: 'Cash';
-                $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method, 'ASSET', 'Asset');
+                if ($method === 'Other') {
+                    $accountStmt = $pdo->prepare("SELECT id AS account_id,account_code,account_name,account_type,report_group,is_active FROM chart_of_accounts WHERE id=? AND account_type='Asset' AND is_active=1 AND (account_name LIKE '%Cash%' OR account_name LIKE '%Bank%' OR account_name LIKE '%Wallet%' OR account_name LIKE '%Clearing%') LIMIT 1");
+                    $accountStmt->execute([(int)($receipt['payment_account_id'] ?? 0)]);
+                    $paymentMapping = $accountStmt->fetch(PDO::FETCH_ASSOC);
+                    if (!$paymentMapping) throw new RuntimeException('The selected other-payment account is no longer an active cash or bank Asset account.');
+                } else {
+                    $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method, 'ASSET', 'Asset');
+                }
                 $refDesc = !empty($receipt['payment_reference']) ? ' · Ref ' . $receipt['payment_reference'] : '';
                 $lines[] = [
                     'account_id' => (int)$paymentMapping['account_id'],
@@ -1060,12 +1083,12 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
     $stmt->execute([$entryId]);
     $entry = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$entry || $entry['status'] !== 'Draft') throw new RuntimeException('Only an unposted Draft entry can be posted.');
-    $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving'];
+    $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving', 'manual_bank_transfer'];
     if (!in_array($entry['source_table'], $supportedTables, true)) throw new RuntimeException('This draft is not linked to a supported source transaction.');
     $source = null;
-    if ($entry['source_table'] === 'manual_revolving') {
+    if (in_array($entry['source_table'], ['manual_revolving', 'manual_bank_transfer'], true)) {
         $linesStmt = $pdo->prepare("
-            SELECT l.account_id,l.line_description,l.debit_amount,l.credit_amount,c.is_active
+            SELECT l.account_id,l.line_description,l.debit_amount,l.credit_amount,c.is_active,c.account_type
             FROM journal_entry_lines l
             JOIN chart_of_accounts c ON c.id=l.account_id
             WHERE l.journal_entry_id=? ORDER BY l.id
@@ -1075,6 +1098,9 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
         $lines = [];
         foreach ($rows as $row) {
             if (!(int)$row['is_active']) throw new RuntimeException('A journal account is inactive or no longer exists.');
+            if ($entry['source_table'] === 'manual_bank_transfer' && $row['account_type'] !== 'Asset') {
+                throw new RuntimeException('A bank transfer must use active Asset accounts only.');
+            }
             $lines[] = [
                 'account_id'=>(int)$row['account_id'],
                 'description'=>(string)$row['line_description'],
@@ -1087,6 +1113,16 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
             'description'=>$entry['description'],
             'lines'=>$lines,
         ];
+        if ($entry['source_table'] === 'manual_bank_transfer' && count($lines) !== 2) {
+            throw new RuntimeException('A bank transfer must contain exactly one debit and one credit line.');
+        }
+        if ($entry['source_table'] === 'manual_bank_transfer') {
+            $debitLines = array_values(array_filter($lines, static fn(array $line): bool => (float)$line['debit'] > 0));
+            $creditLines = array_values(array_filter($lines, static fn(array $line): bool => (float)$line['credit'] > 0));
+            if (count($debitLines) !== 1 || count($creditLines) !== 1 || $debitLines[0]['account_id'] === $creditLines[0]['account_id']) {
+                throw new RuntimeException('A bank transfer must debit one account and credit a different account.');
+            }
+        }
     } else {
         $source = gl_source_lines($pdo, $entry);
     }
@@ -1105,7 +1141,7 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
     foreach ($source['lines'] as $line) {
         $lineInsert->execute([$entryId, $line['account_id'], $line['description'], number_format($line['debit'], 2, '.', ''), number_format($line['credit'], 2, '.', '')]);
     }
-    $number = $entry['source_table'] === 'manual_revolving'
+    $number = in_array($entry['source_table'], ['manual_revolving', 'manual_bank_transfer'], true)
         ? $entry['entry_number']
         : sprintf('JE-%06d', $entryId);
     $update = $pdo->prepare("UPDATE journal_entries SET entry_number=?,entry_date=?,description=?,status='Posted',posted_by=?,posted_at=NOW() WHERE id=? AND status='Draft'");

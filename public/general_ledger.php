@@ -90,28 +90,31 @@ try {
             $debitAccountId = filter_var($_POST['debit_account_id'] ?? null, FILTER_VALIDATE_INT);
             $creditAccountId = filter_var($_POST['credit_account_id'] ?? null, FILTER_VALIDATE_INT);
 
-            if ($entryType !== 'Revolving') throw new RuntimeException('Choose a valid journal-entry type.');
+            if (!in_array($entryType, ['Revolving', 'Bank Transfer'], true)) throw new RuntimeException('Choose a valid journal-entry type.');
+            $isBankTransfer = $entryType === 'Bank Transfer';
             $date = DateTime::createFromFormat('!Y-m-d', $entryDate);
             if (!$date || $date->format('Y-m-d') !== $entryDate) throw new RuntimeException('Choose a valid transaction date.');
-            if ($entryDate !== date('Y-m-d')) throw new RuntimeException('Revolving journal transaction date must be the current system date.');
+            if (!$isBankTransfer && $entryDate !== date('Y-m-d')) throw new RuntimeException('Revolving journal transaction date must be the current system date.');
             if ($description === '' || mb_strlen($description) > 500) throw new RuntimeException('Enter a description of 500 characters or fewer.');
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
             if (!$debitAccountId || !$creditAccountId) throw new RuntimeException('Choose both a debit account and a credit account.');
             if ($debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
 
             $reference = '';
+            $sourceTable = $isBankTransfer ? 'manual_bank_transfer' : 'manual_revolving';
+            $referencePrefix = $isBankTransfer ? 'TRF' : 'REV';
             $pdo->beginTransaction();
             for ($attempt = 0; $attempt < 100; $attempt++) {
-                $reference = sprintf('REV-%s-%04d', date('Ymd'), random_int(1, 9999));
-                $check = $pdo->prepare("SELECT 1 FROM journal_entries WHERE source_key=? LIMIT 1");
-                $sourceKey = 'manual_revolving:' . $reference;
+                $reference = sprintf('%s-%s-%04d', $referencePrefix, date('Ymd'), random_int(1, 9999));
+                $check = $pdo->prepare('SELECT 1 FROM journal_entries WHERE source_key=? LIMIT 1');
+                $sourceKey = $sourceTable . ':' . $reference;
                 $check->execute([$sourceKey]);
                 if ($check->fetchColumn() === false) break;
                 $reference = '';
             }
             if ($reference === '') throw new RuntimeException('Unable to generate a unique Revolving reference.');
 
-            $accountQuery = $pdo->prepare('SELECT id,account_code,account_name FROM chart_of_accounts WHERE id IN (?,?) AND is_active=1');
+            $accountQuery = $pdo->prepare('SELECT id,account_code,account_name,account_type FROM chart_of_accounts WHERE id IN (?,?) AND is_active=1');
             $accountQuery->execute([$debitAccountId,$creditAccountId]);
             $activeAccountsById = [];
             foreach ($accountQuery->fetchAll(PDO::FETCH_ASSOC) as $account) {
@@ -119,6 +122,9 @@ try {
             }
             if (!isset($activeAccountsById[$debitAccountId]) || !isset($activeAccountsById[$creditAccountId])) {
                 throw new RuntimeException('Choose two active accounts.');
+            }
+            if ($isBankTransfer && ($activeAccountsById[$debitAccountId]['account_type'] !== 'Asset' || $activeAccountsById[$creditAccountId]['account_type'] !== 'Asset')) {
+                throw new RuntimeException('A bank transfer must move value between two active Asset accounts.');
             }
 
             $amount = number_format((float)$amountRaw, 2, '.', '');
@@ -131,7 +137,7 @@ try {
                 ) VALUES(?,?,?,?,? ,NULL,?,?, ?,?,?)
             ");
             $entryInsert->execute([
-                $reference,$entryDate,$description,'General Ledger','manual_revolving',
+                $reference,$entryDate,$description,'General Ledger',$sourceTable,
                 $sourceKey,$status,gl_actor($user),
                 $canPost ? gl_actor($user) : null,
                 $canPost ? date('Y-m-d H:i:s') : null
@@ -145,8 +151,8 @@ try {
             $lineInsert->execute([$entryId,$debitAccountId,$description,$amount,'0.00']);
             $lineInsert->execute([$entryId,$creditAccountId,$description,'0.00',$amount]);
 
-            pi_audit($pdo,'Create Revolving Journal Entry','journal_entries',$entryId,[
-                'entry_type'=>'Revolving',
+            pi_audit($pdo,$isBankTransfer ? 'Create Bank Transfer Journal Entry' : 'Create Revolving Journal Entry','journal_entries',$entryId,[
+                'entry_type'=>$entryType,
                 'reference'=>$reference,
                 'debit_account'=>$activeAccountsById[$debitAccountId]['account_code'].' - '.$activeAccountsById[$debitAccountId]['account_name'],
                 'credit_account'=>$activeAccountsById[$creditAccountId]['account_code'].' - '.$activeAccountsById[$creditAccountId]['account_name'],
@@ -156,8 +162,8 @@ try {
 
             $pdo->commit();
             $message = $status === 'Posted'
-                ? "Revolving journal entry {$reference} posted successfully."
-                : "Revolving journal entry {$reference} saved as Draft. It requires authorized posting.";
+                ? ($isBankTransfer ? "Bank transfer {$reference} posted successfully." : "Revolving journal entry {$reference} posted successfully.")
+                : ($isBankTransfer ? "Bank transfer {$reference} saved as Draft. It requires authorized posting." : "Revolving journal entry {$reference} saved as Draft. It requires authorized posting.");
             $currentTab = 'general-ledger';
         } elseif ($action === 'post_source') {
             auth_require_permission($pdo, 'General Ledger', 'post');
@@ -186,7 +192,7 @@ try {
             $accountId = filter_var($_POST['account_id'] ?? '', FILTER_VALIDATE_INT) ?: 0;
             $allowedPaymentMaps = [
                 'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],
-                'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
+                'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
             ];
             $existingMap = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
             $existingMap->execute([$module,$category,$role]);
@@ -400,7 +406,7 @@ $filterSqlGL = $whereGL ? 'WHERE ' . implode(' AND ', $whereGL) : '';
 
 if (isset($_GET['export']) && $_GET['export'] === 'gl_csv') {
     auth_require_permission($pdo, 'General Ledger', 'export');
-    $stmt = $pdo->prepare("SELECT je.entry_number,je.entry_date,je.description,je.source_module,je.source_table,je.source_id,je.status,COALESCE(src_c.control_number,src_e.reference_number,CONCAT(je.source_table,'#',je.source_id)) source_reference,coa.account_code,coa.account_name,l.line_description,l.debit_amount,l.credit_amount
+    $stmt = $pdo->prepare("SELECT je.entry_number,je.entry_date,je.description,je.source_module,je.source_table,je.source_id,je.status,COALESCE(src_c.control_number,src_e.reference_number,src_e.payment_reference_number,CONCAT(je.source_table,'#',je.source_id)) source_reference,coa.account_code,coa.account_name,l.line_description,l.debit_amount,l.credit_amount
         FROM journal_entries je LEFT JOIN collections src_c ON je.source_table='collections' AND src_c.id=je.source_id LEFT JOIN expenses src_e ON je.source_table='expenses' AND src_e.id=je.source_id LEFT JOIN journal_entry_lines l ON l.journal_entry_id=je.id LEFT JOIN chart_of_accounts coa ON coa.id=l.account_id {$filterSqlGL}
         ORDER BY je.entry_date,je.id,l.id");
     $stmt->execute($paramsGL);
@@ -441,7 +447,7 @@ if ($canManageMappings) {
     $mappingRows = array_values(array_filter($allMappingRows, static fn($r) => in_array($r['module_name'], ['Collections','Expenses'], true)));
     $configuredMapKeys = [];
     foreach ($allMappingRows as $mr) $configuredMapKeys[$mr['module_name'].'|'.$mr['transaction_category'].'|'.$mr['account_role']] = $mr;
-    foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
+    foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
         foreach ($methods as $method => $role) {
             $key = $module . '|' . $method . '|' . $role;
             $paymentMappings[] = $configuredMapKeys[$key] ?? [
@@ -476,8 +482,8 @@ if ($canManageMappings) {
     $mappingHistory = $mappingHistoryQuery->fetchAll(PDO::FETCH_ASSOC);
 }
 
-$queryGL = $pdo->prepare("SELECT je.*,COALESCE(src_c.control_number,src_e.reference_number,CASE WHEN je.source_table='manual_revolving' THEN je.entry_number ELSE CONCAT(je.source_table,'#',je.source_id) END) source_reference,
-    CASE WHEN (src_c.id IS NOT NULL AND src_c.status='Posted') OR (src_e.id IS NOT NULL AND src_e.status='Recorded') OR je.source_table='manual_revolving' THEN 1 ELSE 0 END source_eligible,
+$queryGL = $pdo->prepare("SELECT je.*,COALESCE(src_c.control_number,src_e.reference_number,src_e.payment_reference_number,CASE WHEN je.source_table IN ('manual_revolving','manual_bank_transfer') THEN je.entry_number ELSE CONCAT(je.source_table,'#',je.source_id) END) source_reference,
+    CASE WHEN (src_c.id IS NOT NULL AND src_c.status='Posted') OR (src_e.id IS NOT NULL AND src_e.status='Recorded') OR je.source_table IN ('manual_revolving','manual_bank_transfer') THEN 1 ELSE 0 END source_eligible,
     COALESCE(la.total_debit,0) total_debit, COALESCE(la.total_credit,0) total_credit, COALESCE(la.line_count,0) line_count, rev.id reversal_id
     FROM journal_entries je
     LEFT JOIN collections src_c ON je.source_table='collections' AND src_c.id=je.source_id
@@ -1023,6 +1029,17 @@ $cashAccounts = $pdo->query("
     WHERE account_type='Asset' AND account_code LIKE '10%'
     ORDER BY account_code
 ")->fetchAll(PDO::FETCH_ASSOC);
+$cashAccountBalanceQuery = $pdo->prepare("
+    SELECT c.id,c.account_code,c.account_name,
+        COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount-l.credit_amount ELSE 0 END),0) balance
+    FROM chart_of_accounts c
+    LEFT JOIN journal_entry_lines l ON l.account_id=c.id
+    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND je.entry_date<=?
+    WHERE c.account_type='Asset' AND c.account_code LIKE '10%'
+    GROUP BY c.id ORDER BY c.account_code
+");
+$cashAccountBalanceQuery->execute([$toFR]);
+$cashAccountBalances = $cashAccountBalanceQuery->fetchAll(PDO::FETCH_ASSOC);
 $cashAccountIds = array_map(static function (array $account): int {
     return (int)$account['id'];
 }, $cashAccounts);
@@ -1122,6 +1139,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             fputcsv($out, ['Net change in cash and cash equivalents', number_format($cashflowNetChange, 2, '.', '')]);
             fputcsv($out, ['Opening cash and cash equivalents', number_format($cashflowOpening, 2, '.', '')]);
             fputcsv($out, ['Closing cash and cash equivalents', number_format($cashflowClosing, 2, '.', '')]);
+            fputcsv($out, []);
+            fputcsv($out, ['Cash and cash equivalents by account as of ' . $toFR]);
+            fputcsv($out, ['Account Code', 'Account Name', 'Balance']);
+            foreach ($cashAccountBalances as $cashAccount) {
+                fputcsv($out, [$cashAccount['account_code'], $cashAccount['account_name'], number_format((float)$cashAccount['balance'], 2, '.', '')]);
+            }
+            fputcsv($out, ['Total Cash and Cash Equivalents', '', number_format($cashflowClosing, 2, '.', '')]);
         }
         fclose($out);
         exit;
@@ -1487,7 +1511,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                     </td>
                                     <td class="action-column">
                                         <div class="accounting-actions" style="justify-content: flex-end;">
-                                            <?php if ($entry['status'] === 'Draft' && (int)$entry['source_eligible'] === 1 && $canPostGL && in_array($entry['source_table'], ['collections', 'expenses', 'manual_revolving'], true)): ?>
+                                            <?php if ($entry['status'] === 'Draft' && (int)$entry['source_eligible'] === 1 && $canPostGL && in_array($entry['source_table'], ['collections', 'expenses', 'manual_revolving', 'manual_bank_transfer'], true)): ?>
                                                 <form method="post" onsubmit="return confirm('Post this journal entry to the General Ledger?')">
                                                     <input type="hidden" name="_auth_csrf" value="<?= gl_h($csrf) ?>">
                                                     <input type="hidden" name="action" value="post_source">
@@ -2156,6 +2180,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             </tbody>
                         </table>
                     </div>
+                    <p class="muted-text" style="margin: 16px 0 8px;">Cash and cash equivalents by account, as of <?= pi_date($toFR) ?>.</p>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr><th>Account</th><th class="numeric">Balance</th></tr></thead>
+                            <tbody>
+                                <?php foreach ($cashAccountBalances as $account): ?>
+                                    <tr><td><?= gl_h($account['account_code'] . ' · ' . $account['account_name']) ?></td><td class="numeric"><?= gl_money($account['balance']) ?></td></tr>
+                                <?php endforeach; ?>
+                                <tr><th>Total Cash and Cash Equivalents</th><th class="numeric"><?= gl_money($cashflowClosing) ?></th></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             <?php endif; ?>
         </div>
@@ -2248,16 +2284,17 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <input type="hidden" name="tab" value="general-ledger">
             <div class="modal-body">
                 <div class="modal-notice modal-notice-info">
-                    Revolving records excess or remaining cash without automatically classifying it as revenue.
+                    Revolving records excess or remaining cash. For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.
                 </div>
                 <div class="form-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;">
                     <label>Journal Entry Type
-                        <select name="entry_type" required>
+                        <select name="entry_type" id="manualEntryType" required>
                             <option value="Revolving">Revolving</option>
+                            <option value="Bank Transfer">Bank Transfer</option>
                         </select>
                     </label>
                     <label>Transaction Date
-                        <input type="date" name="entry_date" value="<?= date('Y-m-d') ?>" readonly required>
+                        <input type="date" name="entry_date" id="manualEntryDate" value="<?= date('Y-m-d') ?>" readonly required>
                     </label>
                     <label>Reference Number
                         <input type="text" value="Generated automatically" readonly>
@@ -2266,23 +2303,23 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <input type="number" name="amount" min="0.01" step="0.01" required>
                     </label>
                     <label>Corresponding Debit Account
-                        <select name="debit_account_id" required>
+                        <select name="debit_account_id" id="manualDebitAccount" required>
                             <option value="">Choose debit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
-                                <option value="<?= (int)$account['id'] ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
+                                <option value="<?= (int)$account['id'] ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </label>
                     <label>Corresponding Credit Account
-                        <select name="credit_account_id" required>
+                        <select name="credit_account_id" id="manualCreditAccount" required>
                             <option value="">Choose credit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
-                                <option value="<?= (int)$account['id'] ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
+                                <option value="<?= (int)$account['id'] ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </label>
                     <label style="grid-column:1/-1;">Description / Explanation
-                        <textarea name="description" rows="3" maxlength="500" required placeholder="Explain the nature of the excess or remaining cash"></textarea>
+                        <textarea name="description" rows="3" maxlength="500" required placeholder="For transfers, describe the movement between the two accounts"></textarea>
                     </label>
                 </div>
             </div>
@@ -2805,6 +2842,27 @@ window.accountingReportConfig = {
     const editAccountModal = document.getElementById('editAccountModal');
     const openAddJournalBtn = document.getElementById('openAddJournalBtn');
     const addJournalModal = document.getElementById('addJournalModal');
+    const manualEntryType = document.getElementById('manualEntryType');
+    const manualEntryDate = document.getElementById('manualEntryDate');
+    const defaultManualEntryDate = manualEntryDate?.value || '';
+    const manualAccountSelects = [document.getElementById('manualDebitAccount'), document.getElementById('manualCreditAccount')].filter(Boolean);
+
+    const updateManualAccountOptions = () => {
+        const bankTransfer = manualEntryType?.value === 'Bank Transfer';
+        if (manualEntryDate) {
+            manualEntryDate.readOnly = !bankTransfer;
+            if (!bankTransfer) manualEntryDate.value = defaultManualEntryDate;
+        }
+        manualAccountSelects.forEach(select => {
+            Array.from(select.options).forEach(option => {
+                if (!option.value) return;
+                option.disabled = bankTransfer && option.dataset.accountType !== 'Asset';
+                if (option.disabled && option.selected) select.value = '';
+            });
+        });
+    };
+    manualEntryType?.addEventListener('change', updateManualAccountOptions);
+    updateManualAccountOptions();
 
     if (openAddJournalBtn && addJournalModal) {
         openAddJournalBtn.addEventListener('click', () => openModal(addJournalModal));

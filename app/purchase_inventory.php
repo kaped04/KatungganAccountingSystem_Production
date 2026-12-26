@@ -695,15 +695,11 @@ function pi_is_pending_receivable(array $poi): bool
 {
     $received = (float)($poi['quantity_received'] ?? 0);
     $cancelled = (float)($poi['quantity_cancelled'] ?? 0);
-    if ($received > 0.0001) {
-        return false;
-    }
-
     if (!array_key_exists('quantity_ordered', $poi) || $poi['quantity_ordered'] === null) {
-        return $cancelled <= 0.0001;
+        return $received <= 0.0001 && $cancelled <= 0.0001;
     }
 
-    return $cancelled < (float)$poi['quantity_ordered'] - 0.0001;
+    return max(0.0, (float)$poi['quantity_ordered'] - $received - $cancelled) > 0.0001;
 }
 
 /**
@@ -733,18 +729,26 @@ function pi_pending_purchase_items(PDO $pdo): array
             poi.quantity_ordered,
             poi.quantity_received,
             poi.quantity_cancelled,
-            COALESCE(rcv.received_qty, 0) AS receipt_received
+            CASE WHEN COALESCE(rcv.receipt_line_count, 0) > 0
+                THEN GREATEST(COALESCE(rcv.received_qty, 0), COALESCE(rcv.accepted_qty, 0))
+                ELSE COALESCE(poi.quantity_received, 0)
+            END AS effective_received
         FROM purchase_orders po
         JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
         JOIN inventory_items ii ON ii.id = poi.inventory_item_id
         LEFT JOIN (
-            SELECT sri.purchase_order_item_id, SUM(COALESCE(sri.quantity_received, 0)) AS received_qty
+            SELECT
+                sri.purchase_order_item_id,
+                SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN COALESCE(sri.quantity_received, 0) ELSE 0 END) AS received_qty,
+                SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN COALESCE(sri.quantity_accepted, 0) ELSE 0 END) AS accepted_qty,
+                COUNT(*) AS receipt_line_count
             FROM stock_receipt_items sri
             JOIN stock_receipts sr ON sr.id = sri.receipt_id
-            WHERE sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')
+            WHERE 1=1
+                AND sri.purchase_order_item_id IS NOT NULL
             GROUP BY sri.purchase_order_item_id
         ) rcv ON rcv.purchase_order_item_id = poi.id
-        WHERE po.status IN ('Pending', 'Partially Received')
+        WHERE po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
         ORDER BY po.order_date DESC, po.po_number ASC, po.id DESC, poi.id ASC
     ";
     $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
@@ -776,9 +780,7 @@ function pi_pending_purchase_items(PDO $pdo): array
             $item['has_ordered'] = true;
             $item['ordered'] += (float)$orderedRaw;
         }
-        $savedReceived = (float)($row['quantity_received'] ?? 0);
-        $receiptReceived = (float)($row['receipt_received'] ?? 0);
-        $item['received'] += max($savedReceived, $receiptReceived);
+        $item['received'] += (float)($row['effective_received'] ?? 0);
         $item['cancelled'] += (float)($row['quantity_cancelled'] ?? 0);
         unset($item);
     }
@@ -826,7 +828,7 @@ function pi_pending_purchase_items(PDO $pdo): array
  * Validate and securely store an uploaded invoice attachment.
  * Validate and normalize receipt groups against the locked PO item set.
  */
-function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
+function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiMap): array
 {
     $groups = [];
     $assignedItems = [];
@@ -849,8 +851,11 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
             'invoice_date' => trim((string)($input['invoice_date'] ?? '')),
             'receipt_date' => trim((string)($input['receipt_date'] ?? '')),
             'remarks' => trim((string)($input['remarks'] ?? '')),
+            'payment_choice' => trim((string)($input['payment_choice'] ?? '')),
             'amount_paid_raw' => trim((string)($input['amount_paid'] ?? '0')),
-            'payment_method' => trim((string)($input['payment_method'] ?? 'Cash')),
+            'payment_method' => '',
+            'payment_reference' => trim((string)($input['payment_reference'] ?? '')),
+            'payment_account_id' => filter_var($input['payment_account_id'] ?? null, FILTER_VALIDATE_INT) ?: null,
             'items' => [],
             'total_cost' => 0.0,
         ];
@@ -874,12 +879,19 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
             if ($quantity <= 0.00001) continue;
 
             $poi = $poiMap[$poiId];
-            $receivedQuantity = (float)($poi['quantity_received'] ?? 0);
-            if ($receivedQuantity > 0.0001) {
-                throw new RuntimeException("'{$poi['item_name']}' already has a saved receipt and is no longer available for receiving.");
-            }
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
+            }
+            if ($poi['quantity_ordered'] !== null) {
+                $remainingQuantity = max(
+                    0.0,
+                    (float)$poi['quantity_ordered']
+                        - (float)($poi['quantity_received'] ?? 0)
+                        - (float)($poi['quantity_cancelled'] ?? 0)
+                );
+                if ($quantity > $remainingQuantity + 0.0001) {
+                    throw new RuntimeException("Received quantity for '{$poi['item_name']}' cannot exceed its remaining ordered quantity of " . number_format($remainingQuantity, 3, '.', '') . '.');
+                }
             }
 
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
@@ -901,19 +913,43 @@ function pi_prepare_receipt_groups(array $submittedGroups, array $poiMap): array
         }
 
         if ($group['items'] === []) continue;
-        if ($group['amount_paid_raw'] === '') {
+        $paymentChoiceMethods = [
+            'paid_cash' => 'Cash',
+            'paid_security_bank' => 'Security Bank',
+            'paid_maya' => 'Maya',
+            'paid_other' => 'Other',
+            'unpaid' => 'Unpaid',
+        ];
+        if (!isset($paymentChoiceMethods[$group['payment_choice']])) {
+            throw new RuntimeException('Answer whether this purchase has already been paid for each receipt group.');
+        }
+        $group['payment_method'] = $paymentChoiceMethods[$group['payment_choice']];
+        if ($group['payment_choice'] === 'unpaid') {
             $group['amount_paid_raw'] = '0';
+            $group['payment_reference'] = '';
+            $group['payment_account_id'] = null;
         }
         if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $group['amount_paid_raw']) !== 1 || !is_finite((float)$group['amount_paid_raw'])) {
             throw new RuntimeException('Amount Paid must be a non-negative amount with up to two decimal places.');
         }
         $group['amount_paid'] = round((float)$group['amount_paid_raw'], 2);
+        if ($group['payment_choice'] !== 'unpaid' && $group['amount_paid'] <= 0.009) {
+            throw new RuntimeException('Enter the amount already paid, or choose Unpaid.');
+        }
         if ($group['amount_paid'] > $group['total_cost'] + 0.009) {
             throw new RuntimeException('Amount Paid cannot exceed the actual receipt group total.');
         }
-        $allowedPaymentMethods = ['Cash', 'Card', 'Bank Transfer', 'Online', 'Check', 'Other'];
-        if (!in_array($group['payment_method'], $allowedPaymentMethods, true)) {
-            throw new RuntimeException('Choose a valid payment method for the receipt group.');
+        if (in_array($group['payment_choice'], ['paid_security_bank', 'paid_maya', 'paid_other'], true)
+            && ($group['payment_reference'] === '' || mb_strlen($group['payment_reference']) > 100)) {
+            throw new RuntimeException('Enter a payment reference or description of 100 characters or fewer.');
+        }
+        if ($group['payment_choice'] === 'paid_other') {
+            if (!$group['payment_account_id']) throw new RuntimeException('Choose the actual payment account used for this other payment method.');
+            $accountStmt = $pdo->prepare("SELECT id FROM chart_of_accounts WHERE id=? AND account_type='Asset' AND is_active=1 AND (account_name LIKE '%Cash%' OR account_name LIKE '%Bank%' OR account_name LIKE '%Wallet%' OR account_name LIKE '%Clearing%') LIMIT 1");
+            $accountStmt->execute([$group['payment_account_id']]);
+            if ($accountStmt->fetchColumn() === false) throw new RuntimeException('Choose an active Asset account for the other payment method.');
+        } else {
+            $group['payment_account_id'] = null;
         }
         $group['payment_status'] = $group['total_cost'] > 0.009
             && $group['amount_paid'] >= $group['total_cost'] - 0.009
@@ -956,8 +992,7 @@ function pi_record_receipt_groups(
     array $groups,
     string $transactionKey,
     array $currentUser,
-    array $actorUser,
-    string $paymentReference
+    array $actorUser
 ): array {
     $receiptKeys = [];
     foreach ($groups as $group) {
@@ -974,9 +1009,9 @@ function pi_record_receipt_groups(
             receipt_reference,purchase_order_id,receipt_date,received_by,remarks,
             has_excess,approval_status,receipt_key,is_direct_purchase,supplier_name,
             total_receipt_cost,cost_status,invoice_number,invoice_date,invoice_attachment,
-            grni_status,payment_status,payment_method,payment_reference,payment_receipt_attachment,
+            grni_status,payment_status,payment_method,payment_account_id,payment_reference,payment_receipt_attachment,
             amount_paid,created_at
-        ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled',?,?,?,NULL,?,NOW())
+        ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled',?,?,?, ?,NULL,?,NOW())
     ");
     $detailInsert = $pdo->prepare("
         INSERT INTO stock_receipt_items (
@@ -1017,7 +1052,8 @@ function pi_record_receipt_groups(
                 $invoiceAttachment,
                 $group['payment_status'],
                 $group['payment_method'],
-                $paymentReference,
+                $group['payment_account_id'],
+                $group['payment_reference'] !== '' ? $group['payment_reference'] : null,
                 number_format((float)$group['amount_paid'], 2, '.', ''),
             ]);
             $receiptId = (int)$pdo->lastInsertId();
@@ -1263,7 +1299,7 @@ function gd_generate_deposit_number(PDO $pdo): string
  * Rules:
  * - 'Pending': zero items have been received across all items
  * - 'Partially Received': at least one item has been received, but at least one other item remains pending
- * - 'Received': all finite ordered quantities are received or cancelled
+ * - 'Fully Received': all finite ordered quantities are received or cancelled
  * Closed, Cancelled, and Rejected orders are preserved.
  * Items with unspecified ordered quantities are complete after their first receipt or cancellation.
  */
@@ -1295,40 +1331,40 @@ function pi_update_po_status(PDO $pdo, int $poId): string
     }
 
     $chkSri = $pdo->prepare("
-        SELECT COALESCE(SUM(sri.quantity_received), 0)
+        SELECT
+            COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_received ELSE 0 END), 0) AS quantity_received,
+            COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_accepted ELSE 0 END), 0) AS quantity_accepted,
+            COUNT(sri.id) AS receipt_line_count
         FROM stock_receipt_items sri
         JOIN stock_receipts sr ON sr.id = sri.receipt_id
         WHERE sri.purchase_order_item_id = ?
-          AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
     ");
 
-    $fulfilledItemsCount = 0;
-    $partiallyReceivedItemsCount = 0;
-    $totalItemsCount = count($items);
+    $allFulfilled = true;
+    $hasReceived = false;
 
     foreach ($items as $it) {
-        $received = (float) $it['quantity_received'];
-        if ($received <= 0.0001) {
-            $chkSri->execute([(int)$it['id']]);
-            $received = (float) $chkSri->fetchColumn();
-        }
+        $chkSri->execute([(int)$it['id']]);
+        $receiptTotals = $chkSri->fetch(PDO::FETCH_ASSOC) ?: [];
+        $received = (int)($receiptTotals['receipt_line_count'] ?? 0) > 0
+            ? max((float)($receiptTotals['quantity_received'] ?? 0), (float)($receiptTotals['quantity_accepted'] ?? 0))
+            : (float)$it['quantity_received'];
+        $hasReceived = $hasReceived || $received > 0.0001;
 
         $cancelled = (float) ($it['quantity_cancelled'] ?? 0);
 
         $ordered = $it['quantity_ordered'] !== null ? (float)$it['quantity_ordered'] : null;
-        $fulfilled = $ordered === null
-            ? ($received > 0.0001 || $cancelled > 0.0001)
-            : ($received + $cancelled >= $ordered - 0.0001);
-        if ($fulfilled) {
-            $fulfilledItemsCount++;
-        } elseif ($received > 0.0001 || $cancelled > 0.0001) {
-            $partiallyReceivedItemsCount++;
+        if ($ordered === null) {
+            if ($received <= 0.0001 && $cancelled <= 0.0001) $allFulfilled = false;
+            continue;
         }
+        $remaining = max(0.0, $ordered - $received - $cancelled);
+        if ($remaining > 0.0001) $allFulfilled = false;
     }
 
-    if ($fulfilledItemsCount === $totalItemsCount) {
-        $newStatus = 'Received';
-    } elseif ($fulfilledItemsCount > 0 || $partiallyReceivedItemsCount > 0) {
+    if ($allFulfilled) {
+        $newStatus = 'Fully Received';
+    } elseif ($hasReceived) {
         $newStatus = 'Partially Received';
     } else {
         $newStatus = 'Pending';

@@ -332,6 +332,29 @@ function auth_is_tin_manager(array $user): bool
         && strcasecmp((string)($user['role'] ?? ''), 'Manager') === 0;
 }
 
+/**
+ * Check whether the account is the specifically designated business administrator.
+ * A generic Admin role is not sufficient for Save & Quit authorization.
+ */
+function auth_is_designated_business_admin(PDO $pdo, array $user): bool
+{
+    if (strcasecmp((string)($user['role'] ?? ''), 'Admin') !== 0) {
+        return false;
+    }
+
+    $stmt = $pdo->prepare("SELECT 1 FROM app_protected_accounts WHERE user_id = ? AND account_type = 'business_admin' LIMIT 1");
+    $stmt->execute([(int)($user['id'] ?? 0)]);
+    return $stmt->fetchColumn() !== false;
+}
+
+/**
+ * Save & Quit is restricted to Liza's designated business-admin account and Tin.
+ */
+function auth_can_save_and_quit(PDO $pdo, array $user): bool
+{
+    return auth_is_designated_business_admin($pdo, $user) || auth_is_tin_manager($user);
+}
+
 function auth_user_is_designated_it_super_admin(PDO $pdo, array $user): bool
 {
     if (strcasecmp((string)($user['role'] ?? ''), 'IT Super Admin') !== 0) {

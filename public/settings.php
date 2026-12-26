@@ -124,6 +124,11 @@ $isSelfAccountAction = $isProfilePhotoAction || $isProfileInfoAction || $isPassw
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup') {
     header('Content-Type: application/json; charset=UTF-8');
+    if (!auth_can_save_and_quit($pdo, $authUser)) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'error' => 'Save & Quit access is restricted to Liza and Tin.']);
+        exit;
+    }
     $submittedCsrf = (string)($_POST['_csrf'] ?? '');
     if ($submittedCsrf === '' || !hash_equals(pi_csrf_token(), $submittedCsrf)) {
         http_response_code(403);
