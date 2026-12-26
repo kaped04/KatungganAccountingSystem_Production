@@ -112,158 +112,104 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // Live catalog search starts on the first character. Suggestions are fetched
-    // from the full catalog so items on later result pages are searchable too.
+    // Live inventory search updates the existing table and pagination in place.
     const inventorySearch = document.getElementById('invSearch');
-    const inventorySearchResults = document.getElementById('inventorySearchResults');
     const inventorySearchForm = inventorySearch?.closest('form');
+    const inventoryTable = document.getElementById('inventoryTable');
     let inventorySearchTimer = null;
-    let inventoryFilterTimer = null;
     let inventorySearchController = null;
-    if (inventorySearch && inventorySearchResults && inventorySearchForm) {
-        const initialSearchTerm = inventorySearch.value.trim();
-        document.body.appendChild(inventorySearchResults);
-        const inventoryCatalogRows = Array.from(document.querySelectorAll('#inventoryTable tbody .inventory-item-row'));
-        const inventoryTableBody = document.querySelector('#inventoryTable tbody');
-        let inventoryLiveEmptyRow = null;
+    let inventorySearchRequestId = 0;
+    let refreshInventoryTableRows = function () {};
 
-        function filterVisibleInventoryRows(term) {
-            if (!inventoryCatalogRows.length) return;
-            const query = term.toLowerCase();
-            let visibleCount = 0;
-            inventoryCatalogRows.forEach(function (row) {
-                const searchableText = ((row.dataset.itemName || '') + ' ' + (row.dataset.itemCode || '')).toLowerCase();
-                row.hidden = query !== '' && !searchableText.includes(query);
-                if (!row.hidden) visibleCount++;
-            });
-
-            if (visibleCount === 0 && !inventoryLiveEmptyRow && inventoryTableBody) {
-                inventoryLiveEmptyRow = document.createElement('tr');
-                inventoryLiveEmptyRow.className = 'inventory-live-empty-row';
-                const cell = document.createElement('td');
-                cell.className = 'empty-state';
-                cell.colSpan = document.querySelectorAll('#inventoryTable thead th').length;
-                cell.textContent = 'No matching inventory items on this page.';
-                inventoryLiveEmptyRow.appendChild(cell);
-                inventoryTableBody.appendChild(inventoryLiveEmptyRow);
-            } else if (visibleCount > 0 && inventoryLiveEmptyRow) {
-                inventoryLiveEmptyRow.remove();
-                inventoryLiveEmptyRow = null;
-            }
-        }
-
-        function hideInventorySuggestions() {
-            inventorySearchResults.hidden = true;
-            inventorySearchResults.replaceChildren();
-        }
-
-        function positionInventorySuggestions() {
-            const rect = inventorySearch.getBoundingClientRect();
-            inventorySearchResults.style.left = rect.left + 'px';
-            inventorySearchResults.style.top = rect.bottom + 4 + 'px';
-            inventorySearchResults.style.width = rect.width + 'px';
-        }
-
-        inventorySearch.addEventListener('input', function () {
-            const term = this.value.trim();
-            filterVisibleInventoryRows(term);
-            clearTimeout(inventorySearchTimer);
-            clearTimeout(inventoryFilterTimer);
-            if (inventorySearchController) inventorySearchController.abort();
-            if (!term) {
-                hideInventorySuggestions();
-                if (initialSearchTerm !== '') {
-                    inventorySearchForm.requestSubmit();
-                }
-                return;
-            }
-
-            positionInventorySuggestions();
-            inventorySearchResults.hidden = false;
-            inventorySearchResults.innerHTML = '<div class="inventory-search-message">Searching inventory…</div>';
-            inventorySearchTimer = window.setTimeout(async function () {
-                inventorySearchController = new AbortController();
-                const params = new URLSearchParams({
-                    api: 'search_items',
-                    q: term,
-                    active_filter: inventorySearchForm.elements.active_filter?.value || '1',
-                    category: inventorySearchForm.elements.category?.value || 'All'
-                });
-                try {
-                    const response = await fetch('inventory.php?' + params.toString(), { signal: inventorySearchController.signal });
-                    if (!response.ok) throw new Error('Search request failed');
-                    const data = await response.json();
-                    if (inventorySearch.value.trim() !== term) return;
-                    inventorySearchResults.replaceChildren();
-                    if (!data.items?.length) {
-                        const empty = document.createElement('div');
-                        empty.className = 'inventory-search-message';
-                        empty.textContent = 'No matching inventory items.';
-                        inventorySearchResults.appendChild(empty);
-                    } else {
-                        data.items.forEach(function (item) {
-                            const result = document.createElement('button');
-                            result.type = 'button';
-                            result.className = 'inventory-search-result';
-                            result.setAttribute('role', 'option');
-                            const details = document.createElement('span');
-                            details.className = 'inventory-search-result-details';
-                            const name = document.createElement('strong');
-                            name.textContent = item.name;
-                            const meta = document.createElement('small');
-                            meta.textContent = item.item_code + ' · ' + item.category + ' · ' + item.unit;
-                            details.append(name, meta);
-                            const pick = document.createElement('span');
-                            pick.className = 'inventory-search-pick';
-                            pick.textContent = 'View';
-                            result.append(details, pick);
-                            result.addEventListener('mousedown', event => event.preventDefault());
-                            result.addEventListener('click', function () {
-                                clearTimeout(inventoryFilterTimer);
-                                inventorySearch.value = item.name;
-                                hideInventorySuggestions();
-                                if (inventorySearchForm.elements.page) inventorySearchForm.elements.page.value = '1';
-                                inventorySearchForm.requestSubmit();
-                            });
-                            inventorySearchResults.appendChild(result);
-                        });
-                    }
-                    positionInventorySuggestions();
-                } catch (error) {
-                    if (error.name !== 'AbortError') {
-                        inventorySearchResults.innerHTML = '<div class="inventory-search-message">Unable to search right now.</div>';
-                    }
-                }
-            }, 100);
-        });
-
-        inventorySearch.addEventListener('keydown', function (event) {
-            if (event.key === 'Escape') hideInventorySuggestions();
-            if (event.key === 'Enter' && !inventorySearchResults.hidden) {
-                event.preventDefault();
-                const firstResult = inventorySearchResults.querySelector('.inventory-search-result');
-                if (firstResult) firstResult.click();
-                else inventorySearchForm.requestSubmit();
-            }
-        });
-
-        inventorySearchForm.addEventListener('submit', function () {
-            clearTimeout(inventoryFilterTimer);
-            if (inventorySearchController) inventorySearchController.abort();
-            hideInventorySuggestions();
-        });
-
-        document.addEventListener('pointerdown', function (event) {
-            if (!inventorySearch.contains(event.target) && !inventorySearchResults.contains(event.target)) hideInventorySuggestions();
-        });
-        window.addEventListener('resize', function () {
-            if (!inventorySearchResults.hidden) positionInventorySuggestions();
-        });
-        window.addEventListener('scroll', function () {
-            if (!inventorySearchResults.hidden) positionInventorySuggestions();
-        }, true);
+    function showInventorySearchFailure(message) {
+        const tableBody = inventoryTable?.querySelector('tbody');
+        if (!tableBody || !inventoryTable) return;
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.className = 'empty-state';
+        cell.colSpan = inventoryTable.querySelectorAll('thead th').length;
+        cell.textContent = message;
+        row.appendChild(cell);
+        tableBody.replaceChildren(row);
+        inventoryTable.querySelector('tfoot')?.remove();
+        const pagination = inventoryTable.closest('.inventory-table-wrap')?.nextElementSibling;
+        const info = pagination?.querySelector('.pagination-info');
+        if (info) info.innerHTML = '<strong>0</strong> items';
+        pagination?.querySelector('.pagination-controls')?.remove();
     }
 
+    async function refreshInventoryTable() {
+        if (!inventorySearchForm || !inventoryTable) return;
+        if (inventorySearchController) inventorySearchController.abort();
+        const requestId = ++inventorySearchRequestId;
+        inventorySearchController = new AbortController();
+
+        const requestUrl = new URL(inventorySearchForm.action, window.location.href);
+        const params = new URLSearchParams();
+        new FormData(inventorySearchForm).forEach(function (value, key) {
+            params.set(key, String(value));
+        });
+        requestUrl.search = params.toString();
+
+        try {
+            const response = await fetch(requestUrl.toString(), {
+                credentials: 'same-origin',
+                signal: inventorySearchController.signal,
+                headers: { 'Accept': 'text/html' },
+            });
+            if (!response.ok) throw new Error('Search request failed.');
+            const html = await response.text();
+            if (requestId !== inventorySearchRequestId) return;
+
+            const parsedPage = new DOMParser().parseFromString(html, 'text/html');
+            const nextTable = parsedPage.getElementById('inventoryTable');
+            const nextBody = nextTable?.querySelector('tbody');
+            const currentBody = inventoryTable.querySelector('tbody');
+            if (!nextBody || !currentBody) throw new Error('Inventory results were unavailable.');
+
+            currentBody.innerHTML = nextBody.innerHTML;
+            const currentFoot = inventoryTable.querySelector('tfoot');
+            const nextFoot = nextTable.querySelector('tfoot');
+            if (currentFoot && nextFoot) {
+                currentFoot.innerHTML = nextFoot.innerHTML;
+            } else if (currentFoot) {
+                currentFoot.remove();
+            } else if (nextFoot) {
+                inventoryTable.appendChild(document.importNode(nextFoot, true));
+            }
+
+            const currentPagination = inventoryTable.closest('.inventory-table-wrap')?.nextElementSibling;
+            const nextPagination = parsedPage.querySelector('.pagination-bar');
+            if (currentPagination?.classList.contains('pagination-bar') && nextPagination) {
+                currentPagination.replaceWith(document.importNode(nextPagination, true));
+            }
+
+            refreshInventoryTableRows();
+            window.history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
+        } catch (error) {
+            if (error.name === 'AbortError' || requestId !== inventorySearchRequestId) return;
+            showInventorySearchFailure('Unable to load matching inventory items.');
+        }
+    }
+
+    if (inventorySearch && inventorySearchForm && inventoryTable) {
+        inventorySearch.addEventListener('input', function () {
+            clearTimeout(inventorySearchTimer);
+            if (inventorySearchController) inventorySearchController.abort();
+            inventorySearchRequestId++;
+            inventorySearchTimer = window.setTimeout(function () {
+                if (inventorySearchForm.elements.page) inventorySearchForm.elements.page.value = '1';
+                refreshInventoryTable();
+            }, 220);
+        });
+
+        inventorySearchForm.addEventListener('submit', function (event) {
+            event.preventDefault();
+            clearTimeout(inventorySearchTimer);
+            if (inventorySearchForm.elements.page) inventorySearchForm.elements.page.value = '1';
+            refreshInventoryTable();
+        });
+    }
     function formatMoney(amount) {
         if (amount === null || amount === undefined || amount === '') return '—';
         return '₱' + Number(amount || 0).toLocaleString('en-PH', {
@@ -395,10 +341,11 @@ document.addEventListener('DOMContentLoaded', function () {
     const editUnitWarning = document.getElementById('editUnitWarning');
     const editSelectedItemButton = document.getElementById('btnEditSelectedItem');
     const deleteSelectedItemButton = document.getElementById('btnDeleteSelectedItem');
+    const cancelSelectedItemsButton = document.getElementById('btnCancelSelectedItems');
     const selectionFeedback = document.getElementById('inventorySelectionFeedback');
     const inventoryTableToolbar = document.getElementById('inventoryTableToolbar');
     const selectVisibleItems = document.getElementById('selectVisibleInventoryItems');
-    const inventoryRowCheckboxes = Array.from(document.querySelectorAll('.inventory-row-select'));
+    let inventoryRowCheckboxes = [];
     const editItemForm = document.getElementById('editItemForm');
     const editItemSubmitButton = document.getElementById('btnSubmitEditItem');
     const deleteItemModal = document.getElementById('deleteItemModal');
@@ -458,6 +405,10 @@ document.addEventListener('DOMContentLoaded', function () {
             deleteSelectedItemButton.hidden = selected.length === 0;
             deleteSelectedItemButton.disabled = selected.length === 0 || selected.length > 500;
         }
+        if (cancelSelectedItemsButton) {
+            cancelSelectedItemsButton.hidden = selected.length === 0;
+            cancelSelectedItemsButton.disabled = selected.length === 0;
+        }
         if (selectionFeedback) {
             if (selected.length === 1) selectionFeedback.textContent = '1 item selected.';
             else if (selected.length > 1) selectionFeedback.textContent = selected.length + ' items selected.';
@@ -476,14 +427,27 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    inventoryRowCheckboxes.forEach(function (checkbox) {
-        checkbox.addEventListener('change', updateInventorySelection);
-    });
+    function bindInventoryCheckboxes() {
+        inventoryRowCheckboxes = Array.from(document.querySelectorAll('.inventory-row-select'));
+        inventoryRowCheckboxes.forEach(function (checkbox) {
+            checkbox.addEventListener('change', updateInventorySelection);
+        });
+        updateInventorySelection();
+    }
+
     selectVisibleItems?.addEventListener('change', function () {
         inventoryRowCheckboxes.forEach(function (checkbox) { checkbox.checked = selectVisibleItems.checked; });
         updateInventorySelection();
     });
-    updateInventorySelection();
+
+    cancelSelectedItemsButton?.addEventListener('click', function () {
+        inventoryRowCheckboxes.forEach(function (checkbox) { checkbox.checked = false; });
+        if (selectVisibleItems) {
+            selectVisibleItems.checked = false;
+            selectVisibleItems.indeterminate = false;
+        }
+        updateInventorySelection();
+    });
 
     function loadEditItem(itemId) {
         inventoryRowCheckboxes.forEach(function (checkbox) {
@@ -824,22 +788,24 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    document.querySelectorAll('.quick-out-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            currentOutAvail = parseFloat(btn.dataset.stock) || 0;
-            currentOutUnit = btn.dataset.unit || '';
-            outItemId.value = btn.dataset.itemId;
-            outItemDisplayName.textContent = btn.dataset.itemName;
-            outItemCurrentStock.textContent = formatQty(currentOutAvail, currentOutUnit);
-            if (outQty) {
-                outQty.value = '';
-                outQty.max = Math.max(0, currentOutAvail);
-                outQty.classList.remove('input-error');
-            }
-            validateStockOut();
-            openModal(stockOutModal);
+    function bindQuickOutButtons() {
+        document.querySelectorAll('.quick-out-btn').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                currentOutAvail = parseFloat(btn.dataset.stock) || 0;
+                currentOutUnit = btn.dataset.unit || '';
+                outItemId.value = btn.dataset.itemId;
+                outItemDisplayName.textContent = btn.dataset.itemName;
+                outItemCurrentStock.textContent = formatQty(currentOutAvail, currentOutUnit);
+                if (outQty) {
+                    outQty.value = '';
+                    outQty.max = Math.max(0, currentOutAvail);
+                    outQty.classList.remove('input-error');
+                }
+                validateStockOut();
+                openModal(stockOutModal);
+            });
         });
-    });
+    }
 
     // =========================================================================
     // ITEM PURCHASE & MOVEMENT HISTORY MODAL (Dual-Tab)
@@ -1058,28 +1024,40 @@ document.addEventListener('DOMContentLoaded', function () {
             });
     }
 
-    document.querySelectorAll('.open-history-btn').forEach(function (btn) {
-        btn.addEventListener('click', function (e) {
-            e.stopPropagation();
-            openItemHistory(btn.dataset.itemId);
-        });
-    });
-
-    // Keep the item-name history control intact while making the rest of each row editable.
-    document.querySelectorAll('.inventory-item-row').forEach(function (row) {
-        row.addEventListener('click', function (event) {
-            if (event.target.closest('button, a, input, select, textarea, label, [role="button"]')) return;
-            const itemId = row.dataset.itemId;
-            if (!itemId) return;
-            if (row.dataset.editable !== 'true') {
-                openItemHistory(itemId);
-                return;
-            }
-            loadEditItem(itemId).catch(function (error) {
-                showInventoryToast(error.message || 'Unable to load this inventory item.');
+    function bindInventoryHistoryButtons() {
+        document.querySelectorAll('.open-history-btn').forEach(function (btn) {
+            btn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                openItemHistory(btn.dataset.itemId);
             });
         });
-    });
+    }
+
+    // Keep the item-name history control intact while making the rest of each row editable.
+    function bindInventoryClickableRows() {
+        document.querySelectorAll('.inventory-item-row').forEach(function (row) {
+            row.addEventListener('click', function (event) {
+                if (event.target.closest('button, a, input, select, textarea, label, [role="button"]')) return;
+                const itemId = row.dataset.itemId;
+                if (!itemId) return;
+                if (row.dataset.editable !== 'true') {
+                    openItemHistory(itemId);
+                    return;
+                }
+                loadEditItem(itemId).catch(function (error) {
+                    showInventoryToast(error.message || 'Unable to load this inventory item.');
+                });
+            });
+        });
+    }
+
+    refreshInventoryTableRows = function () {
+        bindInventoryCheckboxes();
+        bindQuickOutButtons();
+        bindInventoryHistoryButtons();
+        bindInventoryClickableRows();
+    };
+    refreshInventoryTableRows();
 
     // =========================================================================
     // INVENTORY REPORTS & AUDIT COUNT SHEET

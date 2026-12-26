@@ -94,32 +94,6 @@ if (isset($_GET['api'])) {
     $api = trim($_GET['api']);
 
     try {
-        // Live catalog search: show matching item names/codes after the first character.
-        if ($api === 'search_items') {
-            $term = trim((string)($_GET['q'] ?? ''));
-            if ($term === '') {
-                echo json_encode(['items' => []]);
-                exit;
-            }
-            $liveQuery = 'SELECT item_code, name, category, unit FROM inventory_items WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(item_code) LIKE LOWER(?))';
-            $liveParams = ['%' . $term . '%', '%' . $term . '%'];
-            $activeFilter = trim((string)($_GET['active_filter'] ?? '1'));
-            if ($activeFilter !== 'All' && $activeFilter !== '') {
-                $liveQuery .= ' AND active = ?';
-                $liveParams[] = (int)$activeFilter;
-            }
-            $liveCategory = trim((string)($_GET['category'] ?? 'All'));
-            if ($liveCategory !== '' && $liveCategory !== 'All') {
-                $liveQuery .= ' AND category = ?';
-                $liveParams[] = $liveCategory;
-            }
-            $liveQuery .= ' ORDER BY name ASC LIMIT 25';
-            $liveStatement = $pdo->prepare($liveQuery);
-            $liveStatement->execute($liveParams);
-            echo json_encode(['items' => $liveStatement->fetchAll(PDO::FETCH_ASSOC)], JSON_UNESCAPED_UNICODE);
-            exit;
-        }
-
         // 1. Get Item Details for Edit Modal
         if ($api === 'get_item') {
             $itemId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
@@ -1200,8 +1174,9 @@ if ($filterActive !== 'All' && $filterActive !== '') {
 }
 
 if ($search !== '') {
-    $query .= " AND (ii.name LIKE :s OR ii.item_code LIKE :s)";
-    $params[':s'] = "%{$search}%";
+    $query .= " AND (LOWER(ii.name) LIKE LOWER(:name_search) OR LOWER(ii.item_code) LIKE LOWER(:code_search))";
+    $params[':name_search'] = "%{$search}%";
+    $params[':code_search'] = "%{$search}%";
 }
 
 if ($filterCategory !== '' && $filterCategory !== 'All') {
@@ -1327,9 +1302,9 @@ foreach ($allCatalog as $item) {
 
 // Pagination setup, applied after search, category, and stock-status filters.
 $totalFilteredCount = count($displayCatalog);
-$perPageChoice = strtolower(trim((string)($_GET['per_page'] ?? '10')));
+$perPageChoice = strtolower(trim((string)($_GET['per_page'] ?? '25')));
 if (!in_array($perPageChoice, ['10', '25', '50', '100', 'all'], true)) {
-    $perPageChoice = '10';
+    $perPageChoice = '25';
 }
 $perPage = $perPageChoice === 'all' ? max(1, $totalFilteredCount) : (int)$perPageChoice;
 $page = max(1, (int)($_GET['page'] ?? 1));
@@ -1447,12 +1422,13 @@ if ($canEditInventory && !$isStaff) {
         <section class="panel">
             <form method="GET" action="inventory.php" class="filters">
                 <input type="hidden" name="per_page" value="<?= pi_h($perPageChoice) ?>">
+                <input type="hidden" name="active_filter" value="<?= pi_h($filterActive) ?>">
+                <input type="hidden" name="page" value="1">
                 <div class="filter-field search-field">
                     <label for="invSearch">Search Item Name or Code</label>
                     <div class="search-input">
                         <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                        <input type="text" id="invSearch" name="search" value="<?= pi_h($search) ?>" placeholder="e.g. Sprite Bottle, Prawns, or INV-0001..." autocomplete="off" aria-autocomplete="list" aria-controls="inventorySearchResults">
-                        <div class="inventory-search-results" id="inventorySearchResults" role="listbox" hidden></div>
+                        <input type="text" id="invSearch" name="search" value="<?= pi_h($search) ?>" placeholder="e.g. Sprite Bottle, Prawns, or INV-0001..." autocomplete="off">
                     </div>
                 </div>
 
@@ -1502,6 +1478,7 @@ if ($canEditInventory && !$isStaff) {
                 <div class="inventory-table-toolbar" id="inventoryTableToolbar" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>
                     <?php if ($canEditInventory): ?><button type="button" class="btn btn-secondary" id="btnEditSelectedItem" disabled <?= $reopenEditModal ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
                     <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= $reopenDeleteModal ? '' : 'hidden' ?>>Delete Selected</button><?php endif; ?>
+                    <button type="button" class="btn btn-secondary" id="btnCancelSelectedItems" <?= $reopenDeleteModal ? '' : 'hidden' ?>>Cancel</button>
                     <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite">Select one item.</span>
                 </div>
             <?php endif; ?>
@@ -1521,7 +1498,7 @@ if ($canEditInventory && !$isStaff) {
                         <?php if (empty($pageCatalog)): ?>
                             <tr>
                                 <td colspan="<?= ($canEditInventory || $canDeleteInventory) ? 6 : 5 ?>" class="empty-state">
-                                    No inventory items found matching your filters.
+                                    No matching items found.
                                 </td>
                             </tr>
                         <?php else: ?>
