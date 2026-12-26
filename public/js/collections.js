@@ -1224,23 +1224,128 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         const tableClone = table.cloneNode(true);
-        tableClone.classList.add('report-print-table');
+        tableClone.classList.add('report-print-table', 'daily-register-print-table');
+        tableClone.querySelectorAll('tr').forEach(function (row) {
+            if (row.cells[2]) row.deleteCell(2);
+        });
         const summary = Array.from(panel.querySelectorAll('.register-summary-card')).map(function (card) {
             return {
                 label: card.querySelector('span')?.textContent.trim() || '',
                 value: card.querySelector('strong')?.textContent.trim() || ''
             };
         });
+        const summaryTable = document.createElement('table');
+        summaryTable.className = 'daily-register-print-summary';
+        summaryTable.innerHTML = '<thead><tr><th>Summary</th><th class="numeric">Amount</th></tr></thead>';
+        const summaryBody = document.createElement('tbody');
+        summary.forEach(function (item) {
+            const row = document.createElement('tr');
+            const label = document.createElement('td');
+            const amount = document.createElement('td');
+            label.textContent = item.label;
+            amount.textContent = item.value;
+            amount.className = 'numeric';
+            if (['Total Revenue', 'Total Paid / Collected', 'Outstanding Balance'].includes(item.label)) {
+                row.className = 'daily-register-summary-key';
+            }
+            row.append(label, amount);
+            summaryBody.appendChild(row);
+        });
+        summaryTable.appendChild(summaryBody);
+        const reportSectionHeading = document.createElement('h2');
+        reportSectionHeading.className = 'daily-register-print-section-heading';
+        reportSectionHeading.textContent = 'Collection Transactions';
+        const printContent = document.createElement('div');
+        const summarySectionHeading = document.createElement('h2');
+        summarySectionHeading.className = 'daily-register-print-section-heading daily-register-summary-heading';
+        summarySectionHeading.textContent = 'Financial Summary';
+        printContent.append(reportSectionHeading, tableClone, summarySectionHeading, summaryTable);
 
         window.KatungganPlainPrint({
             title: 'DAILY COLLECTION REGISTER',
-            subtitle: 'Posted collection receipts',
+            subtitle: '',
             period: panel.querySelector('#registerDate')?.value || 'Selected date',
-            orientation: 'landscape',
+            orientation: 'portrait',
             showSystem: false,
-            meta: summary,
-            tableHtml: tableClone.outerHTML
+            showGenerated: false,
+            centerHeadings: true,
+            reportClass: 'daily-collection-register',
+            tableHtml: printContent.innerHTML
         });
+    }
+
+    function exportDailyRegisterExcel(panel) {
+        const sourceTable = panel.querySelector('.daily-register-table');
+        if (!sourceTable) return;
+        const table = sourceTable.cloneNode(true);
+        table.querySelectorAll('tr').forEach(function (row) {
+            if (row.cells[2]) row.deleteCell(2);
+        });
+
+        const date = panel.querySelector('#registerDate')?.value || 'Selected date';
+        const summaryRows = Array.from(panel.querySelectorAll('.register-summary-card')).map(function (card) {
+            return [card.querySelector('span')?.textContent.trim() || '', card.querySelector('strong')?.textContent.trim() || ''];
+        });
+        const columnName = function (number) {
+            let name = '';
+            while (number > 0) {
+                const remainder = (number - 1) % 26;
+                name = String.fromCharCode(65 + remainder) + name;
+                number = Math.floor((number - 1) / 26);
+            }
+            return name;
+        };
+        const cell = function (reference, value, style) {
+            return '<c r="' + reference + '" t="inlineStr"' + (style ? ' s="' + style + '"' : '') + '><is><t xml:space="preserve">' + xmlEscape(value) + '</t></is></c>';
+        };
+        const rows = [];
+        let rowNumber = 1;
+        rows.push('<row r="' + rowNumber + '">' + cell('A' + rowNumber, 'KATUNGGAN COVE RESORT - DAILY COLLECTION REGISTER', 1) + '</row>');
+        rowNumber++;
+        rows.push('<row r="' + rowNumber + '">' + cell('A' + rowNumber, 'Reporting Period: ' + date, 2) + '</row>');
+        rowNumber += 2;
+        rows.push('<row r="' + rowNumber + '">' + cell('A' + rowNumber, 'Financial Summary', 1) + cell('B' + rowNumber, 'Amount', 1) + '</row>');
+        rowNumber++;
+        summaryRows.forEach(function (summaryRow) {
+            rows.push('<row r="' + rowNumber + '">' + cell('A' + rowNumber, summaryRow[0]) + cell('B' + rowNumber, summaryRow[1]) + '</row>');
+            rowNumber++;
+        });
+        rowNumber++;
+        rows.push('<row r="' + rowNumber + '">' + cell('A' + rowNumber, 'Collection Transactions', 1) + '</row>');
+        rowNumber++;
+        Array.from(table.rows).forEach(function (tableRow, tableRowIndex) {
+            const cells = Array.from(tableRow.cells).map(function (tableCell, columnIndex) {
+                const value = tableCell.innerText.trim().replace(/\s*\n\s*/g, ' | ');
+                return cell(columnName(columnIndex + 1) + rowNumber, value, tableRowIndex === 0 ? 1 : 0);
+            }).join('');
+            rows.push('<row r="' + rowNumber + '">' + cells + '</row>');
+            rowNumber++;
+        });
+
+        const worksheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            '<sheetViews><sheetView workbookViewId="0"/></sheetViews>' +
+            '<cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="22" customWidth="1"/><col min="3" max="3" width="28" customWidth="1"/><col min="4" max="8" width="16" customWidth="1"/></cols>' +
+            '<sheetData>' + rows.join('') + '</sheetData><mergeCells count="1"><mergeCell ref="A1:H1"/></mergeCells>' +
+            '<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="portrait" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>';
+        const files = [
+            { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
+            { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+            { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Daily Register" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+            { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/worksheets/sheet1.xml', content: worksheet }
+        ];
+        const dateToken = date.replace(/[^a-zA-Z0-9_-]+/g, '_');
+        downloadReportBlob(new Blob([createStoredZip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'Daily_Collection_Register_' + dateToken + '.xlsx');
+    }
+
+    function closeDailyRegisterExportMenu() {
+        const menu = document.getElementById('dailyRegisterExportMenu');
+        const toggle = document.getElementById('dailyRegisterExportToggle');
+        if (!menu || !toggle) return;
+        menu.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
     }
 
     function refreshDailyRegister(event) {
@@ -1306,11 +1411,32 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         });
         panel.addEventListener('click', function (event) {
-            if (event.target instanceof Element && event.target.closest('#downloadDailyRegister')) {
+            if (!(event.target instanceof Element)) return;
+            if (event.target.closest('#dailyRegisterExportToggle')) {
+                const menu = document.getElementById('dailyRegisterExportMenu');
+                const toggle = document.getElementById('dailyRegisterExportToggle');
+                if (!menu || !toggle) return;
+                menu.hidden = !menu.hidden;
+                toggle.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+                if (!menu.hidden) menu.querySelector('button:not(:disabled)')?.focus();
+                return;
+            }
+            if (event.target.closest('#downloadDailyRegister')) {
+                closeDailyRegisterExportMenu();
                 downloadDailyRegisterPdf(panel);
+            } else if (event.target.closest('#exportDailyRegisterExcel')) {
+                closeDailyRegisterExportMenu();
+                exportDailyRegisterExcel(panel);
             }
         });
     }
+
+    document.addEventListener('click', function (event) {
+        if (!(event.target instanceof Element) || !event.target.closest('.daily-register-export-menu-wrap')) closeDailyRegisterExportMenu();
+    });
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') closeDailyRegisterExportMenu();
+    });
 
     const dailyRegisterPanel = document.getElementById('dailyRegisterPanel');
     if (dailyRegisterPanel) bindDailyRegisterPanel(dailyRegisterPanel);

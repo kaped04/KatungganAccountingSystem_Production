@@ -2128,7 +2128,7 @@ if ($canEditInventory && !$isStaff) {
     </div>
 </div>
 
-<script src="js/plain_report_print.js?v=20261124_03"></script>
+<script src="js/plain_report_print.js?v=20261226_standard01"></script>
 <script src="js/inventory.js?v=<?= filemtime(__DIR__ . '/js/inventory.js') ?>" defer></script>
 </body>
 </html>

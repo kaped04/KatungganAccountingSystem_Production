@@ -2112,7 +2112,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 
 
 
-<script src="js/plain_report_print.js?v=20261124_03"></script>
+<script src="js/plain_report_print.js?v=20261226_standard01"></script>
 <script src="js/purchases.js?v=<?= filemtime(__DIR__ . '/js/purchases.js') ?>" defer></script>
 </body>
 </html>

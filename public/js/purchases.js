@@ -1642,35 +1642,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         + '</tr>';
                 });
             }
-            return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Consolidated Pending Purchase Items</title>'
-                + '<style>'
-                + '@page { size: A4 portrait; margin: 12mm; }'
-                + '*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }'
-                + 'html, body { background: #fff; color: #111; font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 10pt; line-height: 1.4; }'
-                + '.report-sheet { width: 100%; padding: 4mm 0; }'
-                + '.report-head { text-align: center; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 10px; }'
-                + '.report-head h1 { font-size: 15pt; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; }'
-                + '.report-head h2 { font-size: 12pt; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; margin-top: 2px; }'
-                + '.report-generated { text-align: left; font-size: 9pt; margin: 8px 0 6px; }'
-                + 'table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9.5pt; }'
-                + 'thead { display: table-header-group; }'
-                + 'tbody { display: table-row-group; }'
-                + 'tr { page-break-inside: avoid; break-inside: avoid; }'
-                + 'th { border: 1px solid #111; background: #ececec; font-weight: 700; font-size: 9pt; text-transform: uppercase; padding: 7px 8px; text-align: left; }'
-                + 'td { border: 1px solid #555; padding: 6px 8px; vertical-align: top; word-break: break-word; }'
-                + 'th.numeric, td.numeric { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }'
-                + 'td.col-date { font-weight: 600; }'
-                + '.empty-row { text-align: center; padding: 14px 8px; font-style: italic; }'
-                + '.report-footer-total { margin-top: 12px; font-size: 10pt; font-weight: 700; page-break-inside: avoid; break-inside: avoid; }'
-                + '</style></head><body>'
-                + '<div class="report-sheet">'
-                + '<div class="report-head"><h1>KATUNGGAN COVE RESORT</h1><h2>CONSOLIDATED PENDING PURCHASE ITEMS</h2></div>'
-                + '<div class="report-generated">Generated Date: ' + escapeReportHtml(generatedAt) + '</div>'
-                + '<table><colgroup><col style="width:20%"><col style="width:22%"><col style="width:40%"><col style="width:18%"></colgroup>'
-                + '<thead><tr><th>Date</th><th>Purchase Order No.</th><th>Item Name</th><th class="numeric">Qty to Buy</th></tr></thead>'
-                + '<tbody>' + bodyHtml + '</tbody></table>'
-                + '<div class="report-footer-total">Total Pending PO Items: ' + escapeReportHtml(String(totalItems)) + '</div>'
-                + '</div></body></html>';
+            return {
+                generatedAt: generatedAt,
+                tableHtml: '<table class="report-print-table"><thead><tr><th>Date</th><th>Purchase Order No.</th><th>Item Name</th><th class="numeric">Qty to Buy</th></tr></thead>'
+                    + '<tbody>' + bodyHtml + '</tbody><tfoot><tr class="total-row"><td colspan="3">Total Pending PO Items: ' + escapeReportHtml(String(totalItems)) + '</td><td></td></tr></tfoot></table>'
+            };
         };
 
         let printPendingItemsController = null;
@@ -1695,28 +1671,18 @@ document.addEventListener('DOMContentLoaded', function () {
                 })
                 .then(function (data) {
                     if (data && data.error) throw new Error(data.error);
-                    const html = buildPendingReportHtml(data || {});
-                    let iframe = document.getElementById('pendingPurchasePrintFrame');
-                    if (!iframe) {
-                        iframe = document.createElement('iframe');
-                        iframe.id = 'pendingPurchasePrintFrame';
-                        iframe.style.position = 'fixed';
-                        iframe.style.right = '0';
-                        iframe.style.bottom = '0';
-                        iframe.style.width = '0';
-                        iframe.style.height = '0';
-                        iframe.style.border = '0';
-                        iframe.style.visibility = 'hidden';
-                        document.body.appendChild(iframe);
-                    }
-                    const doc = iframe.contentWindow.document;
-                    doc.open();
-                    doc.write(html);
-                    doc.close();
-                    window.setTimeout(function () {
-                        iframe.contentWindow.focus();
-                        iframe.contentWindow.print();
-                    }, 250);
+                    const report = buildPendingReportHtml(data || {});
+                    if (!window.KatungganPlainPrint) throw new Error('PDF printing is unavailable. Please reload the page and try again.');
+                    window.KatungganPlainPrint({
+                        title: 'CONSOLIDATED PENDING PURCHASE ITEMS',
+                        subtitle: '',
+                        period: 'All pending purchase items',
+                        orientation: 'portrait',
+                        showSystem: false,
+                        showGenerated: false,
+                        meta: [{ label: 'Generated Date', value: report.generatedAt }],
+                        tableHtml: report.tableHtml
+                    });
                 })
                 .catch(function (error) {
                     if (error && error.name === 'AbortError') return;

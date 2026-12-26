@@ -3330,7 +3330,17 @@ if ($isRevenueChartsPartial) {
                 <div id="dailyRegisterResults" class="daily-register-results" aria-labelledby="dailyRegisterHeading">
                 <div class="daily-register-header">
                     <h2 id="dailyRegisterHeading">Daily Register</h2>
-                    <button type="button" class="btn btn-secondary daily-register-download" id="downloadDailyRegister">Download PDF</button>
+                    <div class="report-export-menu-wrap daily-register-export-menu-wrap">
+                        <button type="button" class="report-export-toggle daily-register-export-toggle" id="dailyRegisterExportToggle" aria-label="Export daily register" aria-haspopup="menu" aria-controls="dailyRegisterExportMenu" aria-expanded="false">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+                            </svg>
+                        </button>
+                        <div class="report-export-menu daily-register-export-menu" id="dailyRegisterExportMenu" role="menu" aria-label="Daily register export options" hidden>
+                            <button type="button" id="downloadDailyRegister" role="menuitem">Export PDF</button>
+                            <button type="button" id="exportDailyRegisterExcel" role="menuitem">Export Excel (.xlsx)</button>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="table-wrap">
@@ -4067,7 +4077,7 @@ if ($isRevenueChartsPartial) {
 </div>
 <?php endif; ?>
 
-<script src="js/plain_report_print.js?v=20261226_report02"></script>
+<script src="js/plain_report_print.js?v=20261226_standard01"></script>
 <script src="js/collections.js?v=20261226_report05" defer></script>
 </body>
 </html>

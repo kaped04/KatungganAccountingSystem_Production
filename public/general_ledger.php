@@ -2593,7 +2593,7 @@ window.accountingReportConfig = {
     }
 };
 </script>
-<script src="js/plain_report_print.js?v=20261124_03"></script>
+<script src="js/plain_report_print.js?v=20261226_standard01"></script>
 
 <script>
 (() => {
