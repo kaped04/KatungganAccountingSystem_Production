@@ -110,6 +110,34 @@ if (isset($_GET['api'])) {
             exit;
         }
 
+        // Pending purchase checklist data (read-only) for the Print Pending Items report.
+        // Page-level permission check already requires Purchase & Payables 'view'.
+        if ($api === 'pending_purchase_items' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+            $orders = pi_pending_purchase_items($pdo);
+            $rows = [];
+            $lastDate = null;
+            foreach ($orders as $order) {
+                $dateTs = strtotime($order['order_date']);
+                $dateLabel = $dateTs ? date('M. j, Y', $dateTs) : (string)$order['order_date'];
+                $showDate = ($order['order_date'] !== $lastDate);
+                $lastDate = $order['order_date'];
+                foreach ($order['items'] as $index => $item) {
+                    $rows[] = [
+                        'date' => $showDate && $index === 0 ? $dateLabel : '',
+                        'po_number' => $order['po_number'],
+                        'item_name' => $item['item_name'],
+                        'qty_to_buy' => $item['qty_to_buy'],
+                    ];
+                }
+            }
+            echo json_encode([
+                'rows' => $rows,
+                'total_items' => count($rows),
+                'generated_at' => date('M. j, Y g:i A'),
+            ], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+
         // Get PO Details for Modal Inspection
         if ($api === 'get_po') {
             $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT) ?: filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT);
@@ -1386,6 +1414,9 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         </div>
 
         <!-- Purchase Orders Table -->
+        <div class="po-pending-print-bar">
+            <button type="button" class="btn btn-secondary" id="btnPrintPendingItems">Print Pending Items</button>
+        </div>
         <section class="panel">
             <div class="table-wrap po-table-wrap">
                 <table class="data-table" id="poTable">

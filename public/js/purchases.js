@@ -1434,5 +1434,128 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
+    // =========================================================================
+    // PRINT PENDING ITEMS (read-only consolidated purchasing checklist)
+    // =========================================================================
+    const printPendingItemsBtn = document.getElementById('btnPrintPendingItems');
+    if (printPendingItemsBtn) {
+        const escapeReportHtml = function (value) {
+            return String(value === null || value === undefined ? '' : value)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        };
+        const formatReportQty = function (value) {
+            if (value === null || value === undefined || value === '') return '';
+            const num = Number(value);
+            if (!isFinite(num) || num <= 0) return '';
+            const rounded = Math.round(num * 1000) / 1000;
+            return rounded.toString();
+        };
+        const buildPendingReportHtml = function (data) {
+            const rows = Array.isArray(data.rows) ? data.rows : [];
+            const generatedAt = data.generated_at || new Date().toLocaleString('en-US');
+            const totalItems = Number(data.total_items !== undefined ? data.total_items : rows.length);
+            let bodyHtml = '';
+            if (rows.length === 0) {
+                bodyHtml = '<tr><td colspan="4" class="empty-row">No pending purchase items to print.</td></tr>';
+            } else {
+                rows.forEach(function (row) {
+                    bodyHtml += '<tr>'
+                        + '<td class="col-date">' + escapeReportHtml(row.date || '') + '</td>'
+                        + '<td class="col-po">' + escapeReportHtml(row.po_number || '') + '</td>'
+                        + '<td class="col-item">' + escapeReportHtml(row.item_name || '') + '</td>'
+                        + '<td class="col-qty numeric">' + escapeReportHtml(formatReportQty(row.qty_to_buy)) + '</td>'
+                        + '</tr>';
+                });
+            }
+            return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Consolidated Pending Purchase Items</title>'
+                + '<style>'
+                + '@page { size: A4 portrait; margin: 12mm; }'
+                + '*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }'
+                + 'html, body { background: #fff; color: #111; font-family: Arial, "Helvetica Neue", Helvetica, sans-serif; font-size: 10pt; line-height: 1.4; }'
+                + '.report-sheet { width: 100%; padding: 4mm 0; }'
+                + '.report-head { text-align: center; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 10px; }'
+                + '.report-head h1 { font-size: 15pt; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; }'
+                + '.report-head h2 { font-size: 12pt; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; margin-top: 2px; }'
+                + '.report-generated { text-align: left; font-size: 9pt; margin: 8px 0 6px; }'
+                + 'table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9.5pt; }'
+                + 'thead { display: table-header-group; }'
+                + 'tbody { display: table-row-group; }'
+                + 'tr { page-break-inside: avoid; break-inside: avoid; }'
+                + 'th { border: 1px solid #111; background: #ececec; font-weight: 700; font-size: 9pt; text-transform: uppercase; padding: 7px 8px; text-align: left; }'
+                + 'td { border: 1px solid #555; padding: 6px 8px; vertical-align: top; word-break: break-word; }'
+                + 'th.numeric, td.numeric { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }'
+                + 'td.col-date { font-weight: 600; }'
+                + '.empty-row { text-align: center; padding: 14px 8px; font-style: italic; }'
+                + '.report-footer-total { margin-top: 12px; font-size: 10pt; font-weight: 700; page-break-inside: avoid; break-inside: avoid; }'
+                + '</style></head><body>'
+                + '<div class="report-sheet">'
+                + '<div class="report-head"><h1>KATUNGGAN COVE RESORT</h1><h2>CONSOLIDATED PENDING PURCHASE ITEMS</h2></div>'
+                + '<div class="report-generated">Generated Date: ' + escapeReportHtml(generatedAt) + '</div>'
+                + '<table><colgroup><col style="width:20%"><col style="width:22%"><col style="width:40%"><col style="width:18%"></colgroup>'
+                + '<thead><tr><th>Date</th><th>Purchase Order No.</th><th>Item Name</th><th class="numeric">Qty to Buy</th></tr></thead>'
+                + '<tbody>' + bodyHtml + '</tbody></table>'
+                + '<div class="report-footer-total">Total Pending PO Items: ' + escapeReportHtml(String(totalItems)) + '</div>'
+                + '</div></body></html>';
+        };
+
+        let printPendingItemsController = null;
+        printPendingItemsBtn.addEventListener('click', function () {
+            if (printPendingItemsBtn.disabled) return;
+            if (printPendingItemsController) printPendingItemsController.abort();
+            printPendingItemsController = new AbortController();
+            const originalLabel = printPendingItemsBtn.textContent;
+            printPendingItemsBtn.disabled = true;
+            printPendingItemsBtn.textContent = 'Preparing…';
+
+            fetch('purchases.php?api=pending_purchase_items', {
+                method: 'GET',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' },
+                signal: printPendingItemsController.signal,
+            })
+                .then(function (response) {
+                    if (!response.ok) throw new Error('Unable to load pending purchase items.');
+                    return response.json();
+                })
+                .then(function (data) {
+                    if (data && data.error) throw new Error(data.error);
+                    const html = buildPendingReportHtml(data || {});
+                    let iframe = document.getElementById('pendingPurchasePrintFrame');
+                    if (!iframe) {
+                        iframe = document.createElement('iframe');
+                        iframe.id = 'pendingPurchasePrintFrame';
+                        iframe.style.position = 'fixed';
+                        iframe.style.right = '0';
+                        iframe.style.bottom = '0';
+                        iframe.style.width = '0';
+                        iframe.style.height = '0';
+                        iframe.style.border = '0';
+                        iframe.style.visibility = 'hidden';
+                        document.body.appendChild(iframe);
+                    }
+                    const doc = iframe.contentWindow.document;
+                    doc.open();
+                    doc.write(html);
+                    doc.close();
+                    window.setTimeout(function () {
+                        iframe.contentWindow.focus();
+                        iframe.contentWindow.print();
+                    }, 250);
+                })
+                .catch(function (error) {
+                    if (error && error.name === 'AbortError') return;
+                    window.alert(error && error.message ? error.message : 'Unable to prepare the pending purchase items report.');
+                })
+                .finally(function () {
+                    printPendingItemsBtn.disabled = false;
+                    printPendingItemsBtn.textContent = originalLabel;
+                });
+        });
+    }
 
 });

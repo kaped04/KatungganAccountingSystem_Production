@@ -707,6 +707,122 @@ function pi_is_pending_receivable(array $poi): bool
 }
 
 /**
+ * Build the consolidated list of still-outstanding items from eligible pending
+ * Purchase Orders. Strictly read-only: no writes, audits or stock changes.
+ *
+ * Rules:
+ * - PO status must be Pending or Partially Received (not cancelled, closed,
+ *   received, over-received, rejected or pending excess approval).
+ * - Received quantity = GREATEST(saved PO item quantity_received, SUM of valid
+ *   receipt lines from stock receipts that are not Rejected/Cancelled).
+ * - Qty to buy = Qty ordered - received - item cancelled; only > 0 is printed.
+ * - Lines without an ordered quantity are still printed, with qty_to_buy = null
+ *   (blank cell); a blank quantity is never treated as zero or fully received.
+ * - Same inventory item repeated within one PO is consolidated into one row.
+ */
+function pi_pending_purchase_items(PDO $pdo): array
+{
+    $sql = "
+        SELECT
+            po.id AS po_id,
+            po.po_number,
+            po.order_date,
+            poi.id AS po_item_id,
+            poi.inventory_item_id,
+            ii.name AS item_name,
+            poi.quantity_ordered,
+            poi.quantity_received,
+            poi.quantity_cancelled,
+            COALESCE(rcv.received_qty, 0) AS receipt_received
+        FROM purchase_orders po
+        JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
+        JOIN inventory_items ii ON ii.id = poi.inventory_item_id
+        LEFT JOIN (
+            SELECT sri.purchase_order_item_id, SUM(COALESCE(sri.quantity_received, 0)) AS received_qty
+            FROM stock_receipt_items sri
+            JOIN stock_receipts sr ON sr.id = sri.receipt_id
+            WHERE sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')
+            GROUP BY sri.purchase_order_item_id
+        ) rcv ON rcv.purchase_order_item_id = poi.id
+        WHERE po.status IN ('Pending', 'Partially Received')
+        ORDER BY po.order_date DESC, po.po_number ASC, po.id DESC, poi.id ASC
+    ";
+    $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+
+    // Consolidate per PO + inventory item: sum ordered, sum received, sum cancelled.
+    $consolidated = [];
+    foreach ($rows as $row) {
+        $poId = (int)$row['po_id'];
+        $itemKey = $poId . '|' . (int)$row['inventory_item_id'];
+        if (!isset($consolidated[$itemKey])) {
+            $consolidated[$itemKey] = [
+                'po_id' => $poId,
+                'po_number' => (string)$row['po_number'],
+                'order_date' => (string)$row['order_date'],
+                'item_name' => (string)$row['item_name'],
+                'ordered' => 0.0,
+                'received' => 0.0,
+                'cancelled' => 0.0,
+                'has_ordered' => false,
+                'has_blank_ordered' => false,
+                'item_id' => (int)$row['inventory_item_id'],
+            ];
+        }
+        $item = &$consolidated[$itemKey];
+        $orderedRaw = $row['quantity_ordered'];
+        if ($orderedRaw === null || trim((string)$orderedRaw) === '') {
+            $item['has_blank_ordered'] = true;
+        } elseif ((float)$orderedRaw > 0) {
+            $item['has_ordered'] = true;
+            $item['ordered'] += (float)$orderedRaw;
+        }
+        $savedReceived = (float)($row['quantity_received'] ?? 0);
+        $receiptReceived = (float)($row['receipt_received'] ?? 0);
+        $item['received'] += max($savedReceived, $receiptReceived);
+        $item['cancelled'] += (float)($row['quantity_cancelled'] ?? 0);
+        unset($item);
+    }
+
+    // Group by PO (preserving query order). Confirmed quantities print only when
+    // remaining > 0; items without an ordered quantity print with a blank qty.
+    $byPo = [];
+    foreach ($consolidated as $item) {
+        if ($item['has_ordered']) {
+            $remaining = $item['ordered'] - $item['received'] - $item['cancelled'];
+            if ($remaining <= 0.0001) continue;
+            $qtyToBuy = round($remaining, 3);
+        } elseif ($item['has_blank_ordered']) {
+            $qtyToBuy = null;
+        } else {
+            continue;
+        }
+        $poId = $item['po_id'];
+        if (!isset($byPo[$poId])) {
+            $byPo[$poId] = [
+                'po_id' => $poId,
+                'po_number' => $item['po_number'],
+                'order_date' => $item['order_date'],
+                'items' => [],
+            ];
+        }
+        $byPo[$poId]['items'][] = [
+            'item_name' => $item['item_name'],
+            'qty_to_buy' => $qtyToBuy,
+        ];
+    }
+
+    // Order POs: newest date first, then PO number, one continuous list.
+    $orders = array_values($byPo);
+    usort($orders, static function (array $a, array $b): int {
+        $dateCmp = strcmp($b['order_date'], $a['order_date']);
+        if ($dateCmp !== 0) return $dateCmp;
+        return strnatcasecmp($a['po_number'], $b['po_number']);
+    });
+
+    return $orders;
+}
+
+/**
  * Validate and securely store an uploaded invoice attachment.
  * Validate and normalize receipt groups against the locked PO item set.
  */

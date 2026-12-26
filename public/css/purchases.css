@@ -20,6 +20,12 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     margin-bottom: 18px;
 }
 
+.po-pending-print-bar {
+    display: flex;
+    justify-content: flex-end;
+    margin: 0 0 10px 0;
+}
+
 .filter-tabs {
     display: flex;
     gap: 6px;

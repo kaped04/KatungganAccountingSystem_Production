@@ -10,27 +10,7 @@
     border-left-color: #b91c1c;
 }
 
-.expenses-filters {
-    display: flex;
-    align-items: end;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 14px;
-    margin-bottom: 18px;
-    background: #fff;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-}
 
-.expenses-filters label {
-    display: grid;
-    gap: 5px;
-    color: #334155;
-    font-weight: 600;
-    font-size: 13px;
-    flex: 1 1 145px;
-    min-width: 0;
-}
 
 .expenses-form-grid label,
 .modal-body label {
@@ -42,8 +22,13 @@
     margin-bottom: 2px;
 }
 
-.expenses-filters input,
-.expenses-filters select,
+.expenses-form-grid .expense-required-label {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.25em;
+    white-space: nowrap;
+}
+
 .expenses-form-grid input,
 .expenses-form-grid select,
 .expenses-form-grid textarea,
@@ -89,15 +74,7 @@
     font-weight: 600 !important;
 }
 
-.expenses-search {
-    flex: 2 1 220px !important;
-}
 
-.expenses-filter-actions {
-    display: flex;
-    gap: 7px;
-    flex: 0 0 auto;
-}
 
 .expenses-table-panel {
     min-width: 0;
@@ -212,13 +189,6 @@
         flex: 1 1 150px;
     }
 
-    .expenses-filters label {
-        flex: 1 1 calc(50% - 10px);
-    }
-
-    .expenses-search {
-        flex-basis: 100% !important;
-    }
 }
 
 @media (max-width: 640px) {
@@ -226,23 +196,7 @@
         grid-template-columns: 1fr;
     }
 
-    .expenses-filters {
-        align-items: stretch;
-        padding: 12px;
-    }
 
-    .expenses-filters label,
-    .expenses-search {
-        flex: 1 1 100% !important;
-    }
-
-    .expenses-filter-actions {
-        width: 100%;
-    }
-
-    .expenses-filter-actions .btn {
-        flex: 1 1 0;
-    }
 
     .expenses-form-grid {
         grid-template-columns: 1fr;
