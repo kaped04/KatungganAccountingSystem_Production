@@ -1641,8 +1641,26 @@ if ($canEditInventory && !$isStaff) {
                         <strong>Required column:</strong> Product Name<br>
                         <strong>Optional columns:</strong> Item Code, Category, Unit, Initial Quantity, Minimum Stock Level
                     </div>
+                    <details style="margin-top:12px;">
+                        <summary style="cursor:pointer;font-weight:600;">Exact Excel column and row example</summary>
+                        <p style="margin:8px 0;color:#64748b;font-size:13px;">Put these six headers in row 1, in this order. Each value goes in its own Excel cell. The sample rows show the supplied products; Item Code, Initial Quantity, and Minimum Stock Level are left blank.</p>
+                        <pre style="margin:0;padding:10px;overflow-x:auto;border:1px solid #d1d5db;background:#f8fafc;font:12px/1.45 Consolas,monospace;white-space:pre;">Product Name&#9;Item Code&#9;Category&#9;Unit&#9;Initial Quantity&#9;Minimum Stock Level
+Bath Towel&#9;&#9;Room Supplies &amp; Linens&#9;Piece&#9;&#9;
+Hand Towel&#9;&#9;Room Supplies &amp; Linens&#9;Piece&#9;&#9;
+Soap&#9;&#9;Guest Amenities&#9;Piece&#9;&#9;
+Shampoo&#9;&#9;Guest Amenities&#9;Bottle&#9;&#9;
+Toothbrush&#9;&#9;Guest Amenities&#9;Piece&#9;&#9;
+Tissue&#9;&#9;Guest Amenities&#9;Roll&#9;&#9;
+Toothpaste&#9;&#9;Guest Amenities&#9;Piece&#9;&#9;
+Mug&#9;&#9;Souvenir&#9;Piece&#9;&#9;
+Shirt&#9;&#9;Souvenir&#9;Piece&#9;&#9;
+Notebook&#9;&#9;Souvenir&#9;Piece&#9;&#9;
+Cap&#9;&#9;Souvenir&#9;Piece&#9;&#9;
+Swimming Goggles&#9;&#9;Pool &amp; Grounds&#9;Piece&#9;&#9;
+Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
+                    </details>
                     <p style="margin:12px 0 0;color:#64748b;font-size:13px;">
-                        The first worksheet is read for .xlsx files. Categories must match an existing inventory category.
+                        The first worksheet is read for .xlsx files. Categories must match an existing inventory category (for example, Souvenir must already exist).
                         Positive Initial Quantity values require stock-in permission.
                     </p>
                 </div>
