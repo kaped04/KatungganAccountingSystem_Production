@@ -40,16 +40,20 @@ function parseControlNumberInput(string $input): array
         return ['is_range' => false, 'numbers' => [], 'error' => 'Control number is required.'];
     }
 
-    if (str_contains($trimmed, ',')) {
+    if (preg_match('/[,;\/&|\s]/u', $trimmed)) {
         return ['is_range' => false, 'numbers' => [], 'error' => 'Enter only one control number for one receipt.'];
     }
 
-    if (preg_match('/^\d+\s*-\s*\d+$/D', $trimmed)) {
+    if (preg_match('/^[0-9]+-[0-9]+$/D', $trimmed)) {
         return ['is_range' => true, 'numbers' => [], 'error' => 'Receipt ranges are not accepted. Enter one receipt control number.'];
     }
 
     if (strlen($trimmed) > 50) {
         return ['is_range' => false, 'numbers' => [], 'error' => 'Control number cannot exceed 50 characters.'];
+    }
+
+    if (preg_match('/[[:cntrl:]]/u', $trimmed)) {
+        return ['is_range' => false, 'numbers' => [], 'error' => 'Control number contains unsupported characters.'];
     }
 
     return ['is_range' => false, 'numbers' => [$trimmed], 'error' => null];
@@ -1148,8 +1152,7 @@ if (
     $openAddModal = true;
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
-    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
-    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
+    $department = null;
     $controlNumberInput = trim((string)($_POST['control_number_input'] ?? ''));
     $submittedReceipts = $_POST['receipts'] ?? null;
     $submittedRows = $_POST['rows'] ?? null;
@@ -1204,18 +1207,6 @@ if (
         $errorMessage = 'Please select Opening or Closing.';
     }
 
-    if ($errorMessage === '') {
-        if (!in_array($department, $collectionDepartments, true)) {
-            $errorMessage = 'Please select a valid department.';
-        } elseif ($department === 'Others') {
-            if ($otherDepartment === '' || strlen($otherDepartment) > 90) {
-                $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
-            } else {
-                $department = 'Others: ' . $otherDepartment;
-            }
-        }
-    }
-
     $normalizedReceipts = [];
     $seenControlNumbers = [];
     $allowedCategories = $paperCategories;
@@ -1239,8 +1230,9 @@ if (
             $errorMessage = 'Each receipt must have a control number.';
             break;
         }
-        if (preg_match('/^\d+\s*-\s*\d+$/D', $controlNumber) || str_contains($controlNumber, ',')) {
-            $errorMessage = 'Each saved collection must have one control number for one physical receipt.';
+        $controlNumberValidation = parseControlNumberInput($controlNumber);
+        if ($controlNumberValidation['error'] !== null) {
+            $errorMessage = $controlNumberValidation['error'];
             break;
         }
         if ($controlNumber !== ($parsedControlNumbers['numbers'][0] ?? null)) {
@@ -1310,11 +1302,59 @@ if (
             }
 
             $itemAmt = round((float)$itemAmtStr, 2);
+            $paymentInput = $itemInput['payments'] ?? null;
+            $itemPayments = [];
+            $itemPaymentTotal = 0.00;
+
+            if (is_array($paymentInput)) {
+                foreach (['Cash', 'Card', 'Online', 'Bank Transfer'] as $paymentMethod) {
+                    $paymentRaw = trim((string)($paymentInput[$paymentMethod] ?? '0'));
+                    if ($paymentRaw === '') $paymentRaw = '0';
+                    if (
+                        !is_numeric($paymentRaw) ||
+                        !is_finite((float)$paymentRaw) ||
+                        (float)$paymentRaw < 0 ||
+                        preg_match('/^\d+(?:\.\d{1,2})?$/', $paymentRaw) !== 1 ||
+                        (float)$paymentRaw > 9999999999.99
+                    ) {
+                        $errorMessage = "Payment allocations for {$cat} in Receipt {$controlNumber} must be non-negative with up to 2 decimal places.";
+                        break 2;
+                    }
+                    $paymentAmount = round((float)$paymentRaw, 2);
+                    $itemPayments[$paymentMethod] = $paymentAmount;
+                    $itemPaymentTotal = round($itemPaymentTotal + $paymentAmount, 2);
+                }
+            } else {
+                // Compatibility for legacy callers: accept one category only and derive its allocation from the old receipt-level fields.
+                $legacyCash = round((float)($recData['cash_amount'] ?? 0), 2);
+                $legacyCard = round((float)($recData['card_amount'] ?? 0), 2);
+                $legacyOnline = round((float)($recData['online_amount'] ?? 0), 2);
+                $legacyBank = round((float)($recData['bank_transfer_amount'] ?? 0), 2);
+                $legacyPaymentTotal = round($legacyCash + $legacyCard + $legacyOnline + $legacyBank, 2);
+                if (count($items) !== 1 || abs($legacyPaymentTotal - $itemAmt) > 0.009) {
+                    $errorMessage = "Receipt {$controlNumber}: add payment allocations to every revenue category.";
+                    break 2;
+                }
+                $itemPayments = [
+                    'Cash' => $legacyCash,
+                    'Card' => $legacyCard,
+                    'Online' => $legacyOnline,
+                    'Bank Transfer' => $legacyBank,
+                ];
+                $itemPaymentTotal = round(array_sum($itemPayments), 2);
+            }
+
+            if (abs($itemPaymentTotal - $itemAmt) > 0.009) {
+                $errorMessage = "Receipt {$controlNumber}: payment allocations for {$cat} (₱" . number_format($itemPaymentTotal, 2) . ") must equal the category amount (₱" . number_format($itemAmt, 2) . ').';
+                break 2;
+            }
+
             $receiptTotal += $itemAmt;
             $normalizedItems[] = [
                 'category' => $cat,
                 'other_description' => $cat === 'Others' ? $otherDesc : null,
                 'amount' => $itemAmt,
+                'payments' => $itemPayments,
             ];
         }
 
@@ -1329,41 +1369,39 @@ if (
             break;
         }
 
-        // Validate payments
-        $cashStr = trim((string)($recData['cash_amount'] ?? '0'));
-        $cardStr = trim((string)($recData['card_amount'] ?? '0'));
-        $onlineStr = trim((string)($recData['online_amount'] ?? '0'));
-        if ($cashStr === '') $cashStr = '0';
-        if ($cardStr === '') $cardStr = '0';
-        if ($onlineStr === '') $onlineStr = '0';
-
-        foreach (['Cash' => $cashStr, 'Card' => $cardStr, 'Online' => $onlineStr] as $pLabel => $pVal) {
-            if (
-                !is_numeric($pVal) ||
-                !is_finite((float)$pVal) ||
-                (float)$pVal < 0 ||
-                preg_match('/^\d+(?:\.\d{1,2})?$/', $pVal) !== 1 ||
-                (float)$pVal > 9999999999.99
-            ) {
-                $errorMessage = "Payment amounts in Receipt {$controlNumber} must be non-negative with up to 2 decimal places.";
-                break 2;
-            }
+        // Derive receipt totals from the per-category allocations.
+        $cash = 0.00;
+        $card = 0.00;
+        $online = 0.00;
+        $bankTransfer = 0.00;
+        foreach ($normalizedItems as $normalizedItem) {
+            $cash = round($cash + (float)$normalizedItem['payments']['Cash'], 2);
+            $card = round($card + (float)$normalizedItem['payments']['Card'], 2);
+            $online = round($online + (float)$normalizedItem['payments']['Online'], 2);
+            $bankTransfer = round($bankTransfer + (float)$normalizedItem['payments']['Bank Transfer'], 2);
         }
+        $paymentTotal = round($cash + $card + $online + $bankTransfer, 2);
 
-        $cash = round((float)$cashStr, 2);
-        $card = round((float)$cardStr, 2);
-        $online = round((float)$onlineStr, 2);
-        $paymentTotal = round($cash + $card + $online, 2);
-
-        if ($paymentTotal > $receiptTotal) {
-            $errorMessage = "Receipt {$controlNumber}: Total paid (₱" . number_format($paymentTotal, 2) . ") cannot exceed the receipt total (₱" . number_format($receiptTotal, 2) . ").";
+        if (abs($paymentTotal - $receiptTotal) > 0.009) {
+            $errorMessage = "Receipt {$controlNumber}: total payment allocations (₱" . number_format($paymentTotal, 2) . ") must equal the transaction total (₱" . number_format($receiptTotal, 2) . ').';
             break;
         }
 
         $pm = 'Multiple';
-        if ($cash > 0 && $card == 0 && $online == 0) $pm = 'Cash';
-        elseif ($card > 0 && $cash == 0 && $online == 0) $pm = 'Card';
-        elseif ($online > 0 && $cash == 0 && $card == 0) $pm = 'Online';
+        $positiveMethods = array_values(array_filter([
+            'Cash' => $cash,
+            'Card' => $card,
+            'Online' => $online,
+            'Bank Transfer' => $bankTransfer,
+        ], static fn($amount) => $amount > 0));
+        if (count($positiveMethods) === 1) {
+            $pm = array_search($positiveMethods[0], [
+                'Cash' => $cash,
+                'Card' => $card,
+                'Online' => $online,
+                'Bank Transfer' => $bankTransfer,
+            ], true) ?: 'Multiple';
+        }
 
         $normalizedReceipts[] = [
             'control_number' => $controlNumber,
@@ -1373,6 +1411,7 @@ if (
             'cash_amount' => $cash,
             'card_amount' => $card,
             'online_amount' => $online,
+            'bank_transfer_amount' => $bankTransfer,
             'payment_method' => $pm,
             'remarks' => $remarks !== '' ? $remarks : null,
         ];
@@ -1486,7 +1525,7 @@ if (
                 ) VALUES (
                     :report_id, :transaction_date, :department, :control_number, :batch_reference,
                     :revenue_category, :other_description, :amount,
-                    :cash_amount, :card_amount, :online_amount, 0.00,
+                    :cash_amount, :card_amount, :online_amount, :bank_transfer_amount,
                     :payment_method, :remarks, :entered_by, 'Posted'
                 )
             ");
@@ -1503,6 +1542,7 @@ if (
                     cash_amount = :cash_amount,
                     card_amount = :card_amount,
                     online_amount = :online_amount,
+                    bank_transfer_amount = :bank_transfer_amount,
                     payment_method = :payment_method,
                     remarks = :remarks,
                     entered_by = :entered_by
@@ -1531,7 +1571,7 @@ if (
             $hasBalanceDue = false;
 
             foreach ($normalizedReceipts as $rec) {
-                if (round($rec['total'] - $rec['cash_amount'] - $rec['card_amount'] - $rec['online_amount'], 2) > 0) {
+                if (round($rec['total'] - $rec['cash_amount'] - $rec['card_amount'] - $rec['online_amount'] - $rec['bank_transfer_amount'], 2) > 0) {
                     $hasBalanceDue = true;
                 }
                 $ctrl = $rec['control_number'];
@@ -1563,6 +1603,7 @@ if (
                     ':cash_amount' => number_format($rec['cash_amount'], 2, '.', ''),
                     ':card_amount' => number_format($rec['card_amount'], 2, '.', ''),
                     ':online_amount' => number_format($rec['online_amount'], 2, '.', ''),
+                    ':bank_transfer_amount' => number_format($rec['bank_transfer_amount'], 2, '.', ''),
                     ':payment_method' => $rec['payment_method'],
                     ':remarks' => $rec['remarks'],
                     ':entered_by' => mb_substr($authUser['name'], 0, 50),
@@ -1598,6 +1639,23 @@ if (
                         ':other_desc' => $item['other_description'],
                         ':amount' => number_format($item['amount'], 2, '.', ''),
                     ]);
+                    $targetRevenueItemId = (int)$pdo->lastInsertId();
+
+                    $insertAllocation = $pdo->prepare("
+                        INSERT INTO collection_revenue_item_payments
+                            (revenue_item_id, payment_method, amount)
+                        VALUES (?, ?, ?)
+                        ON DUPLICATE KEY UPDATE amount = VALUES(amount)
+                    ");
+                    foreach ($item['payments'] as $paymentMethod => $paymentAmount) {
+                        if ((float)$paymentAmount > 0) {
+                            $insertAllocation->execute([
+                                $targetRevenueItemId,
+                                $paymentMethod,
+                                number_format((float)$paymentAmount, 2, '.', '')
+                            ]);
+                        }
+                    }
 
                     // Handle guest deposit integration if category is Guest Deposit
                     if ($item['category'] === 'Guest Deposit') {
@@ -1676,8 +1734,7 @@ if (
 
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
-    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
-    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
+    $department = null;
     $transactionDate = trim($_POST['transaction_date'] ?? '');
     $controlNumber = trim($_POST['control_number'] ?? '');
     $revenueCategory = trim($_POST['revenue_category'] ?? '');
@@ -1690,14 +1747,10 @@ if (
         $errorMessage = 'Please select a valid business date.';
     } elseif (!in_array($shift, ['Opening', 'Closing'], true)) {
         $errorMessage = 'Please select Opening or Closing.';
-    } elseif (!in_array($department, $collectionDepartments, true)) {
-        $errorMessage = 'Please select a valid department.';
-    } elseif ($department === 'Others' && ($otherDepartment === '' || strlen($otherDepartment) > 90)) {
-        $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
     } elseif (!validDateValue($transactionDate) || $transactionDate !== $businessDate) {
         $errorMessage = 'The transaction date must match the business date.';
-    } elseif ($controlNumber === '' || preg_match('/^\d+\s*-\s*\d+$/D', $controlNumber) || !preg_match('/^[A-Za-z0-9-]+$/', $controlNumber)) {
-        $errorMessage = 'Enter one control number using letters, numbers, and hyphens. Receipt ranges are not accepted.';
+    } elseif (parseControlNumberInput($controlNumber)['error'] !== null) {
+        $errorMessage = parseControlNumberInput($controlNumber)['error'];
     } elseif (strlen($controlNumber) > 50) {
         $errorMessage = 'The control number cannot exceed 50 characters.';
     } elseif (
@@ -1811,8 +1864,6 @@ if (
                     "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
                 );
             }
-            if ($department === 'Others') $department = 'Others: ' . $otherDepartment;
-
             $insertCollection = $pdo->prepare(
                 "INSERT INTO collections (
                     daily_sales_report_id, transaction_date, department, control_number,
@@ -1906,8 +1957,7 @@ if (
     $openAddModal = true;
 
     $transactionDate = trim($_POST['transaction_date'] ?? '');
-    $department = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
-    $otherDepartment = trim((string)($_POST['other_department'] ?? ''));
+    $department = null;
     $controlNumber = trim($_POST['control_number'] ?? '');
     $revenueCategory = trim($_POST['revenue_category'] ?? '');
     $otherDescription = trim($_POST['other_revenue_description'] ?? '');
@@ -1932,21 +1982,13 @@ if (
         $errorMessage = 'This Daily Sales Report is not open for new collections.';
     } elseif ($transactionDate !== $currentReport['business_date']) {
         $errorMessage = 'The transaction date must match the report business date.';
-    } elseif (!in_array($department, $collectionDepartments, true)) {
-        $errorMessage = 'Please select a valid department.';
-    } elseif ($department === 'Others' && ($otherDepartment === '' || strlen($otherDepartment) > 90)) {
-        $errorMessage = 'Specify the department when Others is selected (up to 90 characters).';
     }
 
     if ($errorMessage === '') {
         if (!validDateValue($transactionDate)) {
             $errorMessage = 'Please enter a valid transaction date.';
-        } elseif (
-            $controlNumber === '' ||
-            preg_match('/^\d+\s*-\s*\d+$/D', $controlNumber) ||
-            !preg_match('/^[A-Za-z0-9-]+$/', $controlNumber)
-        ) {
-            $errorMessage = 'Enter one control number using letters, numbers, and hyphens. Receipt ranges are not accepted.';
+        } elseif (parseControlNumberInput($controlNumber)['error'] !== null) {
+            $errorMessage = parseControlNumberInput($controlNumber)['error'];
         } elseif (strlen($controlNumber) > 50) {
             $errorMessage = 'The control number cannot exceed 50 characters.';
         } elseif ($revenueCategory === '') {
@@ -2052,8 +2094,6 @@ if (
                     "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
                 );
             }
-            if ($department === 'Others') $department = 'Others: ' . $otherDepartment;
-
             $savedCategory = $revenueCategory;
 
             $savedOtherDescription = $revenueCategory === 'Others'
@@ -2335,9 +2375,25 @@ try {
 
     $allRevenueItems = [];
     try {
-        $criStmt = $pdo->query("SELECT collection_id, category, other_description, amount FROM collection_revenue_items ORDER BY id ASC");
+        $criStmt = $pdo->query("SELECT id, collection_id, category, other_description, amount FROM collection_revenue_items ORDER BY id ASC");
         foreach ($criStmt->fetchAll(PDO::FETCH_ASSOC) as $cri) {
+            $cri['payments'] = [];
             $allRevenueItems[(int)$cri['collection_id']][] = $cri;
+        }
+        $paymentStmt = $pdo->query("SELECT p.revenue_item_id, p.payment_method, p.amount
+                                    FROM collection_revenue_item_payments p
+                                    JOIN collection_revenue_items ri ON ri.id=p.revenue_item_id
+                                    ORDER BY p.revenue_item_id,p.payment_method");
+        foreach ($paymentStmt->fetchAll(PDO::FETCH_ASSOC) as $payment) {
+            foreach ($allRevenueItems as &$items) {
+                foreach ($items as &$item) {
+                    if ((int)$item['id'] === (int)$payment['revenue_item_id']) {
+                        $item['payments'][$payment['payment_method']] = (float)$payment['amount'];
+                    }
+                }
+                unset($item);
+            }
+            unset($items);
         }
     } catch (Throwable $e) {
         error_log('Failed to load collection revenue items: ' . $e->getMessage());
@@ -2443,6 +2499,7 @@ $registerSummary = [
     'cash_total' => 0.0,
     'card_total' => 0.0,
     'online_total' => 0.0,
+    'bank_transfer_total' => 0.0,
     'paid_total' => 0.0,
     'balance_total' => 0.0,
 ];
@@ -2450,7 +2507,7 @@ $revenueDepartmentTotals = [];
 $revenueCategoryTotals = [];
 
 $registerRevenueExpr = 'COALESCE((SELECT SUM(cri.amount) FROM collection_revenue_items cri WHERE cri.collection_id = c.id), c.amount)';
-$registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0))';
+$registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0) + COALESCE(c.bank_transfer_amount, 0))';
 $registerBalanceExpr = "({$registerRevenueExpr} - {$registerPaidExpr})";
 $registerPaymentStatusExpr = "CASE WHEN {$registerPaidExpr} = 0 AND {$registerRevenueExpr} > 0 THEN 'Unpaid' WHEN {$registerPaidExpr} > 0 AND {$registerPaidExpr} < {$registerRevenueExpr} THEN 'Partially Paid' ELSE 'Paid' END";
 $registerWhere = ["c.transaction_date = :register_date", "c.status = 'Posted'"];
@@ -2541,6 +2598,7 @@ try {
                 COALESCE(SUM(COALESCE(c.cash_amount, 0)), 0) AS cash_total,
                 COALESCE(SUM(COALESCE(c.card_amount, 0)), 0) AS card_total,
                 COALESCE(SUM(COALESCE(c.online_amount, 0)), 0) AS online_total,
+                COALESCE(SUM(COALESCE(c.bank_transfer_amount, 0)), 0) AS bank_transfer_total,
                 COALESCE(SUM({$registerPaidExpr}), 0) AS paid_total,
                 COALESCE(SUM({$registerBalanceExpr}), 0) AS balance_total
          {$registerFromSql}
@@ -2617,8 +2675,6 @@ $paperCategoryOptions = $paperCategories;
 
 $editorReceipts = [];
 $editorControlNumberInput = $_POST['control_number_input'] ?? '';
-$editorDepartment = canonicalCollectionDepartment(trim((string)($_POST['department'] ?? '')));
-$editorOtherDepartment = trim((string)($_POST['other_department'] ?? ''));
 
 if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ?? null)) {
     foreach (array_slice($_POST['receipts'], 0, 1) as $postedReceipt) {
@@ -2632,6 +2688,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                     'category' => trim((string)($item['category'] ?? '')),
                     'other_revenue_description' => trim((string)($item['other_revenue_description'] ?? '')),
                     'amount' => trim((string)($item['amount'] ?? '')),
+                    'payments' => is_array($item['payments'] ?? null) ? $item['payments'] : [],
                 ];
             }
         }
@@ -2644,6 +2701,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             'cash_amount' => trim((string)($postedReceipt['cash_amount'] ?? '')),
             'card_amount' => trim((string)($postedReceipt['card_amount'] ?? '')),
             'online_amount' => trim((string)($postedReceipt['online_amount'] ?? '')),
+            'bank_transfer_amount' => trim((string)($postedReceipt['bank_transfer_amount'] ?? '')),
             'remarks' => trim((string)($postedReceipt['remarks'] ?? '')),
         ];
     }
@@ -2653,7 +2711,6 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
         if ($transaction['status'] !== 'Posted' || (int)$transaction['id'] !== $editingCollectionId) continue;
         $ctrl = (string)$transaction['control_number'];
         $editorControlNumberInput = $ctrl;
-        $editorDepartment = canonicalCollectionDepartment((string)($transaction['department'] ?? ''));
         $items = [];
         if (!empty($allRevenueItems[(int)$transaction['id']])) {
             foreach ($allRevenueItems[(int)$transaction['id']] as $ri) {
@@ -2661,6 +2718,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                     'category' => $ri['category'],
                     'other_revenue_description' => $ri['other_description'] ?? '',
                     'amount' => formatAmount($ri['amount']),
+                    'payments' => $ri['payments'] ?? [],
                 ];
             }
         } else {
@@ -2669,6 +2727,12 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                 'category' => $cat,
                 'other_revenue_description' => $transaction['other_revenue_description'] ?? '',
                 'amount' => formatAmount($transaction['amount']),
+                'payments' => [
+                    'Cash' => (float)$transaction['cash_amount'],
+                    'Card' => (float)$transaction['card_amount'],
+                    'Online' => (float)$transaction['online_amount'],
+                    'Bank Transfer' => (float)$transaction['bank_transfer_amount'],
+                ],
             ];
         }
         $editorReceipts[] = [
@@ -2678,6 +2742,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             'cash_amount' => formatAmount($transaction['cash_amount']),
             'card_amount' => formatAmount($transaction['card_amount']),
             'online_amount' => formatAmount($transaction['online_amount']),
+            'bank_transfer_amount' => formatAmount($transaction['bank_transfer_amount']),
             'remarks' => $transaction['remarks'] ?? '',
         ];
     }
@@ -2685,11 +2750,6 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
 
 $editorBusinessDate = $_POST['business_date'] ?? $defaultDate;
 $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
-if (strpos($editorDepartment, 'Others: ') === 0) {
-    $editorOtherDepartment = substr($editorDepartment, 8);
-    $editorDepartment = 'Others';
-}
-
 $dailyRegisterChartsMarkup = '';
 if ($canViewCollections) {
     ob_start();
@@ -2812,12 +2872,13 @@ if ($isRevenueChartsPartial) {
                             <th class="numeric">Cash</th>
                             <th class="numeric">Card</th>
                             <th class="numeric">Online</th>
+                            <th class="numeric">Bank Transfer</th>
                             <th>Transactions</th>
                         </tr>
                     </thead>
                     <tbody id="shiftReportsBody">
                         <?php if (!$shiftReports): ?>
-                            <tr class="empty-row"><td colspan="8" class="empty-state">No shift reports found.</td></tr>
+                            <tr class="empty-row"><td colspan="9" class="empty-state">No shift reports found.</td></tr>
                         <?php else: ?>
                             <?php foreach ($shiftReports as $report): ?>
                                 <?php
@@ -2859,6 +2920,7 @@ if ($isRevenueChartsPartial) {
                                     <td class="numeric"><?= formatAmount($totals['cash_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['card_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['online_amount']) ?></td>
+                                    <td class="numeric"><?= formatAmount($totals['bank_transfer_amount']) ?></td>
                                     <td>
                                         <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn"
                                             data-open-shift-modal="<?= $id ?>"
@@ -2941,6 +3003,10 @@ if ($isRevenueChartsPartial) {
                                     <div class="metric-label" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Online</div>
                                     <div class="metric-value" style="font-size: 21px; font-weight: 700; color: #1e293b; margin-top: 4px;"><?= formatAmount($totals['online_amount']) ?></div>
                                 </div>
+                                <div class="shift-metric-card" style="padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;">
+                                    <div class="metric-label" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Bank Transfer</div>
+                                    <div class="metric-value" style="font-size: 21px; font-weight: 700; color: #1e293b; margin-top: 4px;"><?= formatAmount($totals['bank_transfer_amount']) ?></div>
+                                </div>
                             </div>
 
                             <div style="margin: 0 0 10px;">
@@ -2958,6 +3024,7 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric">Cash</th>
                                                 <th class="numeric">Card</th>
                                                 <th class="numeric">Online</th>
+                                                <th class="numeric">Bank Transfer</th>
                                                 <th class="numeric">Total</th>
                                                 <th>Remarks</th>
                                                 <th>Status</th>
@@ -3020,6 +3087,7 @@ if ($isRevenueChartsPartial) {
                                                     <td class="numeric"><?= formatAmount($transaction['cash_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['card_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['online_amount']) ?></td>
+                                                    <td class="numeric"><?= formatAmount($transaction['bank_transfer_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['amount']) ?></td>
                                                     <td>
                                                         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
@@ -3142,7 +3210,7 @@ if ($isRevenueChartsPartial) {
                             <tr>
                                 <th>Date</th><th>Control Number</th><th>Category</th>
                                 <th class="numeric">Cash</th><th class="numeric">Card</th>
-                                <th class="numeric">Online</th>
+                                <th class="numeric">Online</th><th class="numeric">Bank Transfer</th>
                                 <th class="numeric">Total</th><th>Remarks</th><th>Status</th>
                             </tr>
                         </thead>
@@ -3179,6 +3247,7 @@ if ($isRevenueChartsPartial) {
                                     <td class="numeric"><?= formatAmount($transaction['cash_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['card_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['online_amount']) ?></td>
+                                    <td class="numeric"><?= formatAmount($transaction['bank_transfer_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['amount']) ?></td>
                                     <td><?= escapeHtml($transaction['remarks'] ?: '—') ?></td>
                                     <td><?= escapeHtml($transaction['status']) ?></td>
@@ -3281,6 +3350,7 @@ if ($isRevenueChartsPartial) {
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
+                    <div class="register-summary-card"><span>Bank Transfer Received</span><strong><?= formatAmount($registerSummary['bank_transfer_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
                     <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
                 </div>
@@ -3409,15 +3479,6 @@ if ($isRevenueChartsPartial) {
                             <input type="hidden" name="shift" value="<?= escapeHtml($currentReport['shift']) ?>">
                         <?php endif; ?>
                     </div>
-                    <div class="form-field">
-                        <label for="department">Department</label>
-                        <select id="department" name="department" required>
-                            <option value="">Select department</option>
-                            <?php foreach ($collectionDepartments as $departmentOption): ?>
-                                <option value="<?= escapeHtml($departmentOption) ?>" <?= $editorDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml($departmentOption === 'Kitchen' ? 'Pantry/Kitchen' : $departmentOption) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
                     <div class="form-field control-number-field">
                         <label for="control_number_input">Control Number <span class="control-mode-pill" id="controlModePill">Individual Receipt</span></label>
                         <input type="text"
@@ -3428,10 +3489,6 @@ if ($isRevenueChartsPartial) {
                                value="<?= escapeHtml($editorControlNumberInput) ?>"
                                autocomplete="off"
                                required>
-                    </div>
-                    <div class="form-field" id="otherDepartmentField" <?= $editorDepartment === 'Others' ? '' : 'hidden' ?>>
-                        <label for="otherDepartment">Specify Department</label>
-                        <input type="text" id="otherDepartment" name="other_department" maxlength="90" value="<?= escapeHtml($editorOtherDepartment) ?>" <?= $editorDepartment === 'Others' ? 'required' : '' ?>>
                     </div>
                 </div>
                 </section>
@@ -3448,7 +3505,8 @@ if ($isRevenueChartsPartial) {
                         $cashVal = (float)str_replace(',', '', (string)($receipt['cash_amount'] ?? 0));
                         $cardVal = (float)str_replace(',', '', (string)($receipt['card_amount'] ?? 0));
                         $onlineVal = (float)str_replace(',', '', (string)($receipt['online_amount'] ?? 0));
-                        $payTotal = $cashVal + $cardVal + $onlineVal;
+                        $bankTransferVal = (float)str_replace(',', '', (string)($receipt['bank_transfer_amount'] ?? 0));
+                        $payTotal = $cashVal + $cardVal + $onlineVal + $bankTransferVal;
                         $isBalanced = ($recSubtotal > 0 && abs($recSubtotal - $payTotal) < 0.009);
                         ?>
                         <div class="receipt-card" data-receipt-index="<?= $recIndex ?>" data-control-number="<?= escapeHtml($ctrl) ?>">
@@ -3520,6 +3578,12 @@ if ($isRevenueChartsPartial) {
                                                                placeholder="0.00"
                                                                required>
                                                     </div>
+                                                    <div class="category-payment-allocation" aria-label="Payment allocation for this category">
+                                                        <label>Cash <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Cash" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Cash]" value="<?= escapeHtml(number_format((float)($item['payments']['Cash'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
+                                                        <label>Card <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Card" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Card]" value="<?= escapeHtml(number_format((float)($item['payments']['Card'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
+                                                        <label>Online <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Online" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Online]" value="<?= escapeHtml(number_format((float)($item['payments']['Online'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
+                                                        <label>Bank Transfer <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Bank Transfer" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Bank Transfer]" value="<?= escapeHtml(number_format((float)($item['payments']['Bank Transfer'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
+                                                    </div>
                                                 </div>
                                                 <div class="category-actions-wrap">
                                                     <button type="button" class="btn-remove-category" title="Remove Category" aria-label="Remove category" <?= count($items) <= 1 ? 'disabled' : '' ?>>&times;</button>
@@ -3541,40 +3605,20 @@ if ($isRevenueChartsPartial) {
                                     </div>
                                     <div class="receipt-payment-grid">
                                         <div class="payment-field">
-                                            <label>Cash (₱)</label>
-                                            <div class="currency-input-prefix">
-                                                <span aria-hidden="true">₱</span>
-                                                <input type="text" inputmode="decimal" data-money-input
-                                                       class="receipt-payment-input"
-                                                       data-pay-type="cash"
-                                                       name="receipts[<?= $recIndex ?>][cash_amount]"
-                                                       value="<?= escapeHtml($receipt['cash_amount'] ?? '0.00') ?>"
-                                                       placeholder="0.00">
-                                            </div>
+                                            <label>Cash Total (₱)</label>
+                                            <input type="text" class="receipt-payment-input" data-pay-type="cash" name="receipts[<?= $recIndex ?>][cash_amount]" value="0.00" readonly>
                                         </div>
                                         <div class="payment-field">
-                                            <label>Card (₱)</label>
-                                            <div class="currency-input-prefix">
-                                                <span aria-hidden="true">₱</span>
-                                                <input type="text" inputmode="decimal" data-money-input
-                                                       class="receipt-payment-input"
-                                                       data-pay-type="card"
-                                                       name="receipts[<?= $recIndex ?>][card_amount]"
-                                                       value="<?= escapeHtml($receipt['card_amount'] ?? '0.00') ?>"
-                                                       placeholder="0.00">
-                                            </div>
+                                            <label>Card Total (₱)</label>
+                                            <input type="text" class="receipt-payment-input" data-pay-type="card" name="receipts[<?= $recIndex ?>][card_amount]" value="0.00" readonly>
                                         </div>
                                         <div class="payment-field">
-                                            <label>Online (₱)</label>
-                                            <div class="currency-input-prefix">
-                                                <span aria-hidden="true">₱</span>
-                                                <input type="text" inputmode="decimal" data-money-input
-                                                       class="receipt-payment-input"
-                                                       data-pay-type="online"
-                                                       name="receipts[<?= $recIndex ?>][online_amount]"
-                                                       value="<?= escapeHtml($receipt['online_amount'] ?? '0.00') ?>"
-                                                       placeholder="0.00">
-                                            </div>
+                                            <label>Online Total (₱)</label>
+                                            <input type="text" class="receipt-payment-input" data-pay-type="online" name="receipts[<?= $recIndex ?>][online_amount]" value="0.00" readonly>
+                                        </div>
+                                        <div class="payment-field">
+                                            <label>Bank Transfer Total (₱)</label>
+                                            <input type="text" class="receipt-payment-input" data-pay-type="bank-transfer" name="receipts[<?= $recIndex ?>][bank_transfer_amount]" value="0.00" readonly>
                                         </div>
                                         <div class="payment-field">
                                             <label>Remarks</label>
@@ -3605,6 +3649,10 @@ if ($isRevenueChartsPartial) {
                     <div class="batch-summary-stat">
                         <span class="stat-label">Receipt Online</span>
                         <strong class="stat-value" id="summaryOnlineTotal">₱0.00</strong>
+                    </div>
+                    <div class="batch-summary-stat">
+                        <span class="stat-label">Receipt Bank Transfer</span>
+                        <strong class="stat-value" id="summaryBankTransferTotal">₱0.00</strong>
                     </div>
                     <div class="batch-summary-stat highlight-total">
                         <span class="stat-label">Receipt Revenue Total</span>
@@ -3641,6 +3689,12 @@ if ($isRevenueChartsPartial) {
                                        value=""
                                        placeholder="0.00"
                                        required>
+                            </div>
+                            <div class="category-payment-allocation" aria-label="Payment allocation for this category">
+                                <label>Cash <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Cash" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Cash]" value="0.00" placeholder="0.00"></label>
+                                <label>Card <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Card" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Card]" value="0.00" placeholder="0.00"></label>
+                                <label>Online <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Online" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Online]" value="0.00" placeholder="0.00"></label>
+                                <label>Bank Transfer <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Bank Transfer" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Bank Transfer]" value="0.00" placeholder="0.00"></label>
                             </div>
                         </div>
                         <div class="category-actions-wrap">
@@ -3840,6 +3894,7 @@ if ($isRevenueChartsPartial) {
                             <th class="numeric">Cash</th>
                             <th class="numeric">Card</th>
                             <th class="numeric">Online</th>
+                            <th class="numeric">Bank Transfer</th>
                             <th class="numeric">Total</th>
                             <th>Remarks</th>
                             <th>Status</th>
@@ -3847,7 +3902,7 @@ if ($isRevenueChartsPartial) {
                     </thead>
                     <tbody id="reportTableBody">
                         <tr>
-                            <td colspan="9" class="empty-state">
+                            <td colspan="10" class="empty-state">
                                 Select a date range and generate the report.
                             </td>
                         </tr>

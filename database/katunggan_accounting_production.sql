@@ -190,6 +190,21 @@ CREATE TABLE `collection_revenue_items` (
   CONSTRAINT `fk_cri_collections` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Table: collection_revenue_item_payments
+
+CREATE TABLE `collection_revenue_item_payments` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `revenue_item_id` int(10) unsigned NOT NULL,
+  `payment_method` enum('Cash','Card','Online','Bank Transfer') NOT NULL,
+  `amount` decimal(12,2) NOT NULL DEFAULT 0.00,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_revenue_item_payment` (`revenue_item_id`,`payment_method`),
+  KEY `idx_revenue_item_payment_method` (`payment_method`),
+  CONSTRAINT `fk_revenue_item_payment_item` FOREIGN KEY (`revenue_item_id`) REFERENCES `collection_revenue_items` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Table: daily_sales_reports
 
 CREATE TABLE `daily_sales_reports` (

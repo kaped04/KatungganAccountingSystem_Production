@@ -7,9 +7,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const selectedCollectionId = document.getElementById('selectedCollectionId');
     const businessDate = document.getElementById('business_date');
     const shiftSelect = document.getElementById('shift');
-    const departmentSelect = document.getElementById('department');
-    const otherDepartmentField = document.getElementById('otherDepartmentField');
-    const otherDepartmentInput = document.getElementById('otherDepartment');
     const reportRows = Array.from(document.querySelectorAll('[data-report-row]'));
     const saveReportButton = form?.querySelector('button[type="submit"]');
 
@@ -164,7 +161,7 @@ document.addEventListener('DOMContentLoaded', function () {
             return { isValid: false, numbers: [], isRange: false, count: 0, error: null };
         }
 
-        if (trimmed.includes(',')) {
+        if (/[,;\/&|\s]/u.test(trimmed)) {
             return {
                 isValid: false,
                 numbers: [],
@@ -173,7 +170,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 error: 'Enter only one control number for one receipt.'
             };
         }
-        if (/^\d+\s*-\s*\d+$/.test(trimmed)) {
+
+        if (/^[0-9]+-[0-9]+$/.test(trimmed)) {
             return {
                 isValid: false,
                 numbers: [],
@@ -182,6 +180,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 error: 'Receipt ranges are not accepted. Enter one receipt control number.'
             };
         }
+
         if (trimmed.length > 50) {
             return {
                 isValid: false,
@@ -190,6 +189,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 count: 0,
                 error: 'Control number cannot exceed 50 characters.'
             };
+        }
+
+        if (/[\u0000-\u001F\u007F]/u.test(trimmed)) {
+            return { isValid: false, numbers: [], isRange: false, count: 0, error: 'Control number contains unsupported characters.' };
         }
 
         return { isValid: true, numbers: [trimmed], isRange: false, count: 1, error: null };
@@ -271,10 +274,30 @@ document.addEventListener('DOMContentLoaded', function () {
             subtotalEl.textContent = money(Math.round(subtotal * 100));
         }
 
-        const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
-        const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
-        const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
-        const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
+        let cash = 0;
+        let cardAmt = 0;
+        let online = 0;
+        let bankTransfer = 0;
+        card.querySelectorAll('.receipt-item-row').forEach(function (row) {
+            cash += parseAmount(row.querySelector('[data-category-payment="Cash"]')?.value);
+            cardAmt += parseAmount(row.querySelector('[data-category-payment="Card"]')?.value);
+            online += parseAmount(row.querySelector('[data-category-payment="Online"]')?.value);
+            bankTransfer += parseAmount(row.querySelector('[data-category-payment="Bank Transfer"]')?.value);
+        });
+        cash = Math.round(cash * 100) / 100;
+        cardAmt = Math.round(cardAmt * 100) / 100;
+        online = Math.round(online * 100) / 100;
+        bankTransfer = Math.round(bankTransfer * 100) / 100;
+        const payTotal = Math.round((cash + cardAmt + online + bankTransfer) * 100) / 100;
+
+        const aggregateCash = card.querySelector('[data-pay-type="cash"]');
+        const aggregateCard = card.querySelector('[data-pay-type="card"]');
+        const aggregateOnline = card.querySelector('[data-pay-type="online"]');
+        const aggregateBank = card.querySelector('[data-pay-type="bank-transfer"]');
+        if (aggregateCash) aggregateCash.value = cash.toFixed(2);
+        if (aggregateCard) aggregateCard.value = cardAmt.toFixed(2);
+        if (aggregateOnline) aggregateOnline.value = online.toFixed(2);
+        if (aggregateBank) aggregateBank.value = bankTransfer.toFixed(2);
 
         const diff = Math.round((subtotal - payTotal) * 100) / 100;
         const totalPaidEl = card.querySelector('.receipt-total-paid');
@@ -333,6 +356,24 @@ document.addEventListener('DOMContentLoaded', function () {
         const amountInput = clone.querySelector('.category-amount-input');
         const removeBtn = clone.querySelector('.btn-remove-category');
 
+        ['Cash', 'Card', 'Online', 'Bank Transfer'].forEach(function (method) {
+            const paymentInput = clone.querySelector('[data-category-payment="' + method + '"]');
+            if (paymentInput && itemData.payments && itemData.payments[method] !== undefined) {
+                paymentInput.value = parseFloat(itemData.payments[method] || 0).toFixed(2);
+            }
+            if (paymentInput) {
+                setupAmountInput(paymentInput, function () {
+                    const card = clone.closest('.receipt-card');
+                    if (card) {
+                        card.dataset.userEditedPayment = 'true';
+                        updateReceiptCard(card);
+                        updateBatchTotals();
+                        updateSaveReportButton();
+                    }
+                });
+            }
+        });
+
         if (itemData.category && catSelect) {
             catSelect.value = itemData.category;
         }
@@ -372,12 +413,6 @@ document.addEventListener('DOMContentLoaded', function () {
         setupAmountInput(amountInput, function () {
             const card = clone.closest('.receipt-card');
             if (card) {
-                // Auto-sync Cash: if payment wasn't manually edited by user, set cash to new subtotal
-                if (!card.dataset.userEditedPayment || card.dataset.userEditedPayment !== 'true') {
-                    const newSub = calculateCardSubtotal(card);
-                    const cashInp = card.querySelector('[data-pay-type="cash"]');
-                    if (cashInp) cashInp.value = newSub > 0 ? newSub.toFixed(2) : '0.00';
-                }
                 updateReceiptCard(card);
             }
             updateBatchTotals();
@@ -553,6 +588,7 @@ document.addEventListener('DOMContentLoaded', function () {
         let totalCash = 0;
         let totalCard = 0;
         let totalOnline = 0;
+        let totalBankTransfer = 0;
         let grandTotal = 0;
 
         cards.forEach(function (card) {
@@ -561,11 +597,14 @@ document.addEventListener('DOMContentLoaded', function () {
             totalCash += parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
             totalCard += parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
             totalOnline += parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
+            totalBankTransfer += parseAmount(card.querySelector('[data-pay-type="bank-transfer"]')?.value);
         });
 
         if (summaryCashTotal) summaryCashTotal.textContent = money(Math.round(totalCash * 100));
         if (summaryCardTotal) summaryCardTotal.textContent = money(Math.round(totalCard * 100));
         if (summaryOnlineTotal) summaryOnlineTotal.textContent = money(Math.round(totalOnline * 100));
+        const summaryBankTransferTotal = document.getElementById('summaryBankTransferTotal');
+        if (summaryBankTransferTotal) summaryBankTransferTotal.textContent = money(Math.round(totalBankTransfer * 100));
         if (summaryGrandTotal) summaryGrandTotal.textContent = money(Math.round(grandTotal * 100));
         if (summaryBar) summaryBar.hidden = receiptCardsContainer.hidden || cards.length === 0;
     }
@@ -644,18 +683,18 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         if (parsed.error) {
+            controlNumberInput.classList.remove('input-error');
             if (paperControlError) {
-                paperControlError.textContent = '\u26A0 ' + parsed.error;
-                paperControlError.style.display = 'block';
+                paperControlError.textContent = '';
+                paperControlError.style.display = 'none';
             }
-            controlNumberInput.classList.add('input-error');
-            if (controlModePill) {
-                controlModePill.textContent = 'Invalid Control Number';
-                controlModePill.className = 'control-mode-pill pill-error';
-            }
-            receiptCardsContainer.hidden = true;
-            updateBatchTotals();
-            if (saveReportButton) saveReportButton.disabled = true;
+        }
+
+        if (rawValue.endsWith('-')) {
+            return;
+        }
+
+        if (parsed.error) {
             return;
         }
 
@@ -702,28 +741,18 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!rawValue || parsed.error || parsed.numbers.length !== 1 || controlNumberInput?.dataset.serverDuplicate === 'true') {
             invalid = true;
         }
-        if (!businessDate?.value || !departmentSelect?.value) invalid = true;
-        if (departmentSelect?.value === 'Others' && !otherDepartmentInput?.value.trim()) invalid = true;
+        if (!businessDate?.value) invalid = true;
 
         const cards = receiptCardsContainer?.querySelectorAll('.receipt-card') || [];
         if (cards.length !== 1) invalid = true;
 
         for (const card of cards) {
             const subtotal = calculateCardSubtotal(card);
-            const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
-            const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
-            const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
-            const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
 
             if (subtotal <= 0) {
                 invalid = true;
                 break;
             }
-            if (payTotal - subtotal > 0.009) {
-                invalid = true;
-                break;
-            }
-
             const itemRows = card.querySelectorAll('.receipt-item-row');
             if (itemRows.length === 0) {
                 invalid = true;
@@ -742,6 +771,13 @@ document.addEventListener('DOMContentLoaded', function () {
                         invalid = true;
                         break;
                     }
+                }
+                const allocationTotal = ['Cash', 'Card', 'Online', 'Bank Transfer'].reduce(function (sum, method) {
+                    return sum + parseAmount(row.querySelector('[data-category-payment="' + method + '"]')?.value);
+                }, 0);
+                if (Math.abs(Math.round(allocationTotal * 100) / 100 - amt) > 0.009) {
+                    invalid = true;
+                    break;
                 }
             }
             if (invalid) break;
@@ -786,10 +822,6 @@ document.addEventListener('DOMContentLoaded', function () {
         for (const card of cards) {
             const ctrlNum = card.dataset.controlNumber || '';
             const subtotal = calculateCardSubtotal(card);
-            const cash = parseAmount(card.querySelector('[data-pay-type="cash"]')?.value);
-            const cardAmt = parseAmount(card.querySelector('[data-pay-type="card"]')?.value);
-            const online = parseAmount(card.querySelector('[data-pay-type="online"]')?.value);
-            const payTotal = Math.round((cash + cardAmt + online) * 100) / 100;
 
             const itemRows = card.querySelectorAll('.receipt-item-row');
             if (itemRows.length === 0) {
@@ -826,15 +858,18 @@ document.addEventListener('DOMContentLoaded', function () {
                         return;
                     }
                 }
+                const allocationTotal = ['Cash', 'Card', 'Online', 'Bank Transfer'].reduce(function (sum, method) {
+                    return sum + parseAmount(row.querySelector('[data-category-payment="' + method + '"]')?.value);
+                }, 0);
+                if (Math.abs(Math.round(allocationTotal * 100) / 100 - amt) > 0.009) {
+                    event.preventDefault();
+                    showValidationToast('Payment allocations for category ' + cat + ' must equal ₱' + amt.toFixed(2) + ' in Receipt #' + ctrlNum + '.');
+                    row.querySelector('.category-payment-input')?.focus();
+                    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    return;
+                }
             }
 
-            if (payTotal - subtotal > 0.009) {
-                event.preventDefault();
-                showValidationToast('Receipt #' + ctrlNum + ' total paid (\u20B1' + payTotal.toFixed(2) + ') cannot exceed the receipt total (\u20B1' + subtotal.toFixed(2) + ').');
-                card.querySelector('[data-pay-type="cash"]')?.focus();
-                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                return;
-            }
         }
     });
 
@@ -855,12 +890,6 @@ document.addEventListener('DOMContentLoaded', function () {
             shiftSelect.disabled = false;
             shiftSelect.value = '';
         }
-        if (departmentSelect) departmentSelect.value = '';
-        if (otherDepartmentInput) {
-            otherDepartmentInput.value = '';
-            otherDepartmentInput.required = false;
-        }
-        if (otherDepartmentField) otherDepartmentField.hidden = true;
         if (controlNumberInput) {
             controlNumberInput.value = '';
             controlNumberInput.classList.remove('input-error');
@@ -982,20 +1011,21 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     controlNumberInput?.addEventListener('blur', function () {
         syncReceiptCards();
+        const parsed = parseControlNumberInput(controlNumberInput.value);
+        if (parsed.error) {
+            paperControlError.textContent = '\u26A0 ' + parsed.error;
+            paperControlError.style.display = 'block';
+            controlNumberInput.classList.add('input-error');
+        } else if (controlNumberInput.value.trim()) {
+            paperControlError.textContent = '';
+            paperControlError.style.display = 'none';
+            controlNumberInput.classList.remove('input-error');
+            checkServerDuplicates(parsed.numbers);
+        }
     });
     businessDate?.addEventListener('change', function () {
         syncReceiptCards();
     });
-    departmentSelect?.addEventListener('change', function () {
-        const needsOtherDepartment = departmentSelect.value === 'Others';
-        if (otherDepartmentField) otherDepartmentField.hidden = !needsOtherDepartment;
-        if (otherDepartmentInput) {
-            otherDepartmentInput.required = needsOtherDepartment;
-            if (!needsOtherDepartment) otherDepartmentInput.value = '';
-        }
-        updateSaveReportButton();
-    });
-    otherDepartmentInput?.addEventListener('input', updateSaveReportButton);
     syncReceiptCards();
 
     // Clickable shift rows and shift modal triggers
@@ -1503,7 +1533,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 return cell.innerText.trim().replace(/\s+/g, ' ');
             });
             if (row.hasAttribute('data-unlinked-row')) {
-                // Unlinked rows omit Bank Transfer: [Date, Ctrl, Cat, Cash, Card, Online, Total, Remarks, Status]
+                // [Date, Ctrl, Cat, Cash, Card, Online, Bank Transfer, Total, Remarks, Status]
                 return [
                     formatReportDate(row.dataset.date || cells[0] || ''),
                     cells[1] || '',
@@ -1512,25 +1542,12 @@ document.addEventListener('DOMContentLoaded', function () {
                     formatReportCurrency(cells[4]),
                     formatReportCurrency(cells[5]),
                     formatReportCurrency(cells[6]),
-                    cells[7] || '',
-                    cells[8] || ''
+                    formatReportCurrency(cells[7]),
+                    cells[8] || '',
+                    cells[9] || ''
                 ];
             }
-            // data-transaction-row: [Ctrl, Cat, Cash, Card, Online, (Bank?), Total, Remarks, Status]
-            let totalVal = '0.00';
-            let remarksVal = '';
-            let statusVal = '';
-            if (cells.length >= 9) {
-                // Has bank transfer cell
-                totalVal = cells[6] || '0.00';
-                remarksVal = cells[7] || '';
-                statusVal = cells[8] || '';
-            } else {
-                // Opening shift without bank transfer
-                totalVal = cells[5] || '0.00';
-                remarksVal = cells[6] || '';
-                statusVal = cells[7] || '';
-            }
+            // [Ctrl, Cat, Cash, Card, Online, Bank Transfer, Total, Remarks, Status]
             return [
                 formatReportDate(row.dataset.date || ''),
                 cells[0] || '',
@@ -1538,9 +1555,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 formatReportCurrency(cells[2]),
                 formatReportCurrency(cells[3]),
                 formatReportCurrency(cells[4]),
-                formatReportCurrency(totalVal),
-                remarksVal,
-                statusVal
+                formatReportCurrency(cells[5]),
+                formatReportCurrency(cells[6]),
+                cells[7] || '',
+                cells[8] || ''
             ];
         });
         hasGeneratedReport = true;
@@ -1551,13 +1569,14 @@ document.addEventListener('DOMContentLoaded', function () {
         let sumCash = 0;
         let sumCard = 0;
         let sumOnline = 0;
+        let sumBankTransfer = 0;
 
         generatedRows.forEach(function (values, index) {
             const tr = document.createElement('tr');
             values.forEach(function (value, cellIndex) {
                 const td = document.createElement('td');
                 td.textContent = value;
-                if (cellIndex >= 3 && cellIndex <= 6) td.className = 'numeric';
+                if (cellIndex >= 3 && cellIndex <= 7) td.className = 'numeric';
                 tr.appendChild(td);
             });
             reportBody.appendChild(tr);
@@ -1566,7 +1585,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 sumCash += Number(String(values[3] || '0').replace(/[^0-9.-]+/g, '')) || 0;
                 sumCard += Number(String(values[4] || '0').replace(/[^0-9.-]+/g, '')) || 0;
                 sumOnline += Number(String(values[5] || '0').replace(/[^0-9.-]+/g, '')) || 0;
-                postedSum += Number(String(values[6] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                sumBankTransfer += Number(String(values[6] || '0').replace(/[^0-9.-]+/g, '')) || 0;
+                postedSum += Number(String(values[7] || '0').replace(/[^0-9.-]+/g, '')) || 0;
                 postedCount++;
             }
         });
@@ -1590,6 +1610,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 <td class="numeric"><strong>${formatReportCurrency(sumCash)}</strong></td>
                 <td class="numeric"><strong>${formatReportCurrency(sumCard)}</strong></td>
                 <td class="numeric"><strong>${formatReportCurrency(sumOnline)}</strong></td>
+                <td class="numeric"><strong>${formatReportCurrency(sumBankTransfer)}</strong></td>
                 <td class="numeric"><strong>${formatReportCurrency(postedSum)}</strong></td>
                 <td colspan="2"></td>
             `;
@@ -1599,7 +1620,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!generatedRows.length) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 9;
+            td.colSpan = 10;
             td.className = 'empty-state';
             td.textContent = 'No records found for the selected period.';
             tr.appendChild(td);
@@ -1627,7 +1648,7 @@ document.addEventListener('DOMContentLoaded', function () {
             alert('Generate a report containing records before exporting.');
             return;
         }
-        const headers = ['Date', 'Control Number', 'Description', 'Cash', 'Card', 'Online', 'Total', 'Remarks', 'Status'];
+        const headers = ['Date', 'Control Number', 'Description', 'Cash', 'Card', 'Online', 'Bank Transfer', 'Total', 'Remarks', 'Status'];
         function escapeCsv(value, isNumeric) {
             if (isNumeric) {
                 const num = Number(String(value || '0').replace(/[^0-9.-]+/g, ''));
@@ -1650,7 +1671,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         generatedRows.forEach(function (row) {
             const formatted = row.map(function (val, idx) {
-                const isNum = (idx >= 3 && idx <= 6);
+                const isNum = (idx >= 3 && idx <= 7);
                 return escapeCsv(val, isNum);
             });
             csvLines.push(formatted.join(','));
