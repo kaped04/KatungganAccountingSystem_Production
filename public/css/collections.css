@@ -1544,50 +1544,72 @@
 
         .shift-detail-modal .shift-transaction-table th,
         .shift-detail-modal .shift-transaction-table td {
-            padding: 7px 5px;
+            padding: 4px 5px;
             white-space: normal;
             overflow-wrap: anywhere;
+            line-height: 1.25;
         }
 
         .shift-detail-modal .shift-transaction-table th {
-            font-size: 11px;
+            padding-top: 5px;
+            padding-bottom: 5px;
+            font-size: 10.5px;
         }
 
         .shift-detail-modal .shift-transaction-table td {
-            font-size: 12px;
+            font-size: 11px;
         }
 
-        .shift-detail-modal .shift-transaction-table th:nth-child(1) { width: 11%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(2) { width: 20%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(1) { width: 10%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(2) { width: 18%; }
         .shift-detail-modal .shift-transaction-table th:nth-child(3),
         .shift-detail-modal .shift-transaction-table th:nth-child(4),
-        .shift-detail-modal .shift-transaction-table th:nth-child(5) { width: 8%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(6) { width: 10%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(7) { width: 19%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(8) { width: 16%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(5) { width: 6%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(6) { width: 8%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(7) { width: 8%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(8) { width: 17%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(9) { width: 10%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(10) { width: 11%; }
 
         .shift-detail-modal .shift-transaction-table .cat-breakdown-tags {
             grid-template-columns: minmax(0, 1fr);
         }
 
-        .shift-detail-modal .shift-transaction-table td:nth-child(7) > div {
+        .shift-detail-modal .shift-transaction-table td:nth-child(8) > div {
             flex-wrap: wrap;
             align-items: flex-start !important;
             justify-content: flex-start !important;
         }
 
-        .shift-detail-modal .shift-transaction-table td:nth-child(7) > div > span {
+        .shift-detail-modal .shift-transaction-table td:nth-child(8) > div > span {
             flex: 1 1 100%;
         }
 
-        .shift-detail-modal .shift-transaction-table .btn-sm {
+        .shift-detail-modal .shift-row-actions {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .shift-detail-modal .shift-row-actions .btn-sm {
             max-width: 100%;
-            white-space: normal;
+            padding: 3px 7px;
+            font-size: 10.5px;
+            white-space: nowrap;
         }
 
         .shift-detail-modal .shift-transaction-table .status-pill {
             max-width: 100%;
             white-space: normal;
+        }
+
+        .report-generation-error {
+            margin: 0 0 12px;
+            padding: 9px 12px;
+            color: #991b1b;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-radius: 7px;
+            font-size: 12.5px;
         }
 
         .shift-category-cell,

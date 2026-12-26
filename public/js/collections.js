@@ -74,7 +74,7 @@ document.addEventListener('DOMContentLoaded', function () {
         button.addEventListener('click', function () {
             const modal = document.getElementById(button.dataset.openModal);
             openModal(modal);
-            if (modal === reportsModal) generateRevenueReport();
+            if (modal === reportsModal) resetRevenueReport();
         });
     });
 
@@ -1636,14 +1636,40 @@ document.addEventListener('DOMContentLoaded', function () {
     const reportTo = document.getElementById('reportDateTo');
     const reportMonth = document.getElementById('reportMonth');
     const generateButton = document.getElementById('generateReport');
-    const exportButton = document.getElementById('exportReport');
+    const exportExcelButton = document.getElementById('exportExcel');
+    const exportCsvButton = document.getElementById('exportCsv');
     const printButton = document.getElementById('printReport');
+    const reportOutput = document.getElementById('reportOutput');
+    const reportGenerationError = document.getElementById('reportGenerationError');
     const reportBody = document.getElementById('reportTableBody');
     const reportPeriod = document.getElementById('reportPeriod');
     const reportTotal = document.getElementById('reportTotal');
     const reportTransactions = document.getElementById('reportTransactions');
     let generatedRows = [];
     let hasGeneratedReport = false;
+    let generatedTotals = { cash: 0, card: 0, online: 0, bankTransfer: 0, total: 0, count: 0 };
+
+    function setReportExportAvailability(available) {
+        if (printButton) printButton.disabled = !available;
+        if (exportExcelButton) exportExcelButton.disabled = !available;
+        if (exportCsvButton) exportCsvButton.disabled = !available;
+    }
+
+    function resetRevenueReport() {
+        generatedRows = [];
+        generatedTotals = { cash: 0, card: 0, online: 0, bankTransfer: 0, total: 0, count: 0 };
+        hasGeneratedReport = false;
+        if (reportOutput) reportOutput.hidden = true;
+        if (reportGenerationError) {
+            reportGenerationError.textContent = '';
+            reportGenerationError.hidden = true;
+        }
+        setReportExportAvailability(false);
+    }
+
+    function markReportForRegeneration() {
+        resetRevenueReport();
+    }
 
     function updateReportMode() {
         const useMonth = reportMode?.value === 'month';
@@ -1651,8 +1677,16 @@ document.addEventListener('DOMContentLoaded', function () {
         if (monthField) monthField.hidden = !useMonth;
     }
 
-    reportMode?.addEventListener('change', updateReportMode);
+    reportMode?.addEventListener('change', function () {
+        updateReportMode();
+        markReportForRegeneration();
+    });
     updateReportMode();
+
+    [reportMonth, reportFrom, reportTo].forEach(function (filterEl) {
+        filterEl?.addEventListener('change', markReportForRegeneration);
+        filterEl?.addEventListener('input', markReportForRegeneration);
+    });
 
     function getReportRange() {
         let start = reportFrom?.value || '';
@@ -1667,7 +1701,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const month = Number(match[2]);
             start = selected + '-01';
             end = selected + '-' + String(new Date(year, month, 0).getDate()).padStart(2, '0');
-            label = match[2] + '-' + match[1];
+            label = formatReportDate(start) + ' to ' + formatReportDate(end);
         }
         return { start: start, end: end, label: label };
     }
@@ -1679,22 +1713,26 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function formatReportDate(value) {
         const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
-        return match ? match[2] + '-' + match[3] + '-' + match[1] : String(value || '');
-    }
-
-    function formatReportTimestamp(date) {
-        const pad = function (value) { return String(value).padStart(2, '0'); };
-        const time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + '-' + date.getFullYear() + ', ' + time;
+        if (!match) return String(value || '');
+        const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+        return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
     }
 
     function generateRevenueReport() {
         if (!reportBody) return;
         const range = getReportRange();
         if (!range) {
+            if (reportGenerationError) {
+                reportGenerationError.textContent = 'Select a valid report period before generating the report.';
+                reportGenerationError.hidden = false;
+            }
             return;
         }
         if (range.start && range.end && range.start > range.end) {
+            if (reportGenerationError) {
+                reportGenerationError.textContent = 'The start date must be on or before the end date.';
+                reportGenerationError.hidden = false;
+            }
             return;
         }
 
@@ -1739,6 +1777,11 @@ document.addEventListener('DOMContentLoaded', function () {
             ];
         });
         hasGeneratedReport = true;
+        if (reportGenerationError) {
+            reportGenerationError.textContent = '';
+            reportGenerationError.hidden = true;
+        }
+        if (reportOutput) reportOutput.hidden = false;
         reportBody.replaceChildren();
 
         let postedSum = 0;
@@ -1806,103 +1849,205 @@ document.addEventListener('DOMContentLoaded', function () {
         if (reportPeriod) reportPeriod.textContent = range.label;
         if (reportTotal) reportTotal.textContent = formatReportCurrency(postedSum);
         if (reportTransactions) reportTransactions.textContent = String(postedCount);
+        generatedTotals = {
+            cash: sumCash,
+            card: sumCard,
+            online: sumOnline,
+            bankTransfer: sumBankTransfer,
+            total: postedSum,
+            count: postedCount
+        };
+        setReportExportAvailability(generatedRows.length > 0);
     }
-
-    // Automatic real-time date filtering
-    [reportMonth, reportFrom, reportTo, reportMode].forEach(function (filterEl) {
-        filterEl?.addEventListener('change', function () {
-            generateRevenueReport();
-        });
-        filterEl?.addEventListener('input', function () {
-            generateRevenueReport();
-        });
-    });
 
     generateButton?.addEventListener('click', generateRevenueReport);
 
-    exportButton?.addEventListener('click', function () {
-        if (!hasGeneratedReport || !generatedRows.length) {
-            alert('Generate a report containing records before exporting.');
-            return;
-        }
+    function reportFilenamePeriod() {
+        return (reportPeriod?.textContent || 'All dates').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    }
+
+    function reportNumericValue(value) {
+        return Number(String(value ?? '0').replace(/[^0-9.-]+/g, '')) || 0;
+    }
+
+    function downloadReportBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    }
+
+    function getReportRowsWithTotals() {
+        return generatedRows.concat([[
+            'TOTALS', generatedTotals.count + ' posted', '',
+            formatReportCurrency(generatedTotals.cash),
+            formatReportCurrency(generatedTotals.card),
+            formatReportCurrency(generatedTotals.online),
+            formatReportCurrency(generatedTotals.bankTransfer),
+            formatReportCurrency(generatedTotals.total), '', ''
+        ]]);
+    }
+
+    function exportReportCsv() {
+        if (!hasGeneratedReport || !generatedRows.length) return;
         const headers = ['Date', 'Control Number', 'Description', 'Cash', 'Card', 'Online', 'Bank Transfer', 'Total', 'Remarks', 'Status'];
-        function escapeCsv(value, isNumeric) {
-            if (isNumeric) {
-                const num = Number(String(value || '0').replace(/[^0-9.-]+/g, ''));
-                return isNaN(num) ? '0.00' : num.toFixed(2);
-            }
+        function escapeCsv(value, numeric) {
+            if (numeric) return reportNumericValue(value).toFixed(2);
             let text = String(value || '');
             if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
             return '"' + text.replace(/"/g, '""') + '"';
         }
-
         const period = reportPeriod?.textContent || 'All dates';
-        const safePeriod = period.replace(/[^a-zA-Z0-9_-]+/g, '_');
-
-        const csvLines = [];
-        csvLines.push(['Katunggan Cove Resort - Collections & Revenue Report'].map(v => '"' + v + '"').join(','));
-        csvLines.push(['Reporting Period: ' + period].map(v => '"' + v + '"').join(','));
-        csvLines.push(['Generated: ' + formatReportTimestamp(new Date())].map(v => '"' + v + '"').join(','));
-        csvLines.push([]);
-        csvLines.push(headers.map(h => '"' + h + '"').join(','));
-
-        generatedRows.forEach(function (row) {
-            const formatted = row.map(function (val, idx) {
-                const isNum = (idx >= 3 && idx <= 7);
-                return escapeCsv(val, isNum);
-            });
-            csvLines.push(formatted.join(','));
+        const lines = [
+            '"Katunggan Cove Resort - Collections & Revenue Report"',
+            '"Reporting Period: ' + period.replace(/"/g, '""') + '"',
+            '',
+            headers.map(function (header) { return '"' + header + '"'; }).join(',')
+        ];
+        getReportRowsWithTotals().forEach(function (row) {
+            lines.push(row.map(function (value, index) {
+                return escapeCsv(value, index >= 3 && index <= 7);
+            }).join(','));
         });
+        downloadReportBlob(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' }), 'Katunggan_Collections_' + reportFilenamePeriod() + '.csv');
+    }
+    exportCsvButton?.addEventListener('click', exportReportCsv);
 
-        const content = '\uFEFF' + csvLines.join('\r\n');
-        const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `Katunggan_Collections_${safePeriod}.csv`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
+    function xmlEscape(value) {
+        return String(value ?? '').replace(/[&<>"']/g, function (character) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[character];
+        });
+    }
 
-    printButton?.addEventListener('click', function () {
-        if (!hasGeneratedReport || !generatedRows.length) {
-            alert('Generate a report containing records first.');
-            return;
+    function createStoredZip(files) {
+        const encoder = new TextEncoder();
+        const crcTable = new Uint32Array(256);
+        for (let index = 0; index < 256; index++) {
+            let crc = index;
+            for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (0xEDB88320 ^ (crc >>> 1)) : (crc >>> 1);
+            crcTable[index] = crc >>> 0;
         }
-        const table = document.getElementById('reportTable');
+        function crc32(bytes) {
+            let crc = 0xFFFFFFFF;
+            for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xFF] ^ (crc >>> 8);
+            return (crc ^ 0xFFFFFFFF) >>> 0;
+        }
+        function u8(length) { return new Uint8Array(length); }
+        function set16(view, offset, value) { view.setUint16(offset, value, true); }
+        function set32(view, offset, value) { view.setUint32(offset, value >>> 0, true); }
+        function join(chunks) {
+            const output = new Uint8Array(chunks.reduce(function (sum, chunk) { return sum + chunk.length; }, 0));
+            let offset = 0;
+            chunks.forEach(function (chunk) { output.set(chunk, offset); offset += chunk.length; });
+            return output;
+        }
+        const localParts = [];
+        const centralParts = [];
+        let localOffset = 0;
+        files.forEach(function (file) {
+            const name = encoder.encode(file.name);
+            const data = encoder.encode(file.content);
+            const crc = crc32(data);
+            const local = u8(30);
+            const localView = new DataView(local.buffer);
+            set32(localView, 0, 0x04034B50); set16(localView, 4, 20); set16(localView, 6, 0);
+            set16(localView, 8, 0); set16(localView, 10, 0); set16(localView, 12, 0x21);
+            set32(localView, 14, crc); set32(localView, 18, data.length); set32(localView, 22, data.length);
+            set16(localView, 26, name.length); set16(localView, 28, 0);
+            localParts.push(local, name, data);
+
+            const central = u8(46);
+            const centralView = new DataView(central.buffer);
+            set32(centralView, 0, 0x02014B50); set16(centralView, 4, 20); set16(centralView, 6, 20);
+            set16(centralView, 8, 0); set16(centralView, 10, 0); set16(centralView, 12, 0); set16(centralView, 14, 0x21);
+            set32(centralView, 16, crc); set32(centralView, 20, data.length); set32(centralView, 24, data.length);
+            set16(centralView, 28, name.length); set16(centralView, 30, 0); set16(centralView, 32, 0);
+            set16(centralView, 34, 0); set16(centralView, 36, 0); set32(centralView, 38, 0); set32(centralView, 42, localOffset);
+            centralParts.push(central, name);
+            localOffset += local.length + name.length + data.length;
+        });
+        const centralDirectory = join(centralParts);
+        const end = u8(22);
+        const endView = new DataView(end.buffer);
+        set32(endView, 0, 0x06054B50); set16(endView, 4, 0); set16(endView, 6, 0);
+        set16(endView, 8, files.length); set16(endView, 10, files.length);
+        set32(endView, 12, centralDirectory.length); set32(endView, 16, localOffset); set16(endView, 20, 0);
+        return join(localParts.concat([centralDirectory, end]));
+    }
+
+    function exportReportExcel() {
+        if (!hasGeneratedReport || !generatedRows.length) return;
+        const headers = ['Date', 'Control Number', 'Description', 'Cash', 'Card', 'Online', 'Bank Transfer', 'Total', 'Remarks', 'Status'];
+        const rows = getReportRowsWithTotals();
         const period = reportPeriod?.textContent || 'All dates';
-        const total = reportTotal?.textContent || '₱0.00';
-        const count = reportTransactions?.textContent || '0';
-        const selectedOrientation = document.getElementById('reportOrientation')?.value || 'landscape';
-
-        // Clone table and ensure clean tfoot total row
-        const tableClone = table.cloneNode(true);
-        tableClone.classList.add('report-print-table');
-        if (!tableClone.querySelector('tfoot')) {
-            const tfoot = document.createElement('tfoot');
-            tfoot.innerHTML = `
-                <tr class="total-row">
-                    <td colspan="6"><strong>TOTAL POSTED REVENUE (${count} transactions)</strong></td>
-                    <td class="numeric"><strong>${escapeHtml(total)}</strong></td>
-                    <td colspan="2"></td>
-                </tr>
-            `;
-            tableClone.appendChild(tfoot);
+        function columnName(number) {
+            let name = '';
+            while (number > 0) {
+                const remainder = (number - 1) % 26;
+                name = String.fromCharCode(65 + remainder) + name;
+                number = Math.floor((number - 1) / 26);
+            }
+            return name;
         }
+        function textCell(reference, value, style) {
+            return '<c r="' + reference + '" t="inlineStr"' + (style ? ' s="' + style + '"' : '') + '><is><t xml:space="preserve">' + xmlEscape(value) + '</t></is></c>';
+        }
+        function numericCell(reference, value, style) {
+            return '<c r="' + reference + '"' + (style ? ' s="' + style + '"' : '') + '><v>' + reportNumericValue(value).toFixed(2) + '</v></c>';
+        }
+        let sheetRows = '<row r="1" ht="24" customHeight="1">' + textCell('A1', 'Katunggan Cove Resort - Collections & Revenue Report', 1) + '</row>';
+        sheetRows += '<row r="2">' + textCell('A2', 'Reporting Period: ' + period, 2) + '</row><row r="3"/>';
+        sheetRows += '<row r="4">' + headers.map(function (header, index) { return textCell(columnName(index + 1) + '4', header, 3); }).join('') + '</row>';
+        rows.forEach(function (row, rowIndex) {
+            const sheetRow = rowIndex + 5;
+            const isTotals = rowIndex === rows.length - 1;
+            const cells = row.map(function (value, columnIndex) {
+                const reference = columnName(columnIndex + 1) + sheetRow;
+                if (columnIndex >= 3 && columnIndex <= 7) return numericCell(reference, value, isTotals ? 5 : 4);
+                return textCell(reference, value, isTotals ? 5 : 0);
+            }).join('');
+            sheetRows += '<row r="' + sheetRow + '">' + cells + '</row>';
+        });
+        const sheetXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            '<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+            '<cols><col min="1" max="1" width="23" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/><col min="3" max="3" width="32" customWidth="1"/><col min="4" max="8" width="15" customWidth="1"/><col min="9" max="9" width="34" customWidth="1"/><col min="10" max="10" width="18" customWidth="1"/></cols>' +
+            '<sheetData>' + sheetRows + '</sheetData><mergeCells count="2"><mergeCell ref="A1:J1"/><mergeCell ref="A2:J2"/></mergeCells>' +
+            '<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="portrait" paperSize="9"/></worksheet>';
+        const files = [
+            { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
+            { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+            { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Revenue Report" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+            { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;&#8369;&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/worksheets/sheet1.xml', content: sheetXml }
+        ];
+        downloadReportBlob(new Blob([createStoredZip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'Katunggan_Collections_' + reportFilenamePeriod() + '.xlsx');
+    }
 
+    exportExcelButton?.addEventListener('click', exportReportExcel);
+
+    function exportReportPdf() {
+        if (!hasGeneratedReport || !generatedRows.length) return;
+        const tableClone = document.getElementById('reportTable').cloneNode(true);
+        tableClone.classList.add('report-print-table');
         if (window.KatungganPlainPrint) {
             window.KatungganPlainPrint({
                 title: 'COLLECTIONS & REVENUE REPORT',
                 subtitle: '',
-                period: period,
-                orientation: selectedOrientation,
+                period: reportPeriod?.textContent || 'All dates',
+                orientation: 'portrait',
                 showSystem: false,
+                showGenerated: false,
                 tableHtml: tableClone.outerHTML
             });
         }
-    });
-
+    }
+    printButton?.addEventListener('click', exportReportPdf);
     const receiptSelectionPanel = document.getElementById('receiptSelectionPanel');
     if (receiptSelectionPanel) {
         const receiptSelectionDate = document.getElementById('receiptSelectionDate');

@@ -28,11 +28,10 @@
         const metaItems = opts.meta || [];
         const tableHtml = opts.tableHtml || '';
         const showSystem = opts.showSystem !== false;
+        const showGenerated = opts.showGenerated !== false;
 
-        let metaHtml = `
-            <div>Reporting Period: <strong>${escapeHtml(period)}</strong></div>
-            <div>Generated: <strong>${escapeHtml(generatedAt)}</strong></div>
-        `;
+        let metaHtml = `<div>Reporting Period: <strong>${escapeHtml(period)}</strong></div>`;
+        if (showGenerated) metaHtml += `<div>Generated: <strong>${escapeHtml(generatedAt)}</strong></div>`;
         if (showSystem) {
             metaHtml += '<div>System: <strong>Katunggan Accounting Management System</strong></div>';
         }

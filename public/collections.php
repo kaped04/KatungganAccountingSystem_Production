@@ -2790,7 +2790,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
+    <link rel="stylesheet" href="css/collections.css?v=20261226_report01">
 </head>
 <body class="collections-page">
 
@@ -3033,6 +3033,7 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric">Total</th>
                                                 <th>Remarks</th>
                                                 <th>Status</th>
+                                                <th class="shift-actions-heading">Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -3058,14 +3059,6 @@ if ($isRevenueChartsPartial) {
                                                         <span style="font-weight: 700; color: #0d3562;"><?= escapeHtml($transaction['control_number']) ?></span>
                                                         <?php if (!empty($transaction['batch_reference'])): ?>
                                                             <span class="batch-tag" title="Batch Reference: <?= escapeHtml($transaction['batch_reference']) ?>">Batch</span>
-                                                        <?php endif; ?>
-                                                        <?php if (
-                                                            !$isBusinessAdmin &&
-                                                            $report['status'] === 'Open' &&
-                                                            $transaction['status'] === 'Posted' &&
-                                                            auth_user_can($pdo, 'Collections & Revenue', 'edit')
-                                                        ): ?>
-                                                            <a class="btn btn-secondary btn-sm" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor" style="margin-left: 6px; padding: 3px 8px; font-size: 11px;">Edit Receipt</a>
                                                         <?php endif; ?>
                                                     </td>
                                                     <td class="shift-category-cell">
@@ -3121,6 +3114,16 @@ if ($isRevenueChartsPartial) {
                                                             <span class="status-pill <?= $badgeClass ?>"><?= escapeHtml($badgeLabel) ?></span>
                                                         <?php else: ?>
                                                             <span class="status-pill <?= $transactionStatusClass ?>"><?= escapeHtml($transaction['status']) ?></span>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                    <td class="shift-row-actions">
+                                                        <?php if (
+                                                            !$isBusinessAdmin &&
+                                                            $report['status'] === 'Open' &&
+                                                            $transaction['status'] === 'Posted' &&
+                                                            auth_user_can($pdo, 'Collections & Revenue', 'edit')
+                                                        ): ?>
+                                                            <a class="btn btn-secondary btn-sm" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor">Edit Receipt</a>
                                                         <?php endif; ?>
                                                     </td>
                                                 </tr>
@@ -3190,9 +3193,6 @@ if ($isRevenueChartsPartial) {
                                     <?php endif; ?>
                                 </div>
                             </div>
-                        </div>
-                        <div class="modal-footer" style="display: flex; justify-content: flex-end; padding: 12px 20px; border-top: 1px solid var(--border);">
-                            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
                         </div>
                     </div>
                 </div>
@@ -3772,23 +3772,19 @@ if ($isRevenueChartsPartial) {
                     Generate Report
                 </button>
 
-                <button type="button" class="btn btn-secondary" id="exportReport">
-                    Export CSV
+                <button type="button" class="btn btn-secondary" id="printReport" disabled>
+                    Export PDF
                 </button>
-
-                <div class="filter-field report-orientation-field">
-                    <label for="reportOrientation">Print orientation</label>
-                    <select id="reportOrientation">
-                        <option value="landscape">Landscape</option>
-                        <option value="portrait">Portrait</option>
-                    </select>
-                </div>
-
-                <button type="button" class="btn btn-secondary" id="printReport">
-                    Print
+                <button type="button" class="btn btn-secondary" id="exportExcel" disabled>
+                    Export Excel
+                </button>
+                <button type="button" class="btn btn-secondary" id="exportCsv" disabled>
+                    Export CSV
                 </button>
             </div>
 
+            <div class="report-generation-error" id="reportGenerationError" role="alert" hidden></div>
+            <div id="reportOutput" hidden>
             <div class="report-summary">
                 <div>
                     <div class="muted-text">Report Period</div>
@@ -3828,6 +3824,7 @@ if ($isRevenueChartsPartial) {
                         </tr>
                     </tbody>
                 </table>
+            </div>
             </div>
         </div>
 
@@ -4121,7 +4118,7 @@ if ($isRevenueChartsPartial) {
 </div>
 <?php endif; ?>
 
-<script src="js/plain_report_print.js?v=20261124_03"></script>
-<script src="js/collections.js?v=20261222_09" defer></script>
+<script src="js/plain_report_print.js?v=20261226_report01"></script>
+<script src="js/collections.js?v=20261226_report01" defer></script>
 </body>
 </html>
