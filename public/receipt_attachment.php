@@ -20,17 +20,10 @@ if ($id === false || $id === null || $id < 1) {
 
 $attachmentQuery = match ($source) {
     'receipt' => 'SELECT invoice_attachment FROM stock_receipts WHERE id = ?',
-    'supplier_invoice' => 'SELECT invoice_attachment FROM supplier_invoices WHERE id = ?',
     default => null,
 };
 if ($attachmentQuery === null) {
     http_response_code(404);
-    exit;
-}
-if ($source === 'supplier_invoice'
-    && (strcasecmp((string)$authUser['role'], 'Staff') === 0 || !auth_user_can($pdo, 'Financial Reports', 'view'))
-) {
-    http_response_code(403);
     exit;
 }
 

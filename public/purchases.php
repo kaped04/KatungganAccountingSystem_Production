@@ -15,17 +15,15 @@ require_once __DIR__ . '/../app/pagination.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Purchase & Payables', 'view');
 $currentUser = pi_current_user();
-$isAdmin = strcasecmp((string)$authUser['role'], 'Admin') === 0;
+$isAdmin = auth_is_business_or_designated_it_admin($pdo, $authUser);
 $isStaff = strcasecmp((string)$authUser['role'], 'Staff') === 0;
 $canViewPurchaseFinancials = !$isStaff && auth_user_can($pdo, 'Financial Reports', 'view');
-// Purchase order requests require explicit add permission; receipt and payable actions are Administrator-only.
+// Creating purchase orders requires add permission; receiving and cancelling follow page access.
 $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
-$canReceiveDelivery = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'receive_delivery');
+$canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $canApproveExcess = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
 $canClosePo = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'delete');
-$canCancelPo = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'delete');
-$canCreateInvoice = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'add');
-$canRecordPayment = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'record_payment');
+$canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $successMessage = '';
 $errorMessage = '';
 
@@ -66,22 +64,28 @@ if (isset($_GET['api'])) {
                 echo json_encode(['error' => 'Product name is required.']);
                 exit;
             }
+            if (mb_strlen($name, 'UTF-8') > 180) {
+                echo json_encode(['error' => 'Product name cannot exceed 180 characters.']);
+                exit;
+            }
             if (!is_finite($reorderLevel) || $reorderLevel < 0) {
                 echo json_encode(['error' => 'Minimum Stock Level must be a valid non-negative number.']);
                 exit;
             }
 
             // Duplicate checks (Section 3.1)
+            $pdo->beginTransaction();
             $dup = pi_check_item_duplicate($pdo, $name);
             if ($dup['exact']) {
-                echo json_encode(['error' => "An item named '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}, Unit: {$dup['exact']['unit']}). For different sizes or grades, please specify the variant (e.g. '{$name} 1.5 L')."]);
-                exit;
+                throw new RuntimeException("An item named '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}, Unit: {$dup['exact']['unit']}).");
             }
 
             // Generate SKU safely
-            $nextNum = (int) $pdo->query("            SELECT
-                inv.id, COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
-            $sku = sprintf("INV-%04d", $nextNum);
+            $nextNum = (int)$pdo->query('SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items')->fetchColumn();
+            do {
+                $sku = sprintf('INV-%04d', $nextNum++);
+                $skuDuplicate = pi_check_item_duplicate($pdo, $name, $sku);
+            } while ($skuDuplicate['code_match']);
 
             $ins = $pdo->prepare("
                 INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
@@ -91,6 +95,7 @@ if (isset($_GET['api'])) {
             $newId = (int) $pdo->lastInsertId();
 
             pi_audit($pdo, 'Quick Add Item via PO', 'inventory_items', $newId, ['name' => $name, 'sku' => $sku]);
+            $pdo->commit();
 
             echo json_encode([
                 'success' => true,
@@ -359,229 +364,29 @@ if (isset($_GET['api'])) {
                 }
             }
 
-            // Linked Supplier Invoices (Multi-invoice support + line items)
-            $invoices = [];
-            $invoice = null;
-            $payments = [];
-            if ($canViewPurchaseFinancials) {
-                // Find invoices directly referencing this PO or linked via invoice line items
-                $invStmt = $pdo->prepare(" 
-                    SELECT DISTINCT inv.*, COALESCE(pay_agg.total_paid, 0) AS total_paid
-                    FROM supplier_invoices inv
-                    LEFT JOIN supplier_invoice_items sii ON sii.invoice_id = inv.id
-                    LEFT JOIN (SELECT invoice_id, SUM(amount) AS total_paid FROM supplier_payments GROUP BY invoice_id) pay_agg ON pay_agg.invoice_id = inv.id
-                    WHERE inv.purchase_order_id = ? OR sii.purchase_order_id = ?
-                    ORDER BY inv.invoice_date DESC, inv.id DESC
-                ");
-                $invStmt->execute([$id, $id]);
-                $invoices = $invStmt->fetchAll(PDO::FETCH_ASSOC);
-                foreach ($invoices as &$invItem) {
-                    $supplierPaymentsTotal = (float)$invItem['total_paid'];
-                    $invItem['total_paid'] = pi_invoice_paid_total($pdo, (int)$invItem['id']);
-                    $invItem['receipt_paid_total'] = max(0.0, $invItem['total_paid'] - $supplierPaymentsTotal);
-                    $invItem['outstanding_balance'] = max(0.0, (float)$invItem['amount'] - $invItem['total_paid']);
-                    if ((string)$invItem['status'] !== 'Cancelled') {
-                        $invItem['status'] = pi_calculate_invoice_status((float)$invItem['amount'], (float)$invItem['total_paid']);
-                    }
-                    $invItem['invoice_attachment_url'] = !empty($invItem['invoice_attachment'])
-                        ? 'receipt_attachment.php?source=supplier_invoice&id=' . (int)$invItem['id']
-                        : null;
-                    unset($invItem['invoice_attachment']);
-                    $pStmt = $pdo->prepare("SELECT * FROM supplier_payments WHERE invoice_id = ? ORDER BY payment_date DESC, id DESC");
-                    $pStmt->execute([$invItem['id']]);
-                    $invItem['payments'] = $pStmt->fetchAll(PDO::FETCH_ASSOC);
-                }
-                unset($invItem);
-
-                if (!empty($invoices)) {
-                    $invoice = $invoices[0];
-                    $payments = $invoice['payments'] ?? [];
-                }
-            }
-
             echo json_encode([
                 'po' => $po,
                 'items' => $items,
                 'pending_items' => $pendingItems,
                 'receipts' => $receipts,
-                'invoices' => $invoices,
-                'invoice' => $invoice,
-                'payments' => $payments,
                 'can_view_financials' => $canViewPurchaseFinancials,
                 'can_receive_delivery' => $canReceiveDelivery,
                 'can_approve_excess' => $canApproveExcess,
                 'can_close_po' => $canClosePo,
                 'can_cancel_po' => $canCancelPo,
-                'can_record_payment' => $canRecordPayment,
                 'current_user_name' => $currentUser['name'] . ' [' . $currentUser['role'] . ']',
                 'csrf_token' => pi_csrf_token()
             ]);
             exit;
         }
 
-        // Unbilled / Partially Billed Receipts API (Section 6 & 10)
-        if ($api === 'get_unbilled_receipts') {
-            if (!$canViewPurchaseFinancials) {
-                http_response_code(403);
-                echo json_encode(['error' => 'You do not have permission to view purchase financial data.']);
-                exit;
-            }
-
-            $supplier = trim($_GET['supplier'] ?? '');
-            $poId = filter_input(INPUT_GET, 'po_id', FILTER_VALIDATE_INT);
-
-            $q = "
-                SELECT 
-                    sri.id AS receipt_item_id,
-                    sri.receipt_id,
-                    sri.purchase_order_item_id,
-                    sri.inventory_item_id,
-                    ii.name AS item_name,
-                    ii.unit,
-                    sri.quantity_accepted,
-                    sri.invoiced_quantity,
-                    (sri.quantity_accepted - sri.invoiced_quantity) AS unbilled_quantity,
-                    sri.unit_cost,
-                    sri.total_cost,
-                    sri.cost_status,
-                    sri.grni_status,
-                    sr.receipt_reference,
-                    sr.receipt_date,
-                    sr.is_direct_purchase,
-                    sr.payment_status,
-                    sr.payment_method,
-                    COALESCE(sri.supplier_name, sr.supplier_name, po.supplier_name, 'Store / Supplier') AS supplier_name,
-                    po.id AS purchase_order_id,
-                    po.po_number
-                FROM stock_receipt_items sri
-                JOIN stock_receipts sr ON sr.id = sri.receipt_id
-                JOIN inventory_items ii ON ii.id = sri.inventory_item_id
-                JOIN purchase_orders po ON po.id = sr.purchase_order_id
-                WHERE sri.grni_status IN ('Unbilled', 'Partially Invoiced')
-                  AND sr.purchase_order_id IS NOT NULL
-                  AND po.status NOT IN ('Cancelled', 'Rejected')
-                  AND (sri.quantity_accepted - sri.invoiced_quantity) > 0.0001
-            ";
-            $p = [];
-            if ($poId && $poId > 0) {
-                $q .= " AND sr.purchase_order_id = :poid";
-                $p[':poid'] = $poId;
-            }
-            if ($supplier !== '') {
-                $q .= " AND (sri.supplier_name LIKE :sup OR sr.supplier_name LIKE :sup OR po.supplier_name LIKE :sup)";
-                $p[':sup'] = "%{$supplier}%";
-            }
-            $q .= " ORDER BY sr.receipt_date DESC, sri.id DESC";
-
-            $stmt = $pdo->prepare($q);
-            $stmt->execute($p);
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-            foreach ($rows as &$r) {
-                $unitCost = (float)($r['unit_cost'] ?? 0);
-                $unbilledQty = (float)$r['unbilled_quantity'];
-                $r['estimated_unbilled_cost'] = round($unitCost * $unbilledQty, 2);
-                $r['unit_cost_formatted'] = $unitCost > 0 ? pi_money($unitCost) : '—';
-                $r['unbilled_cost_formatted'] = $unitCost > 0 ? pi_money($r['estimated_unbilled_cost']) : '—';
-            }
-            unset($r);
-
-            echo json_encode(['receipt_items' => $rows]);
-            exit;
-        }
-
-        // Report Data Generation
-        if ($api === 'get_purchase_report') {
-            if (!$canViewPurchaseFinancials) {
-                http_response_code(403);
-                echo json_encode(['error' => 'You do not have permission to view purchase financial reports.']);
-                exit;
-            }
-            $repType = trim($_GET['report_type'] ?? 'orders');
-            $dateFrom = trim($_GET['date_from'] ?? '');
-            $dateTo = trim($_GET['date_to'] ?? '');
-            $status = trim($_GET['status'] ?? '');
-
-            if ($repType === 'orders') {
-                $q = "
-                    SELECT 
-                        po.po_number,
-                        po.order_date,
-                        COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier,
-                        po.status,
-                        COUNT(poi.id) AS item_count,
-                        SUM(CASE WHEN poi.unit_cost IS NOT NULL THEN (poi.quantity_ordered * poi.unit_cost) ELSE 0 END) AS priced_subtotal,
-                        SUM(CASE WHEN poi.unit_cost IS NULL THEN 1 ELSE 0 END) AS unpriced_count
-                    FROM purchase_orders po
-                    LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
-                    WHERE 1=1
-                ";
-                $p = [];
-                if ($dateFrom !== '') { $q .= " AND po.order_date >= :df"; $p[':df'] = $dateFrom; }
-                if ($dateTo !== '') { $q .= " AND po.order_date <= :dt"; $p[':dt'] = $dateTo; }
-                if ($status !== '' && $status !== 'All') { $q .= " AND po.status = :st"; $p[':st'] = $status; }
-                $q .= " GROUP BY po.id ORDER BY po.order_date DESC, po.id DESC";
-
-                $stmt = $pdo->prepare($q);
-                $stmt->execute($p);
-                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-                foreach ($rows as &$r) {
-                    $unpriced = (int)$r['unpriced_count'] > 0;
-                    $r['total_formatted'] = $unpriced 
-                        ? ($r['priced_subtotal'] > 0 ? pi_money($r['priced_subtotal']) . ' (Incomplete)' : 'Not yet priced') 
-                        : pi_money($r['priced_subtotal']);
-                }
-                echo json_encode(['rows' => $rows]);
-                exit;
-            }
-
-            if ($repType === 'payables') {
-                $q = "
-                    SELECT 
-                        inv.id,
-                        inv.invoice_number,
-                        inv.invoice_date,
-                        inv.due_date,
-                        COALESCE(NULLIF(inv.supplier_name, ''), NULLIF(po.supplier_name, ''), '—') AS display_supplier,
-                        po.po_number,
-                        inv.amount,
-                        COALESCE(SUM(pay.amount), 0) AS total_paid,
-                        (inv.amount - COALESCE(SUM(pay.amount), 0)) AS outstanding_balance,
-                        inv.status
-                    FROM supplier_invoices inv
-                    LEFT JOIN purchase_orders po ON po.id = inv.purchase_order_id
-                    LEFT JOIN supplier_payments pay ON pay.invoice_id = inv.id
-                    WHERE 1=1
-                ";
-                $p = [];
-                if ($dateFrom !== '') { $q .= " AND inv.invoice_date >= :df"; $p[':df'] = $dateFrom; }
-                if ($dateTo !== '') { $q .= " AND inv.invoice_date <= :dt"; $p[':dt'] = $dateTo; }
-                $q .= " GROUP BY inv.id ORDER BY inv.invoice_date DESC, inv.id DESC";
-
-                $stmt = $pdo->prepare($q);
-                $stmt->execute($p);
-                $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-                $filteredRows = [];
-                foreach ($rows as $r) {
-                    $r['total_paid'] = pi_invoice_paid_total($pdo, (int)$r['id']);
-                    $r['outstanding_balance'] = max(0.0, (float)$r['amount'] - (float)$r['total_paid']);
-                    if ((string)$r['status'] !== 'Cancelled') {
-                        $r['status'] = pi_calculate_invoice_status((float)$r['amount'], (float)$r['total_paid']);
-                    }
-                    if ($status !== '' && $status !== 'All' && $r['status'] !== $status) {
-                        continue;
-                    }
-                    $r['amount_formatted'] = pi_money($r['amount']);
-                    $r['paid_formatted'] = pi_money($r['total_paid']);
-                    $r['balance_formatted'] = pi_money($r['outstanding_balance']);
-                    $filteredRows[] = $r;
-                }
-                echo json_encode(['rows' => $filteredRows]);
-                exit;
-            }
-        }
+        http_response_code(404);
+        echo json_encode(['error' => 'Unsupported purchase API action.']);
+        exit;
     } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         echo json_encode(['error' => $e->getMessage()]);
         exit;
     }
@@ -598,33 +403,24 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $poNumberLockAcquired = false;
 
     $requiredPermission = [
-        'receive_items' => ['Purchase & Payables', 'receive_delivery'],
+        'receive_items' => ['Purchase & Payables', 'view'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'close_po' => ['Purchase & Payables', 'delete'],
-        'cancel_po' => ['Purchase & Payables', 'delete'],
-        'create_invoice' => ['Purchase & Payables', 'add'],
-        'record_payment' => ['Purchase & Payables', 'record_payment'],
-        'resolve_grni' => ['Purchase & Payables', 'add'],
     ][$action] ?? null;
     $administratorOnlyActions = [
-        'receive_items',
         'approve_excess',
         'reject_excess',
         'close_po',
-        'cancel_po',
-        'create_invoice',
-        'record_payment',
-        'resolve_grni',
     ];
     if (in_array($action, $administratorOnlyActions, true) && !$isAdmin) {
         http_response_code(403);
-        exit('Only an Administrator may receive goods, change purchase commitments, or manage supplier payables.');
+        exit('Only an Administrator may approve excess deliveries or close purchase orders.');
     } elseif ($action === 'create_po') {
         auth_require_permission($pdo, 'Purchase & Payables', 'add');
-    } elseif ($isStaff && in_array($action, ['create_invoice', 'record_payment', 'approve_excess', 'reject_excess', 'close_po', 'resolve_grni'], true)) {
+    } elseif ($isStaff && in_array($action, ['approve_excess', 'reject_excess', 'close_po'], true)) {
         http_response_code(403);
-        exit('You do not have permission to manage supplier payables, resolve GRNI, approve excess quantities, or close purchase orders.');
+        exit('You do not have permission to approve excess quantities or close purchase orders.');
     } elseif ($action === 'close_po') {
         if (!$canClosePo) {
             http_response_code(403);
@@ -1235,518 +1031,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             exit;
         }
 
-        // ==========================================
-        // 5. CREATE SUPPLIER INVOICE (Option C: Multi-PO, Line Item Matching, Variances & GRNI)
-        // ==========================================
-        if ($action === 'create_invoice') {
-            $poId = filter_var($_POST['purchase_order_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
-            $invoiceNumber = trim($_POST['invoice_number'] ?? '');
-            $invoiceDate = trim($_POST['invoice_date'] ?? date('Y-m-d'));
-            $dueDate = trim($_POST['due_date'] ?? '');
-            $amount = (float) ($_POST['amount'] ?? 0);
-            $supplierName = trim($_POST['supplier_name'] ?? '');
-            $remarks = trim($_POST['remarks'] ?? '');
-            $isUnreceived = !empty($_POST['is_unreceived_flagged']) ? 1 : 0;
-            $matchedItemInputs = $_POST['matched_items'] ?? []; // array of stock_receipt_item_id => ['billed_qty' => ..., 'billed_cost' => ...]
-            $invoiceAttachment = pi_handle_invoice_upload('invoice_file');
-
-            if ($invoiceNumber === '') {
-                throw new RuntimeException('Supplier Invoice / Sales Invoice # is required.');
-            }
-
-            if ($amount <= 0) {
-                throw new RuntimeException('Invoiced amount must be greater than zero.');
-            }
-
-            if ($isUnreceived && (!$poId || $poId < 1)) {
-                throw new RuntimeException("An advance supplier invoice must be linked to a valid Purchase Order.");
-            }
-
-            // Strict Rule: A cancelled or rejected PO must NEVER be invoiced
-            if ($poId) {
-                $poChkStmt = $pdo->prepare("SELECT status FROM purchase_orders WHERE id = ?");
-                $poChkStmt->execute([$poId]);
-                $poStatusVal = (string)($poChkStmt->fetchColumn() ?: '');
-                if ($poStatusVal === '') {
-                    throw new RuntimeException("Invalid purchase order reference.");
-                }
-                if (in_array($poStatusVal, ['Cancelled', 'Rejected'], true)) {
-                    throw new RuntimeException("Cannot record an invoice for a cancelled or rejected purchase order.");
-                }
-            }
-
-            $pdo->beginTransaction();
-
-            // Duplicate check scoped to supplier
-            $chkInv = $pdo->prepare("
-                SELECT id FROM supplier_invoices 
-                WHERE invoice_number = ? AND (
-                    (:sup IS NOT NULL AND supplier_name = :sup) 
-                    OR (:sup IS NULL AND (supplier_name IS NULL OR supplier_name = ''))
-                )
-            ");
-            $chkInv->execute([$invoiceNumber, ':sup' => $supplierName !== '' ? $supplierName : null]);
-            if ($chkInv->fetch()) {
-                throw new RuntimeException("An invoice with reference '{$invoiceNumber}' already exists for supplier '" . ($supplierName ?: 'No Supplier') . "'.");
-            }
-
-            // Process matching items across receipts / POs
-            $totalGrniCleared = 0.0;
-            $processedLines = [];
-            $allFullyBilled = true;
-
-            if (!$isUnreceived && !empty($matchedItemInputs) && is_array($matchedItemInputs)) {
-                foreach ($matchedItemInputs as $sriId => $mInput) {
-                    $sriId = (int)$sriId;
-                    if ($sriId <= 0) continue;
-
-                    $sriStmt = $pdo->prepare("
-                        SELECT sri.*, sr.purchase_order_id, sr.receipt_reference, sr.payment_status AS receipt_payment_status, ii.name AS item_name
-                        FROM stock_receipt_items sri
-                        JOIN stock_receipts sr ON sr.id = sri.receipt_id
-                        JOIN inventory_items ii ON ii.id = sri.inventory_item_id
-                        WHERE sri.id = ?
-                        FOR UPDATE
-                    ");
-                    $sriStmt->execute([$sriId]);
-                    $sri = $sriStmt->fetch(PDO::FETCH_ASSOC);
-                    if (!$sri) continue;
-                    if (empty($sri['purchase_order_id'])) {
-                        throw new RuntimeException("Cannot invoice receipt item #{$sriId} because it does not originate from a valid Purchase Order.");
-                    }
-                    $chkPo = $pdo->prepare("SELECT status FROM purchase_orders WHERE id = ?");
-                    $chkPo->execute([$sri['purchase_order_id']]);
-                    $chkPoStatus = (string)($chkPo->fetchColumn() ?: '');
-                    if (in_array($chkPoStatus, ['Cancelled', 'Rejected'], true)) {
-                        throw new RuntimeException("Cannot invoice items belonging to a cancelled or rejected purchase order.");
-                    }
-
-                    $acceptedQty = (float)$sri['quantity_accepted'];
-                    $alreadyInvoicedQty = (float)$sri['invoiced_quantity'];
-                    $unbilledQty = max(0.0, $acceptedQty - $alreadyInvoicedQty);
-                    if ($unbilledQty <= 0.0001) continue;
-
-                    $billedQtyRaw = isset($mInput['billed_qty']) ? trim((string)$mInput['billed_qty']) : '';
-                    if ($billedQtyRaw !== '' && (!is_numeric($billedQtyRaw) || !is_finite((float)$billedQtyRaw) || (float)$billedQtyRaw < 0)) {
-                        throw new RuntimeException('Billed quantities must be valid non-negative numbers.');
-                    }
-                    $reqQty = $billedQtyRaw !== '' ? (float)$billedQtyRaw : $unbilledQty;
-                    $billedQty = min($unbilledQty, max(0.0, $reqQty));
-                    if ($billedQty <= 0.0001) continue;
-
-                    $totalCost = (float)$sri['total_cost'];
-                    $clearedGrni = ($acceptedQty > 0) ? round(($billedQty / $acceptedQty) * $totalCost, 2) : 0.00;
-                    
-                    $lineBilledCost = isset($mInput['billed_cost']) && is_numeric($mInput['billed_cost']) ? (float)$mInput['billed_cost'] : $clearedGrni;
-                    $lineVariance = round($lineBilledCost - $clearedGrni, 2);
-
-                    $totalGrniCleared += $clearedGrni;
-
-                    // Update receipt item
-                    $newInvoicedQty = $alreadyInvoicedQty + $billedQty;
-                    $newInvoicedAmt = (float)$sri['invoiced_amount'] + $lineBilledCost;
-                    $newGrniStatus = ($newInvoicedQty >= $acceptedQty - 0.0001) ? 'Invoiced' : 'Partially Invoiced';
-
-                    $pdo->prepare("
-                        UPDATE stock_receipt_items
-                        SET invoiced_quantity = ?, invoiced_amount = ?, grni_status = ?
-                        WHERE id = ?
-                    ")->execute([$newInvoicedQty, $newInvoicedAmt, $newGrniStatus, $sriId]);
-
-                    pi_update_receipt_grni_status($pdo, (int)$sri['receipt_id']);
-
-                    if ($newGrniStatus !== 'Invoiced') {
-                        $allFullyBilled = false;
-                    }
-
-                    $processedLines[] = [
-                        'stock_receipt_item_id' => $sriId,
-                        'purchase_order_id' => $sri['purchase_order_id'],
-                        'purchase_order_item_id' => $sri['purchase_order_item_id'],
-                        'inventory_item_id' => $sri['inventory_item_id'],
-                        'item_description' => $sri['item_name'],
-                        'quantity' => $billedQty,
-                        'unit_cost' => $billedQty > 0 ? round($lineBilledCost / $billedQty, 2) : 0.0,
-                        'line_total' => $lineBilledCost,
-                        'grni_cleared_amount' => $clearedGrni,
-                        'cost_adjustment_amount' => $lineVariance,
-                        'receipt_payment_status' => $sri['receipt_payment_status'],
-                        'match_status' => (abs($lineVariance) > 0.009) ? 'Variance for Review' : 'Matched'
-                    ];
-
-                    if (!$poId && $sri['purchase_order_id']) {
-                        $poId = (int)$sri['purchase_order_id'];
-                    }
-                    if ($supplierName === '' && !empty($sri['supplier_name'])) {
-                        $supplierName = $sri['supplier_name'];
-                    }
-                }
-            }
-
-            // Fallback for single-PO full match if no explicit line items submitted but po_id provided
-            if (!$isUnreceived && empty($processedLines) && $poId && $poId > 0) {
-                // Fetch unbilled receipt items for this PO
-                $poiReceiptsStmt = $pdo->prepare("
-                    SELECT sri.*, sr.purchase_order_id, sr.payment_status AS receipt_payment_status, ii.name AS item_name
-                    FROM stock_receipt_items sri
-                    JOIN stock_receipts sr ON sr.id = sri.receipt_id
-                    JOIN inventory_items ii ON ii.id = sri.inventory_item_id
-                    WHERE sr.purchase_order_id = ? AND sri.grni_status IN ('Unbilled', 'Partially Invoiced')
-                    FOR UPDATE
-                ");
-                $poiReceiptsStmt->execute([$poId]);
-                $unbilledItems = $poiReceiptsStmt->fetchAll(PDO::FETCH_ASSOC);
-
-                foreach ($unbilledItems as $sri) {
-                    $acceptedQty = (float)$sri['quantity_accepted'];
-                    $alreadyInvoicedQty = (float)$sri['invoiced_quantity'];
-                    $unbilledQty = max(0.0, $acceptedQty - $alreadyInvoicedQty);
-                    if ($unbilledQty <= 0.0001) continue;
-
-                    $billedQty = $unbilledQty;
-                    $totalCost = (float)$sri['total_cost'];
-                    $clearedGrni = ($acceptedQty > 0) ? round(($billedQty / $acceptedQty) * $totalCost, 2) : 0.00;
-                    $lineBilledCost = $clearedGrni;
-                    $lineVariance = 0.00;
-
-                    $totalGrniCleared += $clearedGrni;
-
-                    $newInvoicedQty = $alreadyInvoicedQty + $billedQty;
-                    $newInvoicedAmt = (float)$sri['invoiced_amount'] + $lineBilledCost;
-
-                    $pdo->prepare("
-                        UPDATE stock_receipt_items
-                        SET invoiced_quantity = ?, invoiced_amount = ?, grni_status = 'Invoiced'
-                        WHERE id = ?
-                    ")->execute([$newInvoicedQty, $newInvoicedAmt, $sri['id']]);
-
-                    pi_update_receipt_grni_status($pdo, (int)$sri['receipt_id']);
-
-                    $processedLines[] = [
-                        'stock_receipt_item_id' => (int)$sri['id'],
-                        'purchase_order_id' => $sri['purchase_order_id'],
-                        'purchase_order_item_id' => $sri['purchase_order_item_id'],
-                        'inventory_item_id' => $sri['inventory_item_id'],
-                        'item_description' => $sri['item_name'],
-                        'quantity' => $billedQty,
-                        'unit_cost' => $billedQty > 0 ? round($lineBilledCost / $billedQty, 2) : 0.0,
-                        'line_total' => $lineBilledCost,
-                        'grni_cleared_amount' => $clearedGrni,
-                        'cost_adjustment_amount' => $lineVariance,
-                        'receipt_payment_status' => $sri['receipt_payment_status'],
-                        'match_status' => 'Matched'
-                    ];
-                }
-            }
-
-            $totalVariance = round($amount - $totalGrniCleared, 2);
-
-            // Match status determination
-            if ($isUnreceived) {
-                $matchStatus = 'Unreceived for Review';
-            } elseif (empty($processedLines)) {
-                $matchStatus = 'Awaiting Match';
-            } elseif (abs($totalVariance) > 0.01) {
-                $matchStatus = 'Variance for Review';
-            } else {
-                $matchStatus = 'Fully Matched';
-            }
-
-            if ($supplierName === '' && $poId) {
-                $poSup = $pdo->prepare("SELECT supplier_name FROM purchase_orders WHERE id = ?");
-                $poSup->execute([$poId]);
-                $supplierName = (string)$poSup->fetchColumn();
-            }
-
-            $ins = $pdo->prepare("
-                INSERT INTO supplier_invoices (
-                    supplier_name, purchase_order_id, invoice_number, invoice_date, due_date,
-                    amount, status, remarks, invoice_attachment, match_status, total_grni_cleared,
-                    total_variance, is_unreceived_flagged, review_notes, created_at
-                ) VALUES (
-                    :sup_name, :po_id, :inv_num, :inv_date, :due_date,
-                    :amount, 'Unpaid', :remarks, :attachment, :match_status, :grni_cleared,
-                    :variance, :unreceived, :review_notes, NOW()
-                )
-            ");
-            $ins->execute([
-                ':sup_name' => $supplierName !== '' ? $supplierName : null,
-                ':po_id' => $poId ?: null,
-                ':inv_num' => $invoiceNumber,
-                ':inv_date' => $invoiceDate,
-                ':due_date' => !empty($dueDate) ? $dueDate : null,
-                ':amount' => $amount,
-                ':remarks' => $remarks !== '' ? $remarks : null,
-                ':attachment' => $invoiceAttachment,
-                ':match_status' => $matchStatus,
-                ':grni_cleared' => $totalGrniCleared,
-                ':variance' => $totalVariance,
-                ':unreceived' => $isUnreceived,
-                ':review_notes' => $isUnreceived ? 'Flagged: Invoiced goods not yet verified in receiving' : null
-            ]);
-            $invId = (int) $pdo->lastInsertId();
-
-            // Insert line items into supplier_invoice_items
-            $insLine = $pdo->prepare("
-                INSERT INTO supplier_invoice_items (
-                    invoice_id, stock_receipt_item_id, purchase_order_id, purchase_order_item_id,
-                    inventory_item_id, item_description, quantity, unit_cost, line_total,
-                    grni_cleared_amount, cost_adjustment_amount, match_status, created_at
-                ) VALUES (
-                    :inv_id, :sri_id, :po_id, :poi_id,
-                    :item_id, :desc, :qty, :cost, :line_total,
-                    :grni_cleared, :cost_adj, :m_status, NOW()
-                )
-            ");
-            foreach ($processedLines as $pl) {
-                $insLine->execute([
-                    ':inv_id' => $invId,
-                    ':sri_id' => $pl['stock_receipt_item_id'],
-                    ':po_id' => $pl['purchase_order_id'],
-                    ':poi_id' => $pl['purchase_order_item_id'],
-                    ':item_id' => $pl['inventory_item_id'],
-                    ':desc' => $pl['item_description'],
-                    ':qty' => $pl['quantity'],
-                    ':cost' => $pl['unit_cost'],
-                    ':line_total' => $pl['line_total'],
-                    ':grni_cleared' => $pl['grni_cleared_amount'],
-                    ':cost_adj' => $pl['cost_adjustment_amount'],
-                    ':m_status' => $pl['match_status']
-                ]);
-            }
-
-            $newInvoiceStatus = pi_update_invoice_status($pdo, $invId);
-
-            pi_audit($pdo, 'Record Supplier Invoice', 'supplier_invoices', $invId, [
-                'invoice_number' => $invoiceNumber,
-                'amount' => $amount,
-                'po_id' => $poId,
-                'total_grni_cleared' => $totalGrniCleared,
-                'total_variance' => $totalVariance,
-                'match_status' => $matchStatus
-            ]);
-
-            $actorUser = [
-                'id' => (int)$currentUser['id'],
-                'username' => (string)$currentUser['username'],
-                'name' => (string)$currentUser['name'],
-                'role' => (string)$currentUser['role'],
-                'role_id' => (int)$currentUser['role_id'],
-            ];
-            $invoiceLinesTotal = 0.0;
-            $requiresInvoicePosting = false;
-            foreach ($processedLines as $processedLine) {
-                $lineTotal = round((float)$processedLine['line_total'], 2);
-                $grniCleared = round((float)$processedLine['grni_cleared_amount'], 2);
-                $invoiceLinesTotal += $lineTotal;
-                if (($processedLine['receipt_payment_status'] ?? null) === null || abs($lineTotal - $grniCleared) > 0.009) {
-                    $requiresInvoicePosting = true;
-                }
-            }
-            if (abs(round($amount - $invoiceLinesTotal, 2)) > 0.009) {
-                $requiresInvoicePosting = true;
-            }
-
-            $jeDraftId = null;
-            if ($requiresInvoicePosting) {
-                $jeDraftId = gl_create_source_draft($pdo, 'supplier_invoices', $invId, $invoiceDate, "Supplier Invoice {$invoiceNumber} · " . ($supplierName ?: 'Supplier'), $actorUser);
-                gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
-            }
-
-            $pdo->commit();
-
-            $msg = "Supplier Invoice {$invoiceNumber} for " . pi_money($amount) . " recorded.";
-            if ($jeDraftId !== null) {
-                $msg .= " Posted to General Ledger; invoice status is '{$newInvoiceStatus}'.";
-            } elseif ($processedLines !== []) {
-                $msg .= " Receipt costs were already recognized; no duplicate General Ledger entry was created. Invoice status is '{$newInvoiceStatus}'.";
-            } else {
-                $msg .= " No journal entry was created because the invoice has not been matched to received items.";
-            }
-
-            pi_set_flash('success', $msg);
-            header('Location: purchases.php');
-            exit;
-        }
-
-        // ==========================================
-        // 6. RECORD SUPPLIER PAYMENT (Section 10)
-        // ==========================================
-        if ($action === 'record_payment') {
-            $invoiceId = filter_var($_POST['invoice_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'invoice_id', FILTER_VALIDATE_INT);
-            $payRef = trim($_POST['payment_reference'] ?? '');
-            $payDate = trim($_POST['payment_date'] ?? date('Y-m-d'));
-            $amount = (float) ($_POST['amount'] ?? 0);
-            $method = trim($_POST['payment_method'] ?? 'Check');
-            $remarks = trim($_POST['remarks'] ?? '');
-
-            if (!$invoiceId || $invoiceId < 1) {
-                throw new RuntimeException('Invalid invoice ID.');
-            }
-
-            if ($amount <= 0) {
-                throw new RuntimeException('Payment amount must be greater than zero.');
-            }
-
-            if ($payRef === '') {
-                $payRef = pi_generate_payment_reference($pdo);
-            }
-
-            $pdo->beginTransaction();
-
-            $invStmt = $pdo->prepare('SELECT * FROM supplier_invoices WHERE id = ? FOR UPDATE');
-            $invStmt->execute([$invoiceId]);
-            $inv = $invStmt->fetch();
-            if (!$inv) throw new RuntimeException('Invoice not found.');
-
-            $outstanding = max(0.0, (float)$inv['amount'] - pi_invoice_paid_total($pdo, (int)$invoiceId));
-            if ($amount > ($outstanding + 0.009)) {
-                throw new RuntimeException("Payment amount of " . pi_money($amount) . " exceeds outstanding balance of " . pi_money($outstanding) . ".");
-            }
-
-            $payKey = hash('sha256', $invoiceId . '_' . $payRef . '_' . microtime(true));
-
-            $ins = $pdo->prepare("
-                INSERT INTO supplier_payments (invoice_id, payment_reference, payment_date, amount, payment_method, payment_key, remarks, recorded_by, created_at)
-                VALUES (:inv_id, :ref, :pdate, :amount, :method, :pkey, :rem, :rec_by, NOW())
-            ");
-            $ins->execute([
-                ':inv_id' => $invoiceId,
-                ':ref' => $payRef,
-                ':pdate' => $payDate,
-                ':amount' => $amount,
-                ':method' => in_array($method, ['Cash','Card','Bank Transfer','Online','Check','Other'], true) ? $method : 'Other',
-                ':pkey' => $payKey,
-                ':rem' => $remarks !== '' ? $remarks : null,
-                ':rec_by' => $currentUser['name']
-            ]);
-            $payId = (int) $pdo->lastInsertId();
-
-            // Update Invoice Status
-            $newInvStatus = pi_update_invoice_status($pdo, $invoiceId);
-
-            pi_audit($pdo, 'Disburse Supplier Payment', 'supplier_payments', $payId, [
-                'invoice_id' => $invoiceId,
-                'amount' => $amount,
-                'payment_ref' => $payRef,
-                'new_status' => $newInvStatus
-            ]);
-
-            // General Ledger Integration: Debit Accounts Payable (2000), Credit Cash/Bank Asset (1000-1030)
-            $actorUser = [
-                'id' => (int)$currentUser['id'],
-                'username' => (string)$currentUser['username'],
-                'name' => (string)$currentUser['name'],
-                'role' => (string)$currentUser['role'],
-                'role_id' => (int)$currentUser['role_id'],
-            ];
-            $jeDraftId = gl_create_source_draft($pdo, 'supplier_payments', $payId, $payDate, "Supplier Payment · Ref {$payRef} · Invoice #{$invoiceId}", $actorUser);
-            gl_post_source_entry($pdo, $jeDraftId, $actorUser, false);
-            $pdo->commit();
-
-            $msg = "Payment of " . pi_money($amount) . " recorded. Invoice status is now '{$newInvStatus}'.";
-            $msg .= " Posted to General Ledger (Dr Accounts Payable / Cr {$method}).";
-
-            pi_set_flash('success', $msg);
-            header('Location: purchases.php');
-            exit;
-        }
-
-        // ==========================================
-        // 7. RESOLVE GRNI (Unbilled Receipts Clearing)
-        // ==========================================
-        if ($action === 'resolve_grni') {
-            $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT);
-            $receiptItemId = filter_var($_POST['receipt_item_id'] ?? null, FILTER_VALIDATE_INT) ?: null;
-            $resolutionDate = trim($_POST['resolution_date'] ?? date('Y-m-d'));
-            $resType = trim($_POST['resolution_type'] ?? 'Direct Cash Payment');
-            $amountCleared = (float)($_POST['amount_cleared'] ?? 0);
-            $offsetAccountId = filter_var($_POST['offset_account_id'] ?? null, FILTER_VALIDATE_INT);
-            $reason = trim($_POST['reason'] ?? '');
-
-            if (!$receiptId || $receiptId < 1) throw new RuntimeException('Invalid stock receipt reference.');
-            if ($amountCleared <= 0) throw new RuntimeException('Resolution amount must be greater than zero.');
-            if (!$offsetAccountId || $offsetAccountId < 1) throw new RuntimeException('Please select an offset account.');
-            if ($reason === '') throw new RuntimeException('Please provide a reason or explanation for this GRNI resolution.');
-
-            $pdo->beginTransaction();
-
-            $rcvStmt = $pdo->prepare("SELECT * FROM stock_receipts WHERE id = ? FOR UPDATE");
-            $rcvStmt->execute([$receiptId]);
-            $receipt = $rcvStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$receipt) throw new RuntimeException('Stock receipt not found.');
-
-            $resRef = pi_generate_resolution_reference($pdo);
-            $resolverIdentity = $currentUser['name'] . ' [' . $currentUser['role'] . ']';
-
-            // Map resolution type to table ENUM ('Direct Cash Settlement', 'Write-Off', 'Supplier Credit Adjustment', 'Other')
-            $mappedType = 'Other';
-            if (stripos($resType, 'cash') !== false) {
-                $mappedType = 'Direct Cash Settlement';
-            } elseif (stripos($resType, 'write') !== false || stripos($resType, 'expense') !== false) {
-                $mappedType = 'Write-Off';
-            } elseif (stripos($resType, 'credit') !== false) {
-                $mappedType = 'Supplier Credit Adjustment';
-            }
-
-            // Insert into grni_resolutions
-            $insRes = $pdo->prepare("
-                INSERT INTO grni_resolutions (
-                    stock_receipt_id, stock_receipt_item_id,
-                    resolution_reference, resolution_date, resolution_type, amount, offset_account_id,
-                    justification, resolved_by, created_at
-                ) VALUES (
-                    :rcpt_id, :sri_id, :resolution_reference,
-                    :rdate, :rtype, :amt, :acc_id,
-                    :justification, :by, NOW()
-                )
-            ");
-            $insRes->execute([
-                ':rcpt_id' => $receiptId,
-                ':sri_id' => $receiptItemId,
-                ':resolution_reference' => $resRef,
-                ':rdate' => $resolutionDate,
-                ':rtype' => $mappedType,
-                ':amt' => $amountCleared,
-                ':acc_id' => $offsetAccountId,
-                ':justification' => $reason,
-                ':by' => $resolverIdentity
-            ]);
-            $resId = (int)$pdo->lastInsertId();
-
-            // Update receipt item(s) status to Written Off
-            if ($receiptItemId) {
-                $pdo->prepare("UPDATE stock_receipt_items SET grni_status = 'Written Off' WHERE id = ?")->execute([$receiptItemId]);
-            } else {
-                $pdo->prepare("UPDATE stock_receipt_items SET grni_status = 'Written Off' WHERE receipt_id = ? AND grni_status IN ('Unbilled', 'Partially Invoiced')")->execute([$receiptId]);
-            }
-            $pdo->prepare("UPDATE stock_receipts SET grni_status = 'Written Off' WHERE id = ?")->execute([$receiptId]);
-
-            // Post GL entry: Dr 2030 (GRNI) / Cr offset account
-            $actorUser = [
-                'id' => (int)$currentUser['id'],
-                'username' => (string)$currentUser['username'],
-                'name' => (string)$currentUser['name'],
-                'role' => (string)$currentUser['role'],
-                'role_id' => (int)$currentUser['role_id'],
-            ];
-            $jeDraftId = gl_create_source_draft($pdo, 'grni_resolutions', $resId, $resolutionDate, "GRNI Resolution {$resRef} · {$resType}", $actorUser);
-            $postingIssue = gl_try_auto_post_source($pdo, $jeDraftId, $actorUser);
-            $pdo->prepare("UPDATE grni_resolutions SET journal_entry_id = ? WHERE id = ?")->execute([$jeDraftId, $resId]);
-
-            pi_audit($pdo, 'Resolve GRNI', 'grni_resolutions', $resId, [
-                'resolution_reference' => $resRef,
-                'receipt_reference' => $receipt['receipt_reference'],
-                'amount_cleared' => $amountCleared,
-                'resolution_type' => $resType
-            ]);
-
-            $pdo->commit();
-            pi_set_flash('success', "GRNI resolution {$resRef} recorded for " . pi_money($amountCleared) . ". Liability cleared.");
-            header('Location: purchases.php');
-            exit;
-        }
-
     } catch (Exception $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -2011,66 +1295,11 @@ $tabCounts = [
     'cancelled' => (int)($tabCountsRow['cancelled_count'] ?? 0),
     'total' => (int)($tabCountsRow['total_count'] ?? 0),
 ];
-// Unpaid/Partially paid supplier invoices for Record Payment modal
-$unpaidInvoices = [];
-if ($canRecordPayment) {
-    $unpaidInvStmt = $pdo->query("
-        SELECT inv.id, inv.invoice_number, inv.invoice_date, inv.amount,
-               COALESCE(NULLIF(inv.supplier_name, ''), NULLIF(po.supplier_name, ''), '—') AS display_supplier,
-               inv.status
-        FROM supplier_invoices inv
-        LEFT JOIN purchase_orders po ON po.id = inv.purchase_order_id
-        WHERE inv.status != 'Cancelled'
-        ORDER BY inv.invoice_date DESC, inv.id DESC
-    ");
-    $unpaidInvoices = $unpaidInvStmt->fetchAll(PDO::FETCH_ASSOC);
-    $eligibleInvoices = [];
-    foreach ($unpaidInvoices as $invoice) {
-        $invoice['total_paid'] = pi_invoice_paid_total($pdo, (int)$invoice['id']);
-        $invoice['outstanding_balance'] = max(0.0, (float)$invoice['amount'] - (float)$invoice['total_paid']);
-        if ((string)$invoice['status'] !== 'Cancelled') {
-            $invoice['status'] = pi_calculate_invoice_status((float)$invoice['amount'], (float)$invoice['total_paid']);
-        }
-        if ($invoice['outstanding_balance'] > 0.009) {
-            $eligibleInvoices[] = $invoice;
-        }
-    }
-    $unpaidInvoices = $eligibleInvoices;
-}
-
 // Active items for PO item selector
 $inventoryItemColumns = $canViewPurchaseFinancials
     ? 'id, item_code, name, category, unit, reorder_level, last_purchased_cost'
     : 'id, item_code, name, category, unit, reorder_level';
 $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_items WHERE active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
-
-// Offset accounts for GRNI resolution
-$offsetAccounts = [];
-if ($canViewPurchaseFinancials) {
-    $offsetAccounts = $pdo->query("
-        SELECT id, account_code, account_name, account_type 
-        FROM chart_of_accounts 
-        WHERE is_active = 1 AND (account_type IN ('ASSET', 'EXPENSE') OR account_code IN ('1000','1010','1020','1030','2000','5000','6090'))
-        ORDER BY account_code ASC
-    ")->fetchAll(PDO::FETCH_ASSOC);
-}
-
-// Unbilled receipts for quick GRNI resolution selector
-$unbilledReceipts = [];
-if ($canViewPurchaseFinancials) {
-    $unbilledReceipts = $pdo->query("
-        SELECT sr.id, sr.receipt_reference, sr.receipt_date, sr.total_receipt_cost, sr.supplier_name,
-               COALESCE(po.po_number, 'Historical Direct Receipt') AS po_ref,
-               COALESCE(SUM(sri.total_cost), 0) - COALESCE(SUM(sri.invoiced_amount), 0) AS unbilled_balance
-        FROM stock_receipts sr
-        LEFT JOIN purchase_orders po ON po.id = sr.purchase_order_id
-        JOIN stock_receipt_items sri ON sri.receipt_id = sr.id
-        WHERE sr.grni_status IN ('Unbilled', 'Partially Invoiced')
-        GROUP BY sr.id
-        HAVING unbilled_balance > 0.009
-        ORDER BY sr.receipt_date DESC, sr.id DESC
-    ")->fetchAll(PDO::FETCH_ASSOC);
-}
 
 ?>
 <!DOCTYPE html>
@@ -2079,10 +1308,11 @@ if ($canViewPurchaseFinancials) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Purchase &amp; Payables | Katunggan Cove Resort</title>
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
 </head>
@@ -2096,8 +1326,8 @@ if ($canViewPurchaseFinancials) {
         <div class="print-header" style="display: none;">
             <div class="print-brand">
                 <h2>KATUNGGAN COVE RESORT</h2>
-                <h1>Purchase Orders &amp; Supplier Payables Report</h1>
-                <p>Procurement Orders, Fulfillment Status &amp; Vendor Commitments</p>
+                <h1>Purchase Orders Report</h1>
+                <p>Procurement Orders and Fulfillment Status</p>
             </div>
             <div class="print-meta">
                 <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
@@ -2107,31 +1337,9 @@ if ($canViewPurchaseFinancials) {
         <header class="page-header">
             <div>
                 <h1 class="page-title">Purchase Orders &amp; Supplier Payables</h1>
-                <p class="page-description">Create purchase orders, receive physical deliveries, and settle vendor payables with complete traceability.</p>
+                <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
-                <?php if ($canViewPurchaseFinancials): ?>
-                    <div class="action-dropdown-wrap accounting-tools-wrap">
-                        <button type="button" class="btn btn-secondary action-menu-trigger" id="btnAccountingTools" aria-expanded="false" title="Accounting Tools">
-                            Accounting Tools <span class="dropdown-caret">&#9662;</span>
-                        </button>
-                        <div class="action-menu-dropdown accounting-tools-dropdown">
-                            <button type="button" class="action-menu-item" data-open-modal="createInvoiceModal">
-                                Record Supplier Invoice
-                            </button>
-                            <button type="button" class="action-menu-item" data-open-modal="recordPaymentModal">
-                                Record Supplier Payment
-                            </button>
-                            <button type="button" class="action-menu-item" data-open-modal="resolveGrniModal">
-                                Resolve GRNI
-                            </button>
-                            <div class="action-menu-divider"></div>
-                            <button type="button" class="action-menu-item" data-open-modal="reportsModal">
-                                Purchase Reports
-                            </button>
-                        </div>
-                    </div>
-                <?php endif; ?>
                 <?php if ($canCreatePo): ?>
                     <button type="button" class="btn btn-primary" id="openNewPoModal" data-open-modal="createPoModal">+ New PO</button>
                 <?php endif; ?>
@@ -2574,284 +1782,6 @@ if ($canViewPurchaseFinancials) {
 </div>
 
 <!-- ========================================================================= -->
-<!-- SUPPLIER INVOICE MODAL (Option C Multi-PO Matching & Clearing)            -->
-<!-- ========================================================================= -->
-<div class="modal" id="createInvoiceModal" aria-hidden="true">
-    <div class="modal-dialog modal-wide">
-        <form method="POST" action="purchases.php" id="createInvoiceForm" enctype="multipart/form-data">
-            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="create_invoice">
-            <input type="hidden" name="purchase_order_id" id="invPoId" value="">
-
-            <div class="modal-header">
-                <div>
-                    <h2>Record Supplier Invoice (Option C Payables)</h2>
-                    <p>Match received delivery items across POs, clear GRNI liabilities, and recognize accounts payable.</p>
-                </div>
-                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-            </div>
-
-            <div class="modal-body">
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="invSupplierName">Supplier / Store Name</label>
-                        <input type="text" id="invSupplierName" name="supplier_name" placeholder="Supplier / Vendor name">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="invNumField">Supplier Invoice / Sales Invoice # *</label>
-                        <input type="text" id="invNumField" name="invoice_number" required placeholder="e.g. SI-2026-9901">
-                    </div>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="invDateField">Invoice Date *</label>
-                        <input type="date" id="invDateField" name="invoice_date" value="<?= date('Y-m-d') ?>" required>
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="invDueDateField">Due Date</label>
-                        <input type="date" id="invDueDateField" name="due_date">
-                    </div>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="invAmountField">Total Invoiced Amount (₱) *</label>
-                        <input type="number" step="0.01" min="0.01" id="invAmountField" name="amount" required placeholder="0.00">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="invFileField">Invoice Attachment (PDF, JPG, PNG, WEBP &bull; Max 5MB)</label>
-                        <input type="file" id="invFileField" name="invoice_file" accept=".pdf,.jpg,.jpeg,.png,.webp">
-                    </div>
-                </div>
-
-                <div style="margin-bottom: 14px; padding: 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 7px;">
-                    <label style="display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; margin: 0;">
-                        <input type="checkbox" id="unreceivedFlagCheckbox" name="is_unreceived_flagged" value="1">
-                        <span>Flag as "Unreceived Goods — Pending Verification"</span>
-                    </label>
-                    <div style="font-size: 12px; color: #64748b; margin-top: 4px;">
-                        Check this if the supplier issued an invoice for goods that have not yet arrived or been verified at receiving. No inventory stock will be added until physical delivery is recorded.
-                    </div>
-                </div>
-
-                <div id="matchingItemsSection">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                        <h3 style="font-size: 14px; margin: 0; color: var(--primary);">Match Unbilled Received Items (Multi-PO Selection)</h3>
-                        <span style="font-size: 12px; color: #64748b;">Select delivery receipts covered by this invoice</span>
-                    </div>
-
-                    <div class="table-wrap" style="max-height: 220px; overflow-y: auto;">
-                        <table class="data-table" id="unbilledMatchTable">
-                            <thead>
-                                <tr>
-                                    <th style="width: 5%; text-align: center;">Match</th>
-                                    <th style="width: 25%;">Item Name</th>
-                                    <th style="width: 20%;">Receipt / PO Ref</th>
-                                    <th style="width: 15%; text-align: center;">Unbilled Qty</th>
-                                    <th style="width: 15%; text-align: right;">GRNI Value (₱)</th>
-                                    <th style="width: 20%; text-align: right;">Billed Amount (₱)</th>
-                                </tr>
-                            </thead>
-                            <tbody id="unbilledMatchBody">
-                                <tr><td colspan="6" class="empty-state">Loading unbilled receipt items...</td></tr>
-                            </tbody>
-                        </table>
-                    </div>
-
-                    <!-- Matching Reconciliation Bar -->
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding: 10px; background: #f1f5f9; border-radius: 6px; font-size: 13px;">
-                        <div>Total GRNI Cleared: <strong id="summaryGrniCleared">₱0.00</strong></div>
-                        <div>Total Invoiced: <strong id="summaryInvoiceAmount">₱0.00</strong></div>
-                        <div>Price Variance: <strong id="summaryVariance" style="color: #0284c7;">₱0.00</strong></div>
-                    </div>
-                </div>
-
-                <div class="filter-field" style="margin-top: 12px;">
-                    <label for="invRemarksField">Remarks</label>
-                    <input type="text" id="invRemarksField" name="remarks" placeholder="Optional notes">
-                </div>
-            </div>
-
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Save &amp; Post Invoice</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ========================================================================= -->
-<!-- RESOLVE GRNI MODAL (Section 8 Option C GRNI Resolution)                   -->
-<!-- ========================================================================= -->
-<div class="modal" id="resolveGrniModal" aria-hidden="true">
-    <div class="modal-dialog">
-        <form method="POST" action="purchases.php" id="resolveGrniForm">
-            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="resolve_grni">
-
-            <div class="modal-header">
-                <div>
-                    <h2>Resolve Unbilled GRNI Receipt</h2>
-                    <p>Clear unbilled receipts without an official invoice (e.g. wet market cash purchases or write-offs).</p>
-                </div>
-                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-            </div>
-
-            <div class="modal-body">
-                <div class="filter-field" style="margin-bottom: 12px;">
-                    <label for="grniReceiptSelect">Select Unbilled Stock Receipt *</label>
-                    <select id="grniReceiptSelect" name="receipt_id" required>
-                        <option value="">— Select Receipt to Resolve —</option>
-                        <?php foreach ($unbilledReceipts as $ur): ?>
-                            <option value="<?= (int)$ur['id'] ?>" data-balance="<?= (float)$ur['unbilled_balance'] ?>">
-                                <?= pi_h($ur['receipt_reference']) ?> · <?= pi_h($ur['supplier_name'] ?: 'Market') ?> · Balance: <?= pi_money($ur['unbilled_balance']) ?> (<?= pi_date($ur['receipt_date']) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="grniAmountCleared">Amount to Clear (₱) *</label>
-                        <input type="number" step="0.01" min="0.01" id="grniAmountCleared" name="amount_cleared" required placeholder="0.00">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="grniResolutionDate">Resolution Date *</label>
-                        <input type="date" id="grniResolutionDate" name="resolution_date" value="<?= date('Y-m-d') ?>" required>
-                    </div>
-                </div>
-
-                <div class="filter-field" style="margin-bottom: 12px;">
-                    <label for="grniResType">Resolution Type *</label>
-                    <select id="grniResType" name="resolution_type" required>
-                        <option value="Direct Cash Payment">Direct Cash Payment (Paid from Petty Cash / Operating Cash)</option>
-                        <option value="Operating Expense Write-Off">Operating Expense Write-Off</option>
-                        <option value="Inventory Cost Adjustment">Inventory Cost Adjustment</option>
-                        <option value="Supplier Credit / Discard">Supplier Credit / Discard</option>
-                    </select>
-                </div>
-
-                <div class="filter-field" style="margin-bottom: 12px;">
-                    <label for="grniOffsetAccount">Offset Account *</label>
-                    <select id="grniOffsetAccount" name="offset_account_id" required>
-                        <option value="">— Select Offset Account —</option>
-                        <?php foreach ($offsetAccounts as $acc): ?>
-                            <option value="<?= (int)$acc['id'] ?>" <?= $acc['account_code'] === '1000' ? 'selected' : '' ?>>
-                                <?= pi_h($acc['account_code']) ?> &bull; <?= pi_h($acc['account_name']) ?> (<?= pi_h($acc['account_type']) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-
-                <div class="filter-field">
-                    <label for="grniReason">Reason / Explanation *</label>
-                    <textarea id="grniReason" name="reason" rows="2" required placeholder="e.g. Wet market vegetable delivery paid directly with cash from front desk petty cash float."></textarea>
-                </div>
-            </div>
-
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Confirm GRNI Resolution</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ========================================================================= -->
-<!-- RECORD PAYMENT MODAL (Section 10)                                         -->
-<!-- ========================================================================= -->
-<div class="modal" id="recordPaymentModal" aria-hidden="true">
-    <div class="modal-dialog">
-        <form method="POST" action="purchases.php" id="recordPaymentForm">
-            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="record_payment">
-            <input type="hidden" name="invoice_id" id="payInvoiceId" value="">
-
-            <div class="modal-header">
-                <div>
-                    <h2>Record Supplier Payment</h2>
-                    <p>Settle vendor payables via Check, Cash, Bank Transfer, or Online.</p>
-                </div>
-                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-            </div>
-
-            <div class="modal-body">
-                <div class="filter-field" id="payInvoiceSelectWrap" style="margin-bottom: 12px;">
-                    <label for="payInvoiceSelect">Select Supplier Invoice to Settle *</label>
-                    <select id="payInvoiceSelect" class="form-select" style="width: 100%;">
-                        <option value="">-- Choose an outstanding invoice --</option>
-                        <?php if (!empty($unpaidInvoices)): ?>
-                            <?php foreach ($unpaidInvoices as $uInv): ?>
-                                <option value="<?= (int)$uInv['id'] ?>"
-                                        data-inv-number="<?= pi_h($uInv['invoice_number']) ?>"
-                                        data-balance="<?= (float)$uInv['outstanding_balance'] ?>"
-                                        data-supplier="<?= pi_h($uInv['display_supplier']) ?>"
-                                        data-amount="<?= (float)$uInv['amount'] ?>">
-                                    <?= pi_h($uInv['invoice_number']) ?> &bull; <?= pi_h($uInv['display_supplier']) ?> (Bal: <?= pi_money($uInv['outstanding_balance']) ?>)
-                                </option>
-                            <?php endforeach; ?>
-                        <?php else: ?>
-                            <option value="" disabled>No outstanding unpaid invoices found</option>
-                        <?php endif; ?>
-                    </select>
-                </div>
-
-                <div class="notice notice-info" style="margin-bottom: 12px;">
-                    <div>Invoice: <strong id="payInvoiceDisplay">-</strong></div>
-                    <div>Outstanding Payable Balance: <strong id="payBalanceDisplay" style="color: #b91c1c;">₱0.00</strong></div>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="payAmount">Payment Amount (₱) *</label>
-                        <input type="number" step="0.01" min="0.01" id="payAmount" name="amount" required placeholder="0.00">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="payMethod">Payment Method *</label>
-                        <select id="payMethod" name="payment_method" required>
-                            <option value="Check">Check</option>
-                            <option value="Bank Transfer">Bank Transfer</option>
-                            <option value="Cash">Cash</option>
-                            <option value="Online">Online / e-Wallet</option>
-                            <option value="Card">Card</option>
-                            <option value="Other">Other</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div class="form-grid-2" style="margin-bottom: 12px;">
-                    <div class="filter-field">
-                        <label for="payRef">Payment Reference / OR # / Check #</label>
-                        <input type="text" id="payRef" name="payment_reference" placeholder="Auto-generated if empty">
-                    </div>
-
-                    <div class="filter-field">
-                        <label for="payDate">Payment Date *</label>
-                        <input type="date" id="payDate" name="payment_date" value="<?= date('Y-m-d') ?>" required>
-                    </div>
-                </div>
-
-                <div class="filter-field">
-                    <label for="payRemarks">Remarks</label>
-                    <input type="text" id="payRemarks" name="remarks" placeholder="Optional disbursement notes">
-                </div>
-            </div>
-
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Confirm Disbursement</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ========================================================================= -->
 <!-- PO DETAILS MODAL                                                          -->
 <!-- ========================================================================= -->
 <div class="modal" id="poDetailsModal" aria-hidden="true">
@@ -2873,78 +1803,6 @@ if ($canViewPurchaseFinancials) {
         </div>
     </div>
 </div>
-
-<!-- ========================================================================= -->
-<!-- SECTION 14: PURCHASE & PAYABLES REPORTS MODAL                             -->
-<!-- ========================================================================= -->
-<?php if ($canViewPurchaseFinancials): ?>
-<div class="modal" id="reportsModal" aria-hidden="true">
-    <div class="modal-dialog modal-wide">
-        <div class="modal-header">
-            <div>
-                <h2>Procurement &amp; Payables Reports</h2>
-                <p>Generate professional reports with print and CSV export.</p>
-            </div>
-            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-        </div>
-
-        <div class="modal-body">
-            <div class="report-filters">
-                <div class="filter-field">
-                    <label for="repType">Report Type</label>
-                    <select id="repType">
-                        <option value="orders">Purchase Orders Summary</option>
-                        <option value="payables">Supplier Invoices &amp; Payables</option>
-                    </select>
-                </div>
-                <div class="filter-field">
-                    <label for="repDateFrom">From Date</label>
-                    <input type="date" id="repDateFrom">
-                </div>
-                <div class="filter-field">
-                    <label for="repDateTo">To Date</label>
-                    <input type="date" id="repDateTo">
-                </div>
-                <div class="filter-field">
-                    <label for="repStatus">Status</label>
-                    <select id="repStatus">
-                        <option value="All">All Statuses</option>
-                        <option value="Pending">Pending</option>
-                        <option value="Partially Received">Partially Received</option>
-                        <option value="Received">Received</option>
-                        <option value="Cancelled">Cancelled</option>
-                    </select>
-                </div>
-                <button type="button" class="btn btn-primary" id="btnGenPurchaseReport">Generate</button>
-                <button type="button" class="btn btn-secondary" id="btnExportPurchaseCsv">Export CSV</button>
-                <button type="button" class="btn btn-secondary" id="btnPrintPurchaseReport">Print</button>
-            </div>
-
-            <div class="table-wrap">
-                <table class="data-table" id="purchaseReportTable">
-                    <thead id="purchaseReportHead">
-                        <tr>
-                            <th>PO #</th>
-                            <th>Order Date</th>
-                            <th>Supplier / Store</th>
-                            <th>Status</th>
-                            <th class="numeric">Items Count</th>
-                            <th class="numeric">Total Amount (₱)</th>
-                        </tr>
-                    </thead>
-                    <tbody id="purchaseReportBody">
-                        <tr><td colspan="6" class="empty-state">Click Generate to run report.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
-        </div>
-    </div>
-</div>
-<?php endif; ?>
 
 <!-- Template for Dynamic PO Item Line Row in JavaScript -->
 <template id="poRowTemplate">

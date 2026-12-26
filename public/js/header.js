@@ -2,9 +2,43 @@ document.addEventListener('DOMContentLoaded', function () {
     const sidebarToggle = document.getElementById('sidebarToggle');
     const sidebar = document.getElementById('appSidebar');
     const sidebarBackdrop = document.getElementById('sidebarBackdrop');
+    const sidebarToggleHome = sidebarToggle?.parentElement;
+    const mobileToggleSlot = document.getElementById('sidebarToggleMobileSlot');
     const mobileSidebarQuery = window.matchMedia('(max-width: 1024px)');
+    const sidebarUserId = sidebarToggle?.dataset.userId;
+    const sidebarStorageKey = sidebarUserId ? 'katunggan-sidebar-collapsed-' + sidebarUserId : null;
+
+    function readDesktopSidebarPreference() {
+        if (!sidebarStorageKey) return false;
+        try {
+            return window.localStorage.getItem(sidebarStorageKey) === 'true';
+        } catch (error) {
+            console.warn('Unable to read the saved sidebar preference.', error);
+            return false;
+        }
+    }
+
+    function applyDesktopSidebarPreference(collapsed, persist) {
+        document.body.classList.toggle('sidebar-collapsed', collapsed);
+        sidebarToggle?.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        sidebarToggle?.setAttribute('aria-label', collapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar');
+        if (persist && sidebarStorageKey) {
+            try {
+                window.localStorage.setItem(sidebarStorageKey, collapsed ? 'true' : 'false');
+            } catch (error) {
+                console.warn('Unable to save the sidebar preference.', error);
+            }
+        }
+    }
 
     if (sidebarToggle && sidebar && sidebarBackdrop) {
+        function positionSidebarToggle(isMobile) {
+            const target = isMobile ? mobileToggleSlot : sidebarToggleHome;
+            if (target && sidebarToggle.parentElement !== target) {
+                target.appendChild(sidebarToggle);
+            }
+        }
+
         function setSidebarOpen(open, returnFocus) {
             const shouldOpen = open && mobileSidebarQuery.matches;
             sidebar.classList.toggle('is-open', shouldOpen);
@@ -21,8 +55,19 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         }
 
+        positionSidebarToggle(mobileSidebarQuery.matches);
+        if (mobileSidebarQuery.matches) {
+            setSidebarOpen(false);
+        } else {
+            applyDesktopSidebarPreference(readDesktopSidebarPreference(), false);
+        }
+
         sidebarToggle.addEventListener('click', function () {
-            setSidebarOpen(sidebarToggle.getAttribute('aria-expanded') !== 'true');
+            if (mobileSidebarQuery.matches) {
+                setSidebarOpen(sidebarToggle.getAttribute('aria-expanded') !== 'true');
+                return;
+            }
+            applyDesktopSidebarPreference(!document.body.classList.contains('sidebar-collapsed'), true);
         });
         sidebarBackdrop.addEventListener('click', function () {
             setSidebarOpen(false, true);
@@ -37,13 +82,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 setSidebarOpen(false, true);
             }
         });
-        const closeOnDesktop = function (event) {
-            if (!event.matches) setSidebarOpen(false);
+        const handleBreakpointChange = function (event) {
+            setSidebarOpen(false);
+            positionSidebarToggle(event.matches);
+            if (event.matches) {
+                document.body.classList.remove('sidebar-collapsed');
+            } else {
+                applyDesktopSidebarPreference(readDesktopSidebarPreference(), false);
+            }
         };
         if (typeof mobileSidebarQuery.addEventListener === 'function') {
-            mobileSidebarQuery.addEventListener('change', closeOnDesktop);
+            mobileSidebarQuery.addEventListener('change', handleBreakpointChange);
         } else {
-            mobileSidebarQuery.addListener(closeOnDesktop);
+            mobileSidebarQuery.addListener(handleBreakpointChange);
         }
     }
 

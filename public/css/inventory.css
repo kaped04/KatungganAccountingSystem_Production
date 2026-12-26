@@ -247,6 +247,7 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 
 #inventoryTable.inventory-catalog-table .col-actions {
     width: 16% !important;
+    padding-right: 18px !important;
     text-align: right !important;
 }
 
@@ -268,7 +269,19 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-actions {
     width: 16% !important;
+    padding-right: 18px !important;
     text-align: right !important;
+}
+
+#inventoryTable.inventory-catalog-table thead th.inventory-select-column,
+#inventoryTable.inventory-catalog-table tbody td.inventory-select-column {
+    text-align: center !important;
+    vertical-align: middle !important;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-select-column input[type="checkbox"] {
+    display: block;
+    margin: 0 auto;
 }
 
 #inventoryTable .item-name-link {
@@ -661,6 +674,61 @@ td.table-actions {
     word-break: break-word;
 }
 
+#importPreviewModal .modal-dialog {
+    display: flex;
+    width: min(1100px, calc(100vw - 32px));
+    max-width: 1100px;
+    max-height: calc(100vh - 32px);
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#importPreviewModal .modal-header,
+#importPreviewModal .modal-footer {
+    flex: 0 0 auto;
+}
+
+#importPreviewModal .modal-body {
+    min-height: 0;
+    overflow: auto;
+}
+
+#importPreviewModal .import-preview-error,
+#importPreviewModal .import-preview-notice {
+    margin: 0 0 14px;
+}
+
+#importPreviewModal .import-preview-table-wrap {
+    max-height: min(56vh, 560px);
+    overflow: auto;
+    border: 1px solid #e2e8f0;
+}
+
+#importPreviewModal .import-preview-table {
+    min-width: 1080px;
+    margin: 0;
+}
+
+#importPreviewModal .import-preview-table th,
+#importPreviewModal .import-preview-table td {
+    padding: 10px 12px;
+    vertical-align: middle;
+}
+
+#importPreviewModal .import-preview-row-rejected {
+    background: #fff7f7;
+    color: #7f1d1d;
+}
+
+#importPreviewModal .import-preview-row-rejected td:last-child {
+    min-width: 260px;
+}
+
+#importPreviewModal .modal-footer form {
+    display: inline-flex;
+    margin: 0;
+}
+
 @media (max-width: 540px) {
     #deleteItemModal {
         padding: 12px;
@@ -675,6 +743,19 @@ td.table-actions {
 
     .delete-item-list {
         max-height: min(160px, 25vh);
+    }
+
+    #importPreviewModal {
+        padding: 12px;
+    }
+
+    #importPreviewModal .modal-dialog {
+        width: 100%;
+        max-height: calc(100vh - 24px);
+    }
+
+    #importPreviewModal .modal-footer {
+        flex-wrap: wrap;
     }
 }
 

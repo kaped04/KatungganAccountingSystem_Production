@@ -103,7 +103,7 @@ function pi_check_item_duplicate(PDO $pdo, string $name, ?string $code = null, ?
 {
     $trimmedName = trim($name);
     $params = [':name' => $trimmedName];
-    $sql = "SELECT id, item_code, name, category, unit, reorder_level FROM inventory_items WHERE active = 1 AND LOWER(TRIM(name)) = LOWER(:name)";
+    $sql = "SELECT id, item_code, name, category, unit, reorder_level, active FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(:name)";
     if ($excludeId) {
         $sql .= " AND id != :exId";
         $params[':exId'] = $excludeId;
@@ -135,7 +135,7 @@ function pi_check_item_duplicate(PDO $pdo, string $name, ?string $code = null, ?
     // Code match check
     $codeMatch = null;
     if (!empty($code)) {
-        $cSql = "SELECT id, item_code, name FROM inventory_items WHERE item_code = :c";
+        $cSql = "SELECT id, item_code, name, active FROM inventory_items WHERE LOWER(TRIM(item_code)) = LOWER(:c)";
         $cParams = [':c' => trim($code)];
         if ($excludeId) {
             $cSql .= " AND id != :exId";
@@ -334,6 +334,24 @@ function pi_record_stock_movement(
     ?int $expenseAccountId = null,
     ?int $journalEntryId = null
 ): int {
+    if (!$pdo->inTransaction()) {
+        throw new LogicException('Stock movements must be recorded inside a database transaction.');
+    }
+
+    $itemLock = $pdo->prepare('SELECT id FROM inventory_items WHERE id = ? FOR UPDATE');
+    $itemLock->execute([$itemId]);
+    if ($itemLock->fetchColumn() === false) {
+        throw new RuntimeException('The inventory item no longer exists.');
+    }
+    if (
+        !is_finite($qtyAdded)
+        || !is_finite($qtyRemoved)
+        || $qtyAdded < 0
+        || $qtyRemoved < 0
+    ) {
+        throw new InvalidArgumentException('Stock movement quantities must be finite and non-negative.');
+    }
+
     if ($actor === null) {
         $user = pi_current_user();
         $actor = "{$user['name']} [{$user['role']}]";
@@ -342,13 +360,11 @@ function pi_record_stock_movement(
     // 1. Calculate current balance before this movement
     $currentStock = pi_get_current_stock($pdo, $itemId);
 
-    // 2. Validate that stock out does not exceed current stock unless an authorized adjustment
-    if (in_array($movementType, ['Stock Out', 'stock_out'], true) && $qtyRemoved > $currentStock) {
-        throw new RuntimeException("Insufficient stock. Requested to deduct " . pi_qty($qtyRemoved) . ", but only " . pi_qty($currentStock) . " is available in inventory.");
-    }
-
     // 3. Resulting stock
     $resultingStock = $currentStock + $qtyAdded - $qtyRemoved;
+    if ($resultingStock < -0.0001) {
+        throw new RuntimeException("Insufficient stock. Requested to deduct " . pi_qty($qtyRemoved) . ", but only " . pi_qty($currentStock) . " is available in inventory.");
+    }
 
     // 4. Resolve costs and glStatus if stock out
     if (in_array($movementType, ['Stock Out', 'stock_out'], true)) {

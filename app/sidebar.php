@@ -5,6 +5,17 @@ require_once __DIR__ . '/permissions.php';
 $currentPage = basename($_SERVER['PHP_SELF']);
 $currentTab = str_replace('_', '-', trim((string)($_GET['tab'] ?? '')));
 $sidebarUser = isset($pdo) ? auth_current_user($pdo) : null;
+$sidebarIsItSuperAdmin = $sidebarUser !== null && auth_is_it_super_admin($pdo, $sidebarUser);
+$sidebarIsTinManager = $sidebarUser !== null && auth_is_tin_manager($sidebarUser);
+$sidebarCanAccessSettings = $sidebarUser !== null
+    && (
+        $sidebarIsItSuperAdmin
+        || $sidebarIsTinManager
+        || (strcasecmp((string)$sidebarUser['role'], 'Admin') === 0
+            && auth_user_can($pdo, 'Settings', 'view')
+            && auth_user_can($pdo, 'User Accounts', 'view'))
+    );
+$sidebarCanAccessBackups = $sidebarIsItSuperAdmin || $sidebarIsTinManager;
 
 $icons = [
     'waves' => '<path d="M2 6c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 12c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 18c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/>',
@@ -23,6 +34,7 @@ $icons = [
 $menuItems = [
     [
         'label' => 'Dashboard',
+        'section' => 'General',
         'icon' => 'layout-dashboard',
         'url' => 'index.php',
         'file' => 'index.php',
@@ -31,6 +43,7 @@ $menuItems = [
     ],
     [
         'label' => 'Collections & Revenue',
+        'section' => 'Operations',
         'icon' => 'wallet',
         'url' => 'collections.php',
         'file' => 'collections.php',
@@ -39,7 +52,17 @@ $menuItems = [
         'alternate' => 'Daily Sales / Shift Summary'
     ],
     [
+        'label' => 'Expenses',
+        'section' => 'Operations',
+        'icon' => 'receipt',
+        'url' => 'expenses.php',
+        'file' => 'expenses.php',
+        'module' => 'Expenses',
+        'permission' => 'view'
+    ],
+    [
         'label' => 'Purchase & Payables',
+        'section' => 'Inventory & Purchasing',
         'icon' => 'shopping-cart',
         'url' => 'purchases.php',
         'file' => 'purchases.php',
@@ -48,6 +71,7 @@ $menuItems = [
     ],
     [
         'label' => 'Inventory',
+        'section' => 'Inventory & Purchasing',
         'icon' => 'package',
         'url' => 'inventory.php',
         'file' => 'inventory.php',
@@ -55,15 +79,8 @@ $menuItems = [
         'permission' => 'view'
     ],
     [
-        'label' => 'Expenses',
-        'icon' => 'receipt',
-        'url' => 'expenses.php',
-        'file' => 'expenses.php',
-        'module' => 'Expenses',
-        'permission' => 'view'
-    ],
-    [
         'label' => 'Accounting',
+        'section' => 'Accounting',
         'icon' => 'book-open',
         'url' => 'general_ledger.php?tab=general-ledger',
         'file' => 'general_ledger.php',
@@ -71,10 +88,22 @@ $menuItems = [
         'module' => 'General Ledger',
         'permission' => 'view',
         'alternate' => 'Chart of Accounts',
-        'exclude_tabs' => ['financial-reports']
+        'exclude_tabs' => ['financial-reports', 'posting-mappings']
+    ],
+    [
+        'label' => 'Posting Mappings',
+        'section' => 'Accounting',
+        'icon' => 'settings',
+        'url' => 'general_ledger.php?tab=posting-mappings',
+        'file' => 'general_ledger.php',
+        'module' => 'General Ledger',
+        'permission' => 'manage_mappings',
+        'active_tab' => 'posting-mappings',
+        'it_only' => true
     ],
     [
         'label' => 'Financial Reports',
+        'section' => 'Accounting',
         'icon' => 'file-chart',
         'url' => 'general_ledger.php?tab=financial-reports',
         'file' => 'general_ledger.php',
@@ -87,21 +116,37 @@ $menuItems = [
 
 <aside class="sidebar" id="appSidebar" aria-label="Primary navigation">
     <div class="sidebar-brand">
-        <div class="sidebar-logo">
-            <img src="asset/logo/logo.png" alt="Katunggan Cove Resort logo">
-        </div>
+        <div class="sidebar-brand-copy">
+            <div class="sidebar-logo">
+                <img src="asset/logo/logo.png" alt="Katunggan Cove Resort logo">
+            </div>
 
-        <div class="sidebar-brand-text">
-            <h2>KATUNGGAN</h2>
-            <span>Accounting Management</span>
+            <div class="sidebar-brand-text">
+                <h2>KATUNGGAN</h2>
+                <span>Accounting Management</span>
+            </div>
         </div>
+        <button type="button" class="sidebar-toggle" id="sidebarToggle" data-user-id="<?= (int)($sidebarUser['id'] ?? 0) ?>" aria-label="Collapse navigation sidebar" aria-controls="appSidebar" aria-expanded="true">
+            <svg class="sidebar-toggle-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path class="sidebar-chevron-expanded" d="m15 18-6-6 6-6" />
+                <path class="sidebar-chevron-expanded" d="m21 18-6-6 6-6" />
+                <path class="sidebar-chevron-collapsed" d="m9 18 6-6-6-6" />
+                <path class="sidebar-chevron-collapsed" d="m3 18 6-6-6-6" />
+            </svg>
+            <svg class="sidebar-toggle-menu" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M4 6h16M4 12h16M4 18h16"></path>
+            </svg>
+            <svg class="sidebar-toggle-close" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="m18 6-12 12M6 6l12 12"></path>
+            </svg>
+        </button>
     </div>
 
     <nav class="sidebar-navigation" aria-label="Main navigation">
-        <p class="sidebar-section-title">MAIN MENU</p>
-
+        <?php $renderedSection = null; ?>
         <?php foreach ($menuItems as $item): ?>
             <?php
+            if (!empty($item['it_only']) && !$sidebarIsItSuperAdmin) continue;
             $canView = $sidebarUser !== null && auth_user_can($pdo, $item['module'], $item['permission']);
             if (!$canView && !empty($item['alternate']) && $sidebarUser !== null) {
                 if (is_array($item['alternate'])) {
@@ -116,6 +161,14 @@ $menuItems = [
                 }
             }
             if (!$canView) continue;
+            $section = (string)($item['section'] ?? 'General');
+            if ($renderedSection !== $section) {
+                if ($renderedSection !== null): ?>
+                    <div class="sidebar-divider" aria-hidden="true"></div>
+                <?php endif; ?>
+                <p class="sidebar-section-title"><?= htmlspecialchars($section, ENT_QUOTES, 'UTF-8') ?></p>
+                <?php $renderedSection = $section;
+            }
             $isActive = !empty($item['related_files'])
                 ? in_array($currentPage, $item['related_files'], true)
                 : ($item['file'] !== '' && $currentPage === $item['file']);
@@ -135,6 +188,7 @@ $menuItems = [
             <a
                 href="<?= htmlspecialchars($item['url']) ?>"
                 class="sidebar-link <?= $isActive ? 'active' : '' ?>"
+                title="<?= htmlspecialchars($item['label'], ENT_QUOTES, 'UTF-8') ?>"
                 <?= $item['url'] === '#' ? 'aria-disabled="true"' : '' ?>
             >
                 <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons[$item['icon']] ?></svg>
@@ -142,15 +196,21 @@ $menuItems = [
             </a>
         <?php endforeach; ?>
 
-        <p class="sidebar-section-title system-title">SYSTEM</p>
-
-        <?php if ($sidebarUser !== null && strcasecmp((string)$sidebarUser['role'], 'Admin') === 0 && auth_user_can($pdo, 'Settings', 'view') && auth_user_can($pdo, 'User Accounts', 'view')): ?>
-            <a href="settings.php" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>">
+        <?php if ($sidebarCanAccessSettings): ?>
+            <?php if ($renderedSection !== null): ?>
+                <div class="sidebar-divider" aria-hidden="true"></div>
+            <?php endif; ?>
+            <p class="sidebar-section-title">Management</p>
+            <a href="settings.php" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>" title="<?= htmlspecialchars($sidebarIsItSuperAdmin ? 'IT Settings' : ($sidebarIsTinManager ? 'Settings & Security' : 'Settings & User Accounts'), ENT_QUOTES, 'UTF-8') ?>">
                 <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
-                <span>Settings & User Accounts</span>
+                <span><?= $sidebarIsTinManager ? 'Settings & Security' : ($sidebarIsItSuperAdmin ? 'IT Settings' : 'Settings & User Accounts') ?></span>
             </a>
         <?php elseif ($sidebarUser !== null): ?>
-            <a href="settings.php#section-profile" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>">
+            <?php if ($renderedSection !== null): ?>
+                <div class="sidebar-divider" aria-hidden="true"></div>
+            <?php endif; ?>
+            <p class="sidebar-section-title">Account</p>
+            <a href="settings.php#section-profile" class="sidebar-link <?= $currentPage === 'settings.php' ? 'active' : '' ?>" title="My Profile">
                 <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['settings'] ?></svg>
                 <span>My Profile</span>
             </a>
@@ -158,13 +218,13 @@ $menuItems = [
     </nav>
 
     <div class="sidebar-footer">
-        <button type="button" class="sidebar-link save-quit-link" id="openSaveQuitModal">
+        <button type="button" class="sidebar-link save-quit-link" id="openSaveQuitModal" title="Save &amp; Quit">
             <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
             <span>Save &amp; Quit</span>
         </button>
         <form method="post" action="logout.php" id="logoutForm">
             <input type="hidden" name="_auth_csrf" value="<?= htmlspecialchars(auth_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
-            <button type="button" class="sidebar-link logout-link" id="openLogoutConfirm">
+            <button type="button" class="sidebar-link logout-link" id="openLogoutConfirm" title="Logout">
                 <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><?= $icons['log-out'] ?></svg>
                 <span>Logout</span>
             </button>
@@ -190,6 +250,7 @@ $menuItems = [
                     Choose how you would like to exit the system:
                 </p>
                 <div style="display:flex; flex-direction:column; gap:10px;">
+                    <?php if ($sidebarCanAccessBackups): ?>
                     <button type="button" class="btn btn-primary" id="sqBackupQuit" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                         <div style="text-align:left;">
@@ -204,6 +265,7 @@ $menuItems = [
                             <div style="font-size:12px; opacity:.8; font-weight:400;">Create a backup without logging out.</div>
                         </div>
                     </button>
+                    <?php endif; ?>
                     <button type="button" class="btn btn-secondary" id="sqQuitNoBackup" style="justify-content:flex-start; gap:10px; padding:12px 18px; color:#dc2626;">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
                         <div style="text-align:left;">

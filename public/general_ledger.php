@@ -7,12 +7,12 @@ require_once __DIR__ . '/../app/general_ledger.php';
 require_once __DIR__ . '/../app/pagination.php';
 
 $user = auth_require_login($pdo);
-$isAdmin = strcasecmp((string)$user['role'], 'Admin') === 0;
+$isAdmin = auth_is_business_or_designated_it_admin($pdo, $user);
 
 $canPostGL = auth_user_can($pdo, 'General Ledger', 'post');
 $canReverseGL = auth_user_can($pdo, 'General Ledger', 'reverse');
 $canExportGL = auth_user_can($pdo, 'General Ledger', 'export');
-$canManageMappings = auth_user_can($pdo, 'General Ledger', 'manage_mappings');
+$canManageMappings = auth_is_it_super_admin($pdo, $user);
 $canAddGL = auth_user_can($pdo, 'General Ledger', 'add');
 
 $canViewGL = auth_user_can($pdo, 'General Ledger', 'view');
@@ -34,7 +34,11 @@ $error = '';
 
 // Determine current slider tab
 $rawTab = trim((string)($_GET['tab'] ?? 'general-ledger'));
-$currentTab = match($rawTab) {
+$isPostingMappingsTab = $rawTab === 'posting-mappings';
+if ($isPostingMappingsTab && !$canManageMappings) {
+    auth_deny_access($pdo, 'Access denied. Posting Mappings is restricted to the IT Super Admin.');
+}
+$currentTab = $isPostingMappingsTab ? 'general-ledger' : match($rawTab) {
     'financial_reports', 'financial-reports' => 'financial-reports',
     'chart_of_accounts', 'chart-of-accounts' => 'chart-of-accounts',
     default => 'general-ledger'
@@ -70,9 +74,11 @@ try {
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         auth_verify_csrf();
         $action = (string)($_POST['action'] ?? '');
+        if ($action === 'save_mapping' && !$canManageMappings) {
+            auth_deny_access($pdo, 'Access denied. Posting Mappings is restricted to the IT Super Admin.');
+        }
         if (in_array($action, ['post_source', 'reverse', 'save_mapping', 'add_account', 'edit_account'], true) && !$isAdmin) {
-            http_response_code(403);
-            exit('Only an Administrator may modify accounting configuration or post/reverse journal entries.');
+            auth_deny_access($pdo, 'Only an Administrator may modify accounting configuration or post/reverse journal entries.');
         }
 
         if ($action === 'create_manual_entry') {
@@ -182,9 +188,10 @@ try {
                 'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],
                 'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
             ];
-            $existingMap = $pdo->prepare('SELECT id FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
+            $existingMap = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
             $existingMap->execute([$module,$category,$role]);
-            $mappingId = $existingMap->fetchColumn();
+            $existingMapRow = $existingMap->fetch(PDO::FETCH_ASSOC) ?: null;
+            $mappingId = $existingMapRow['id'] ?? false;
             $isBankVoucherMap = $module === 'Expenses Payment'
                 && $role === 'ASSET'
                 && preg_match('/^Check Voucher - .{1,80}$/u', $category) === 1;
@@ -197,13 +204,32 @@ try {
             if (!$isPaymentMap && !$validSourceMap) throw new RuntimeException('This accounting mapping is not supported.');
 
             if ($accountId === 0) {
-                if ($mappingId !== false) {
-                    $pdo->beginTransaction();
-                    $pdo->prepare('UPDATE accounting_category_mappings SET is_active=0 WHERE id=?')->execute([(int)$mappingId]);
-                    if (function_exists('pi_audit')) pi_audit($pdo,'Disable Accounting Mapping','accounting_category_mappings',(int)$mappingId,['module'=>$module,'category'=>$category,'role'=>$role],gl_actor($user));
-                    $pdo->commit();
+                $pdo->beginTransaction();
+                $mappingLock = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=? FOR UPDATE');
+                $mappingLock->execute([$module,$category,$role]);
+                $mappingBefore = $mappingLock->fetch(PDO::FETCH_ASSOC) ?: null;
+                if ($mappingBefore !== null && (int)$mappingBefore['is_active'] === 1) {
+                    $pdo->prepare('UPDATE accounting_category_mappings SET is_active=0 WHERE id=?')->execute([(int)$mappingBefore['id']]);
+                    gl_audit_mapping_change($pdo, $user, 'Deactivate Accounting Mapping', (int)$mappingBefore['id'], [
+                        'module' => $module,
+                        'category' => $category,
+                        'role' => $role,
+                        'before' => [
+                            'account_id' => (int)$mappingBefore['account_id'],
+                            'is_active' => 1,
+                            'description' => $mappingBefore['description'],
+                        ],
+                        'after' => [
+                            'account_id' => (int)$mappingBefore['account_id'],
+                            'is_active' => 0,
+                            'description' => $mappingBefore['description'],
+                        ],
+                    ]);
+                    $message = 'Mapping disabled. New source entries using it will remain Draft until restored.';
+                } else {
+                    $message = 'Mapping is already disabled or not configured.';
                 }
-                $message = 'Mapping disabled. New source entries using it will remain Draft until restored.';
+                $pdo->commit();
             } else {
                 $accountQuery = $pdo->prepare('SELECT account_type,report_group,is_active FROM chart_of_accounts WHERE id=?');
                 $accountQuery->execute([$accountId]);
@@ -216,12 +242,42 @@ try {
 
                 $pdo->beginTransaction();
                 $description = $isPaymentMap ? 'Payment method mapping' : null;
+                $mappingLock = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=? FOR UPDATE');
+                $mappingLock->execute([$module,$category,$role]);
+                $mappingBefore = $mappingLock->fetch(PDO::FETCH_ASSOC) ?: null;
                 $save = $pdo->prepare('INSERT INTO accounting_category_mappings(module_name,transaction_category,account_role,account_id,description,is_active) VALUES(?,?,?,?,?,1) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id),description=COALESCE(VALUES(description),description),is_active=1');
                 $save->execute([$module,$category,$role,$accountId,$description]);
                 $savedMap = $pdo->prepare('SELECT id FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
                 $savedMap->execute([$module,$category,$role]);
                 $savedMapId = (int)$savedMap->fetchColumn();
-                if (function_exists('pi_audit')) pi_audit($pdo,'Update Accounting Mapping','accounting_category_mappings',$savedMapId,['module'=>$module,'category'=>$category,'role'=>$role,'account_id'=>$accountId],gl_actor($user));
+                if ($savedMapId <= 0) throw new RuntimeException('The posting mapping could not be saved.');
+                $descriptionAfter = $description ?? (string)($mappingBefore['description'] ?? '');
+                $before = $mappingBefore === null ? null : [
+                    'account_id' => (int)$mappingBefore['account_id'],
+                    'is_active' => (int)$mappingBefore['is_active'],
+                    'description' => $mappingBefore['description'],
+                ];
+                $after = [
+                    'account_id' => $accountId,
+                    'is_active' => 1,
+                    'description' => $descriptionAfter !== '' ? $descriptionAfter : null,
+                ];
+                if ($before !== $after) {
+                    $mappingAction = $mappingBefore === null
+                        ? 'Create Accounting Mapping'
+                        : ((int)$mappingBefore['is_active'] !== 1
+                            ? ((int)$mappingBefore['account_id'] !== $accountId
+                                ? 'Update and Activate Accounting Mapping'
+                                : 'Activate Accounting Mapping')
+                            : 'Update Accounting Mapping');
+                    gl_audit_mapping_change($pdo, $user, $mappingAction, $savedMapId, [
+                        'module' => $module,
+                        'category' => $category,
+                        'role' => $role,
+                        'before' => $before,
+                        'after' => $after,
+                    ]);
+                }
                 $pdo->commit();
                 $message = 'Accounting mapping saved.';
             }
@@ -377,36 +433,47 @@ if (isset($_GET['export']) && $_GET['export'] === 'gl_csv') {
 
 $accounts = $pdo->query('SELECT id,account_code,account_name FROM chart_of_accounts ORDER BY account_code')->fetchAll(PDO::FETCH_ASSOC);
 $activeAccounts = $pdo->query('SELECT id,account_code,account_name,account_type,report_group FROM chart_of_accounts WHERE is_active=1 ORDER BY account_code')->fetchAll(PDO::FETCH_ASSOC);
-$allMappingRows = $pdo->query("SELECT m.*,c.account_code,c.account_name,c.account_type,c.report_group,c.is_active account_active FROM accounting_category_mappings m LEFT JOIN chart_of_accounts c ON c.id=m.account_id WHERE m.module_name IN ('Collections','Expenses','Collections Payment','Expenses Payment') ORDER BY FIELD(m.module_name,'Collections','Expenses','Collections Payment','Expenses Payment'),m.account_role,m.transaction_category")->fetchAll(PDO::FETCH_ASSOC);
-$mappingRows = array_values(array_filter($allMappingRows, static fn($r) => in_array($r['module_name'], ['Collections','Expenses'], true)));
-$configuredMapKeys = [];
-foreach ($allMappingRows as $mr) $configuredMapKeys[$mr['module_name'].'|'.$mr['transaction_category'].'|'.$mr['account_role']] = $mr;
+$mappingRows = [];
 $paymentMappings = [];
-foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
-    foreach ($methods as $method => $role) {
-        $key = $module . '|' . $method . '|' . $role;
+$mappingHistory = [];
+if ($canManageMappings) {
+    $allMappingRows = $pdo->query("SELECT m.*,c.account_code,c.account_name,c.account_type,c.report_group,c.is_active account_active FROM accounting_category_mappings m LEFT JOIN chart_of_accounts c ON c.id=m.account_id WHERE m.module_name IN ('Collections','Expenses','Collections Payment','Expenses Payment') ORDER BY FIELD(m.module_name,'Collections','Expenses','Collections Payment','Expenses Payment'),m.account_role,m.transaction_category")->fetchAll(PDO::FETCH_ASSOC);
+    $mappingRows = array_values(array_filter($allMappingRows, static fn($r) => in_array($r['module_name'], ['Collections','Expenses'], true)));
+    $configuredMapKeys = [];
+    foreach ($allMappingRows as $mr) $configuredMapKeys[$mr['module_name'].'|'.$mr['transaction_category'].'|'.$mr['account_role']] = $mr;
+    foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
+        foreach ($methods as $method => $role) {
+            $key = $module . '|' . $method . '|' . $role;
+            $paymentMappings[] = $configuredMapKeys[$key] ?? [
+                'id' => null, 'module_name' => $module, 'transaction_category' => $method, 'account_role' => $role,
+                'account_id' => null, 'account_code' => null, 'account_name' => null, 'is_active' => 0, 'account_active' => 0
+            ];
+        }
+    }
+    $checkVoucherMapCategories = ['Check Voucher - Security Bank', 'Check Voucher - Maya'];
+    foreach ($checkVoucherMapCategories as $category) {
+        $key = 'Expenses Payment|' . $category . '|ASSET';
         $paymentMappings[] = $configuredMapKeys[$key] ?? [
-            'id' => null, 'module_name' => $module, 'transaction_category' => $method, 'account_role' => $role,
+            'id' => null, 'module_name' => 'Expenses Payment', 'transaction_category' => $category, 'account_role' => 'ASSET',
             'account_id' => null, 'account_code' => null, 'account_name' => null, 'is_active' => 0, 'account_active' => 0
         ];
     }
-}
-$checkVoucherMapCategories = ['Check Voucher - Security Bank', 'Check Voucher - Maya'];
-foreach ($checkVoucherMapCategories as $category) {
-    $key = 'Expenses Payment|' . $category . '|ASSET';
-    $paymentMappings[] = $configuredMapKeys[$key] ?? [
-        'id' => null, 'module_name' => 'Expenses Payment', 'transaction_category' => $category, 'account_role' => 'ASSET',
-        'account_id' => null, 'account_code' => null, 'account_name' => null, 'is_active' => 0, 'account_active' => 0
-    ];
-}
-foreach ($allMappingRows as $mapping) {
-    if (
-        $mapping['module_name'] === 'Expenses Payment' &&
-        str_starts_with((string)$mapping['transaction_category'], 'Check Voucher - ') &&
-        !in_array($mapping['transaction_category'], $checkVoucherMapCategories, true)
-    ) {
-        $paymentMappings[] = $mapping;
+    foreach ($allMappingRows as $mapping) {
+        if (
+            $mapping['module_name'] === 'Expenses Payment' &&
+            str_starts_with((string)$mapping['transaction_category'], 'Check Voucher - ') &&
+            !in_array($mapping['transaction_category'], $checkVoucherMapCategories, true)
+        ) {
+            $paymentMappings[] = $mapping;
+        }
     }
+    $mappingHistoryQuery = $pdo->prepare(
+        "SELECT user_id,actor,action,record_id,details,created_at
+         FROM audit_log WHERE entity='accounting_category_mappings'
+         ORDER BY id DESC LIMIT 100"
+    );
+    $mappingHistoryQuery->execute();
+    $mappingHistory = $mappingHistoryQuery->fetchAll(PDO::FETCH_ASSOC);
 }
 
 $queryGL = $pdo->prepare("SELECT je.*,COALESCE(src_c.control_number,src_e.reference_number,CASE WHEN je.source_table='manual_revolving' THEN je.entry_number ELSE CONCAT(je.source_table,'#',je.source_id) END) source_reference,
@@ -1121,9 +1188,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Accounting &amp; Financial Ledger | Katunggan Accounting</title>
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
-    <link rel="stylesheet" href="css/accounting.css?v=20261124_02">
+    <link rel="stylesheet" href="css/accounting.css?v=<?= filemtime(__DIR__ . '/css/accounting.css') ?>">
 </head>
 <body>
 <div class="page-layout">
@@ -1206,7 +1274,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <div id="pane-general-ledger" class="accounting-pane <?= $currentTab === 'general-ledger' ? 'active' : '' ?>">
             <!-- Collapsible Posting Mappings Panel -->
             <?php if ($canManageMappings): ?>
-                <details class="posting-mappings-panel" <?= (isset($_POST['action']) && $_POST['action'] === 'save_mapping') ? 'open' : '' ?>>
+                <details class="posting-mappings-panel" <?= ($isPostingMappingsTab || (isset($_POST['action']) && $_POST['action'] === 'save_mapping')) ? 'open' : '' ?>>
                     <summary class="posting-mappings-summary">
                         <div class="summary-heading-box">
                             <h2 class="summary-heading-title">
@@ -1277,6 +1345,37 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             </tbody>
                         </table>
                     </div>
+                    <details class="mapping-history-details">
+                        <summary>Posting Mapping History</summary>
+                        <div class="table-wrap">
+                            <table class="data-table accounting-table mapping-history-table">
+                                <thead>
+                                    <tr>
+                                        <th>Timestamp</th>
+                                        <th>User</th>
+                                        <th>Action</th>
+                                        <th>Mapping ID</th>
+                                        <th>Changes</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php if (!$mappingHistory): ?>
+                                        <tr><td colspan="5" class="empty-state">No posting mapping changes have been recorded.</td></tr>
+                                    <?php else: ?>
+                                        <?php foreach ($mappingHistory as $history): ?>
+                                            <tr>
+                                                <td><?= gl_h((string)$history['created_at']) ?></td>
+                                                <td><?= gl_h((string)($history['actor'] ?? 'Unknown user')) ?><?= !empty($history['user_id']) ? ' (#' . (int)$history['user_id'] . ')' : '' ?></td>
+                                                <td><?= gl_h((string)$history['action']) ?></td>
+                                                <td><?= (int)($history['record_id'] ?? 0) ?: '—' ?></td>
+                                                <td><pre class="mapping-audit-details"><?= gl_h((string)($history['details'] ?? '')) ?></pre></td>
+                                            </tr>
+                                        <?php endforeach; ?>
+                                    <?php endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
                 </details>
             <?php endif; ?>
 

@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
+require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
 
 $authUser = auth_require_login($pdo);
 
-// If user does not need to change password, redirect to index
+// If user does not need to change password, redirect to their authorized landing page
 if (empty($authUser['must_change_password'])) {
-    header('Location: index.php');
+    header('Location: ' . (auth_default_landing_page($pdo) ?? 'settings.php#section-profile'));
     exit;
 }
 
@@ -53,7 +54,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
                 $_SESSION['flash_notice'] = 'Password updated successfully. Welcome to Katunggan Accounting System.';
-                header('Location: index.php');
+                header('Location: ' . (auth_default_landing_page($pdo) ?? 'settings.php#section-profile'));
                 exit;
             }
         } catch (Throwable $e) {
@@ -69,10 +70,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Set New Password | Katunggan Accounting</title>
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css">
     <link rel="stylesheet" href="css/auth.css?v=<?= filemtime(__DIR__ . '/css/auth.css') ?>">
     <style>

@@ -1,0 +1,141 @@
+<?php
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit("This provisioning command is CLI-only.\n");
+}
+
+require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/purchase_inventory.php';
+
+$databaseName = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+if ($databaseName !== 'katunggan_accounting_production') {
+    fwrite(STDERR, "Refusing to provision an IT account outside katunggan_accounting_production.\n");
+    exit(1);
+}
+
+foreach (['app_protected_accounts', 'app_security_settings', 'app_users', 'app_roles'] as $requiredTable) {
+    $tableCheck = $pdo->prepare("
+        SELECT COUNT(*)
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE() AND table_name = ?
+    ");
+    $tableCheck->execute([$requiredTable]);
+    if ((int)$tableCheck->fetchColumn() !== 1) {
+        fwrite(STDERR, "Required security table is missing: {$requiredTable}. Apply the security migration first.\n");
+        exit(1);
+    }
+}
+
+$username = 'sgayonoche.admin';
+$fullName = 'Gayonoche Admin';
+$roleId = (int)$pdo->query("SELECT id FROM app_roles WHERE name = 'IT Super Admin' LIMIT 1")->fetchColumn();
+if ($roleId <= 0) {
+    fwrite(STDERR, "The IT Super Admin role is missing. Apply the security migration first.\n");
+    exit(1);
+}
+
+$existingUser = $pdo->prepare('SELECT id FROM app_users WHERE username = ? LIMIT 1');
+$existingUser->execute([$username]);
+if ($existingUser->fetchColumn()) {
+    fwrite(STDERR, "The named IT account already exists; no account was changed.\n");
+    exit(1);
+}
+
+$existingDesignation = $pdo->query("
+    SELECT user_id FROM app_protected_accounts
+    WHERE account_type = 'it_super_admin'
+    LIMIT 1
+")->fetchColumn();
+if ($existingDesignation) {
+    fwrite(STDERR, "An IT Super Admin is already designated; no account was changed.\n");
+    exit(1);
+}
+
+$temporaryPassword = bin2hex(random_bytes(18));
+$passwordHash = password_hash($temporaryPassword, PASSWORD_DEFAULT);
+$credentialFile = trim((string)(getenv('KATUNGGAN_IT_CREDENTIAL_FILE') ?: ''));
+$credentialFileCreated = false;
+
+if ($credentialFile !== '') {
+    $isAbsolutePath = PHP_OS_FAMILY === 'Windows'
+        ? preg_match('/\A[A-Za-z]:[\\\\\/]/', $credentialFile) === 1
+        : str_starts_with($credentialFile, '/');
+    $credentialDirectory = realpath(dirname($credentialFile));
+    $projectRoot = realpath(dirname(__DIR__));
+    $projectPrefix = $projectRoot !== false
+        ? rtrim($projectRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+        : '';
+    if (
+        !$isAbsolutePath
+        || $credentialDirectory === false
+        || !is_writable($credentialDirectory)
+        || ($projectPrefix !== '' && strncasecmp($credentialDirectory . DIRECTORY_SEPARATOR, $projectPrefix, strlen($projectPrefix)) === 0)
+        || file_exists($credentialFile)
+    ) {
+        fwrite(STDERR, "Credential output must be a new absolute file outside the project in a writable restricted directory.\n");
+        exit(1);
+    }
+
+    $credentialHandle = fopen($credentialFile, 'xb');
+    if ($credentialHandle === false) {
+        fwrite(STDERR, "Unable to create the requested credential file; no account was changed.\n");
+        exit(1);
+    }
+    $credentialContents = "IT Super Admin: {$fullName}\nUsername: {$username}\nTemporary password: {$temporaryPassword}\nChange this password at first login.\n";
+    if (fwrite($credentialHandle, $credentialContents) !== strlen($credentialContents) || !fflush($credentialHandle)) {
+        fclose($credentialHandle);
+        @unlink($credentialFile);
+        fwrite(STDERR, "Unable to write the requested credential file; no account was changed.\n");
+        exit(1);
+    }
+    fclose($credentialHandle);
+    @chmod($credentialFile, 0600);
+    $credentialFileCreated = true;
+}
+
+try {
+    $pdo->beginTransaction();
+    $insertUser = $pdo->prepare("
+        INSERT INTO app_users
+            (full_name, username, password_hash, role_id, status, must_change_password, failed_login_attempts)
+        VALUES (?, ?, ?, ?, 'Active', 1, 0)
+    ");
+    $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
+    $userId = (int)$pdo->lastInsertId();
+
+    $pdo->prepare("
+        INSERT INTO app_protected_accounts (user_id, account_type)
+        VALUES (?, 'it_super_admin')
+    ")->execute([$userId]);
+
+    pi_audit($pdo, 'IT Super Admin Provisioned via CLI', 'app_users', $userId, [
+        'username' => $username,
+        'full_name' => $fullName,
+        'role' => 'IT Super Admin',
+        'must_change_password' => true,
+        'provisioned_via' => 'CLI',
+    ], 'CLI System Administrator');
+    $pdo->commit();
+} catch (Throwable $error) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    if ($credentialFileCreated && is_file($credentialFile)) {
+        @unlink($credentialFile);
+    }
+    fwrite(STDERR, "IT account provisioning failed: {$error->getMessage()}\n");
+    exit(1);
+}
+
+echo "IT Super Admin provisioned in katunggan_accounting_production.\n";
+echo "Name: {$fullName}\n";
+echo "Username: {$username}\n";
+if ($credentialFileCreated) {
+    echo "Temporary password saved to the restricted local credential file.\n";
+} else {
+    echo "Temporary password (shown once): {$temporaryPassword}\n";
+}
+echo "Change this password at first login. The IT account is active and protected.\n";

@@ -199,7 +199,11 @@ document.addEventListener('DOMContentLoaded', function () {
             '#database-backup': 'section-backups',
             '#database-backup-section': 'section-backups',
             '#backups': 'section-backups',
-            '#tab-backups': 'section-backups'
+            '#tab-backups': 'section-backups',
+
+            '#section-maintenance': 'section-maintenance',
+            '#maintenance': 'section-maintenance',
+            '#tab-maintenance': 'section-maintenance'
         };
 
         if (hashMap[hash]) {
@@ -223,7 +227,14 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
 
-        // Default to initial section
+        const initialSection = document.body.getAttribute('data-initial-section');
+        if (initialSection && document.getElementById(initialSection)) {
+            setTimeout(function () {
+                scrollToSection(initialSection, false);
+            }, 100);
+            return;
+        }
+
         onScrollSpy();
     }
 

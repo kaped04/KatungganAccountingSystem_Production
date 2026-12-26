@@ -113,6 +113,10 @@
 .account-form.account-edit-form { margin-top:10px; padding:12px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; }
 .account-status-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--text); }
 .mapping-table select { min-width:250px; }
+.mapping-history-details { margin: 0 20px 16px; border-top: 1px solid var(--border); }
+.mapping-history-details > summary { padding: 14px 0; }
+.mapping-history-table { min-width: 760px; }
+.mapping-audit-details { max-width: 520px; max-height: 150px; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .accounting-empty { padding:28px; text-align:center; color:var(--muted); }
 .accounting-stat-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
 .accounting-stat { padding:17px 18px; border:1px solid var(--border); border-radius:10px; background:#fff; box-shadow:var(--shadow); }

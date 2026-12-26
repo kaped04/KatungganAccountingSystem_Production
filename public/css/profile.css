@@ -473,7 +473,7 @@ body.settings-page .page-layout {
     display: block;
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1400px) {
     body.settings-page,
     body.settings-page .page-layout {
         height: auto;
@@ -627,6 +627,54 @@ body.settings-page .page-layout {
     text-align: right;
 }
 
+#database-backup-section .backup-history-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    margin-top: 8px;
+}
+
+#database-backup-section .backup-history-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    width: 100%;
+    min-width: 0;
+    margin: 0 !important;
+}
+
+#database-backup-section .backup-history-header .settings-inline {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+#database-backup-section .backup-table-wrap {
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+#database-backup-section .backup-history-table {
+    width: 100% !important;
+    table-layout: fixed;
+}
+
+#database-backup-section .backup-history-table .col-date { width: 24%; }
+#database-backup-section .backup-history-table .col-type { width: 18%; }
+#database-backup-section .backup-history-table .col-size { width: 14%; }
+#database-backup-section .backup-history-table .col-status { width: 21%; }
+#database-backup-section .backup-history-table .col-actions { width: 23%; }
+
 .user-action-dropdown {
     position: relative;
     display: inline-block;
@@ -764,6 +812,23 @@ body.settings-page .page-layout {
     .settings-main-content .shared-app-header {
         margin-right: -14px;
         margin-left: -14px;
+    }
+}
+
+@media (max-width: 680px) {
+    #database-backup-section .backup-history-header {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    #database-backup-section .backup-history-header .settings-inline {
+        justify-content: flex-start;
+    }
+}
+
+@media (max-width: 900px) {
+    #database-backup-section .backup-history-table {
+        min-width: 660px;
     }
 }
 

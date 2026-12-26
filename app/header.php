@@ -45,12 +45,8 @@ if (isset($pdo) && $pdo instanceof PDO) {
 }
 ?>
 <header class="shared-app-header" role="banner">
+    <div class="sidebar-toggle-mobile-slot" id="sidebarToggleMobileSlot"></div>
     <div class="shared-app-header-actions">
-        <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-label="Open navigation menu" aria-controls="appSidebar" aria-expanded="false">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                <path d="M4 6h16M4 12h16M4 18h16"></path>
-            </svg>
-        </button>
         <div class="shared-notifications">
             <button type="button" class="shared-notifications-toggle" id="sharedNotificationsToggle" aria-label="Notifications" aria-expanded="false" aria-controls="sharedNotificationsPanel">
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -108,4 +104,4 @@ if (isset($pdo) && $pdo instanceof PDO) {
         </a>
     </div>
 </header>
-<script src="js/header.js?v=20261223_01" defer></script>
+<script src="js/header.js?v=<?= filemtime(__DIR__ . '/../public/js/header.js') ?>" defer></script>

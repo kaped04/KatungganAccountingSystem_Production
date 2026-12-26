@@ -588,9 +588,6 @@ body.purchases-page .modal-dialog,
 #poDetailsModal .modal-dialog,
 #cancelPoModal .modal-dialog,
 #closePoModal .modal-dialog,
-#createInvoiceModal .modal-dialog,
-#recordPaymentModal .modal-dialog,
-#reportsModal .modal-dialog,
 #quickAddInventoryModal .modal-dialog {
     max-width: 650px !important;
     width: min(650px, 95vw) !important;
@@ -598,8 +595,7 @@ body.purchases-page .modal-dialog,
 
 body.purchases-page .modal-dialog.modal-wide,
 #createPoModal .modal-dialog.modal-wide,
-#receiveItemsModal .modal-dialog.modal-wide,
-#reportsModal .modal-dialog.modal-wide {
+#receiveItemsModal .modal-dialog.modal-wide {
     max-width: 960px !important;
     width: min(960px, 95vw) !important;
 }
@@ -616,9 +612,6 @@ body.purchases-page .modal-header,
 #poDetailsModal .modal-header,
 #cancelPoModal .modal-header,
 #closePoModal .modal-header,
-#createInvoiceModal .modal-header,
-#recordPaymentModal .modal-header,
-#reportsModal .modal-header,
 #quickAddInventoryModal .modal-header {
     padding: 16px 22px !important;
     border-bottom: 1px solid var(--border) !important;
@@ -630,9 +623,6 @@ body.purchases-page .modal-header h2,
 #poDetailsModal .modal-header h2,
 #cancelPoModal .modal-header h2,
 #closePoModal .modal-header h2,
-#createInvoiceModal .modal-header h2,
-#recordPaymentModal .modal-header h2,
-#reportsModal .modal-header h2,
 #quickAddInventoryModal .modal-header h2 {
     font-family: "Poppins", "Segoe UI", Arial, sans-serif !important;
     font-size: 18px !important;
@@ -648,9 +638,6 @@ body.purchases-page .modal-header p,
 #poDetailsModal .modal-header p,
 #cancelPoModal .modal-header p,
 #closePoModal .modal-header p,
-#createInvoiceModal .modal-header p,
-#recordPaymentModal .modal-header p,
-#reportsModal .modal-header p,
 #quickAddInventoryModal .modal-header p {
     font-size: 13px !important;
     color: var(--muted) !important;
@@ -664,9 +651,6 @@ body.purchases-page .modal-body,
 #poDetailsModal .modal-body,
 #cancelPoModal .modal-body,
 #closePoModal .modal-body,
-#createInvoiceModal .modal-body,
-#recordPaymentModal .modal-body,
-#reportsModal .modal-body,
 #quickAddInventoryModal .modal-body {
     padding: 18px 22px !important;
 }
@@ -679,9 +663,6 @@ body.purchases-page .filter-field label,
 #poDetailsModal label,
 #cancelPoModal label,
 #closePoModal label,
-#createInvoiceModal label,
-#recordPaymentModal label,
-#reportsModal label,
 #quickAddInventoryModal label {
     font-size: 13px !important;
     font-weight: 600 !important;
@@ -704,10 +685,6 @@ body.purchases-page .filter-field select,
 #cancelPoModal select,
 #closePoModal input:not([type="checkbox"]):not([type="radio"]),
 #closePoModal select,
-#createInvoiceModal input:not([type="checkbox"]):not([type="radio"]),
-#createInvoiceModal select,
-#recordPaymentModal input:not([type="checkbox"]):not([type="radio"]),
-#recordPaymentModal select,
 #quickAddInventoryModal input:not([type="checkbox"]):not([type="radio"]),
 #quickAddInventoryModal select {
     font-size: 13px !important;
@@ -726,8 +703,6 @@ body.purchases-page .filter-field textarea,
 #receiveItemsModal textarea,
 #cancelPoModal textarea,
 #closePoModal textarea,
-#createInvoiceModal textarea,
-#recordPaymentModal textarea,
 #quickAddInventoryModal textarea {
     font-size: 13px !important;
     min-height: 56px !important;
@@ -743,9 +718,6 @@ body.purchases-page .modal-footer,
 #poDetailsModal .modal-footer,
 #cancelPoModal .modal-footer,
 #closePoModal .modal-footer,
-#createInvoiceModal .modal-footer,
-#recordPaymentModal .modal-footer,
-#reportsModal .modal-footer,
 #quickAddInventoryModal .modal-footer {
     padding: 14px 22px !important;
     border-top: 1px solid var(--border) !important;
@@ -764,12 +736,6 @@ body.purchases-page .modal-footer .btn,
 #cancelPoModal .modal-footer .btn,
 #closePoModal .modal-footer button,
 #closePoModal .modal-footer .btn,
-#createInvoiceModal .modal-footer button,
-#createInvoiceModal .modal-footer .btn,
-#recordPaymentModal .modal-footer button,
-#recordPaymentModal .modal-footer .btn,
-#reportsModal .modal-footer button,
-#reportsModal .modal-footer .btn,
 #quickAddInventoryModal .modal-footer button,
 #quickAddInventoryModal .modal-footer .btn {
     min-height: 36px !important;
@@ -815,11 +781,12 @@ body.purchases-page .modal-footer .btn,
 }
 
 /* ==========================================================================
-   Main PO Table: Balanced Auto-Adjusting Columns & Readable Typography
+   Main PO Table: Readable columns with scrolling on narrow screens
    ========================================================================== */
 .po-table-wrap {
     width: 100% !important;
-    overflow: visible !important;
+    overflow-x: auto !important;
+    overflow-y: hidden;
     border: 1px solid var(--border) !important;
     border-radius: 8px !important;
     background: #fff !important;
@@ -828,7 +795,7 @@ body.purchases-page .modal-footer .btn,
 
 #poTable {
     width: 100% !important;
-    min-width: 0 !important;
+    min-width: 1000px !important;
     table-layout: fixed !important;
     border-collapse: collapse !important;
     white-space: normal !important;
@@ -1051,11 +1018,6 @@ body.purchases-page .summary-grid {
     margin-bottom: 18px !important;
 }
 
-body.purchases-page .shared-app-header {
-    min-height: 48px;
-    margin-bottom: 12px;
-}
-
 body.purchases-page .page-header {
     margin-bottom: 10px;
 }
@@ -1187,127 +1149,6 @@ body.purchases-page .summary-card .summary-note {
     padding: 10px 14px !important;
     margin-bottom: 12px !important;
     border-radius: 7px !important;
-}
-
-/* ========================================================================= */
-/* COMPACT ACTIONS MENU & DROPDOWNS                                          */
-/* ========================================================================= */
-.action-dropdown-wrap {
-    position: relative;
-    display: inline-block;
-}
-
-.btn-dots {
-    width: 32px !important;
-    height: 28px !important;
-    min-height: 28px !important;
-    padding: 0 !important;
-    font-size: 16px !important;
-    font-weight: 700 !important;
-    line-height: 1 !important;
-    border: 1px solid #cbd5e1 !important;
-    background: #ffffff !important;
-    color: #475569 !important;
-    border-radius: 4px !important;
-    cursor: pointer !important;
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    box-sizing: border-box !important;
-    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
-}
-
-.btn-dots:hover,
-.btn-dots:focus-visible {
-    background: #f1f5f9 !important;
-    border-color: #94a3b8 !important;
-    color: var(--primary, #0f3d7a) !important;
-    outline: none !important;
-}
-
-.action-menu-dropdown {
-    position: absolute;
-    right: 0;
-    top: 100%;
-    margin-top: 4px;
-    z-index: 1050;
-    min-width: 160px;
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 4px;
-    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
-    padding: 4px 0;
-    display: none;
-    text-align: left;
-}
-
-.action-menu-dropdown.show {
-    display: block;
-}
-
-.action-menu-dropdown.dropup {
-    top: auto;
-    bottom: 100%;
-    margin-top: 0;
-    margin-bottom: 4px;
-}
-
-.action-menu-item {
-    display: block;
-    width: 100%;
-    padding: 8px 14px;
-    font-size: 12px;
-    font-weight: 500;
-    color: #1e293b;
-    background: transparent;
-    border: 0;
-    text-align: left;
-    cursor: pointer;
-    white-space: nowrap;
-    box-sizing: border-box;
-    transition: background 0.15s ease, color 0.15s ease;
-}
-
-.action-menu-item:hover,
-.action-menu-item:focus-visible {
-    background: #f1f5f9;
-    color: var(--primary, #0f3d7a);
-    outline: none;
-}
-
-.action-menu-item.danger-text {
-    color: #dc2626;
-}
-
-.action-menu-item.danger-text:hover,
-.action-menu-item.danger-text:focus-visible {
-    background: #fef2f2;
-    color: #b91c1c;
-}
-
-.action-menu-divider {
-    height: 1px;
-    background: #e2e8f0;
-    margin: 4px 0;
-}
-
-/* Header Accounting Tools dropdown */
-.accounting-tools-wrap {
-    position: relative;
-    display: inline-block;
-}
-
-.accounting-tools-dropdown {
-    min-width: 215px;
-    right: 0;
-    left: auto;
-}
-
-.dropdown-caret {
-    font-size: 10px;
-    margin-left: 5px;
-    display: inline-block;
-    vertical-align: middle;
 }
 
 /* =========================================================================
@@ -2021,5 +1862,180 @@ body.purchases-page .summary-card .summary-note {
     tfoot td, .excel-total-row td { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; border-top: 1.5pt solid #08306b !important; border-bottom: 3.5pt double #08306b !important; }
     thead { display: table-header-group !important; }
     tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+}
+
+@media screen {
+    #createPoModal .modal-dialog.modal-wide {
+        display: flex;
+        flex-direction: column;
+        width: min(88vw, 1240px) !important;
+        max-width: 1240px !important;
+        max-height: calc(100vh - 40px) !important;
+        max-height: calc(100dvh - 40px) !important;
+        overflow: hidden;
+        box-sizing: border-box;
+    }
+
+    #createPoModal #createPoForm {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        min-height: 0;
+        max-height: inherit;
+    }
+
+    #createPoModal .modal-header,
+    #createPoModal .modal-footer {
+        flex: 0 0 auto;
+    }
+
+    #createPoModal .modal-header {
+        align-items: center;
+        padding: 18px 26px !important;
+    }
+
+    #createPoModal .modal-header > div {
+        min-width: 0;
+    }
+
+    #createPoModal .modal-header h2 {
+        font-size: 20px !important;
+    }
+
+    #createPoModal .modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-x: hidden;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 22px 26px !important;
+    }
+
+    #createPoModal .modal-body > .form-grid-2 {
+        grid-template-columns: minmax(0, 1.35fr) minmax(220px, 0.65fr);
+        gap: 20px;
+        align-items: start;
+        margin-bottom: 20px !important;
+    }
+
+    #createPoModal .modal-body > .filter-field {
+        margin-bottom: 20px !important;
+    }
+
+    #createPoModal .filter-field {
+        min-width: 0;
+        width: 100%;
+    }
+
+    #createPoModal .form-help {
+        display: block;
+        margin-top: 6px;
+        line-height: 1.45;
+    }
+
+    #createPoModal .modal-body > .table-wrap {
+        width: 100%;
+        max-width: 100%;
+        max-height: none !important;
+        overflow-x: hidden;
+        overflow-y: visible;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+    }
+
+    #createPoModal #poItemsTable {
+        width: 100%;
+        min-width: 0;
+        table-layout: fixed;
+    }
+
+    #createPoModal #poItemsTable thead th:nth-child(1) { width: 52% !important; }
+    #createPoModal #poItemsTable thead th:nth-child(2) { width: 18% !important; }
+    #createPoModal #poItemsTable thead th:nth-child(3) { width: 23% !important; }
+    #createPoModal #poItemsTable thead th:nth-child(4) { width: 7% !important; }
+
+    #createPoModal #poItemsTable th,
+    #createPoModal #poItemsTable td {
+        overflow-wrap: anywhere;
+    }
+
+    #createPoModal #poItemsTable .po-item-picker {
+        width: 100%;
+        min-width: 0;
+    }
+
+    #createPoModal #poItemsTable .po-item-search,
+    #createPoModal #poItemsTable .item-unit,
+    #createPoModal #poItemsTable .item-qty {
+        width: 100%;
+        min-width: 0;
+    }
+
+    #createPoModal .modal-footer {
+        justify-content: flex-end;
+        padding: 16px 26px !important;
+        background: #fff;
+    }
+
+    @media (max-width: 840px) {
+        #createPoModal .modal-body > .form-grid-2 {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 14px;
+        }
+    }
+
+    @media (max-width: 640px) {
+        #createPoModal {
+            padding: 8px !important;
+        }
+
+        #createPoModal .modal-dialog.modal-wide {
+            width: calc(100vw - 16px) !important;
+            max-height: calc(100vh - 16px) !important;
+            max-height: calc(100dvh - 16px) !important;
+        }
+
+        #createPoModal #createPoForm {
+            max-height: calc(100vh - 16px);
+            max-height: calc(100dvh - 16px);
+        }
+
+        #createPoModal .modal-header {
+            padding: 15px 16px !important;
+        }
+
+        #createPoModal .modal-body {
+            padding: 18px 16px !important;
+        }
+
+        #createPoModal .modal-body > .table-wrap {
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+
+        #createPoModal #poItemsTable {
+            min-width: 580px;
+        }
+
+        #createPoModal .modal-footer {
+            padding: 12px 16px !important;
+        }
+    }
+
+    @media (max-width: 420px) {
+        #createPoModal .modal-footer {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px !important;
+        }
+
+        #createPoModal .modal-footer .btn {
+            width: 100%;
+            min-width: 0;
+            padding-right: 8px !important;
+            padding-left: 8px !important;
+            white-space: normal;
+        }
+    }
 }
 

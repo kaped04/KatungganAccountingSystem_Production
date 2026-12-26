@@ -121,6 +121,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let inventoryFilterTimer = null;
     let inventorySearchController = null;
     if (inventorySearch && inventorySearchResults && inventorySearchForm) {
+        const initialSearchTerm = inventorySearch.value.trim();
         document.body.appendChild(inventorySearchResults);
         const inventoryCatalogRows = Array.from(document.querySelectorAll('#inventoryTable tbody .inventory-item-row'));
         const inventoryTableBody = document.querySelector('#inventoryTable tbody');
@@ -171,6 +172,9 @@ document.addEventListener('DOMContentLoaded', function () {
             if (inventorySearchController) inventorySearchController.abort();
             if (!term) {
                 hideInventorySuggestions();
+                if (initialSearchTerm !== '') {
+                    inventorySearchForm.requestSubmit();
+                }
                 return;
             }
 
@@ -617,6 +621,8 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     const importInventoryModal = document.getElementById('importInventoryModal');
     if (importInventoryModal?.dataset.reopen === 'true') openModal(importInventoryModal);
+    const importPreviewModal = document.getElementById('importPreviewModal');
+    if (importPreviewModal?.dataset.reopen === 'true') openModal(importPreviewModal);
 
     editItemForm?.addEventListener('submit', function (event) {
         if (editItemForm.dataset.submitting === 'true') {
@@ -1059,14 +1065,19 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Make inventory table rows clickable to open Price & Movement History
+    // Keep the item-name history control intact while making the rest of each row editable.
     document.querySelectorAll('.inventory-item-row').forEach(function (row) {
         row.addEventListener('click', function (event) {
-            if (event.target.closest('button, a, input, select, textarea, label')) return;
+            if (event.target.closest('button, a, input, select, textarea, label, [role="button"]')) return;
             const itemId = row.dataset.itemId;
-            if (itemId) {
+            if (!itemId) return;
+            if (row.dataset.editable !== 'true') {
                 openItemHistory(itemId);
+                return;
             }
+            loadEditItem(itemId).catch(function (error) {
+                showInventoryToast(error.message || 'Unable to load this inventory item.');
+            });
         });
     });
 

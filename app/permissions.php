@@ -3,6 +3,16 @@
 declare(strict_types=1);
 
 /**
+ * The IT role is authoritative only when the account is explicitly designated
+ * in the protected-account registry; a role name alone is not sufficient.
+ */
+function auth_is_it_super_admin(PDO $pdo, ?array $user = null): bool
+{
+    $user ??= auth_current_user($pdo);
+    return $user !== null && auth_user_is_designated_it_super_admin($pdo, $user);
+}
+
+/**
  * Check whether a role has a specific permission
  * for a module in the accounting system.
  *
@@ -20,7 +30,34 @@ function userCan(
         return false;
     }
 
+    if (strcasecmp($moduleName, 'General Ledger') === 0 && strcasecmp($permissionName, 'manage_mappings') === 0) {
+        return auth_is_it_super_admin($pdo, $user);
+    }
+
+    if (auth_is_it_super_admin($pdo, $user)) {
+        return true;
+    }
+
     if (strcasecmp((string)$user['role'], 'Admin') === 0) {
+        $technicalModules = [
+            'IT Maintenance & Recovery Center',
+            'System Diagnostics',
+            'Database Backup & Restore',
+        ];
+        $technicalPermissions = [
+            'manage_maintenance',
+            'manage_security_pin_recovery',
+            'manage_backup_retention',
+            'manage_backup_storage',
+            'view_system_diagnostics',
+            'view_error_logs',
+        ];
+        if (
+            in_array($moduleName, $technicalModules, true)
+            || in_array($permissionName, $technicalPermissions, true)
+        ) {
+            return false;
+        }
         return true;
     }
 
@@ -75,6 +112,93 @@ function userCan(
 }
 
 /**
+ * Determine whether the current request expects a JSON/AJAX response.
+ */
+function auth_request_expects_json(): bool
+{
+    if (isset($_GET['api'])) {
+        return true;
+    }
+
+    $getAction = (string)($_GET['action'] ?? '');
+    if (in_array($getAction, ['check_control_number', 'get_deposit_details', 'receipt_selection_data', 'generate_voucher_reference'], true)) {
+        return true;
+    }
+
+    $postAction = (string)($_POST['action'] ?? '');
+    if (in_array($postAction, ['receipt_selection_totals', 'ajax_backup'], true)) {
+        return true;
+    }
+
+    if (strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {
+        return true;
+    }
+
+    $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+    return str_contains($accept, 'application/json') && !str_contains($accept, 'text/html');
+}
+
+/**
+ * Send an HTTP 403 Access Denied response appropriate for AJAX, POST, or browser GET requests.
+ * Browser GET requests display an Access Denied notice and redirect to the user's authorized page.
+ */
+function auth_deny_access(
+    PDO $pdo,
+    string $message = 'Access denied. You do not have permission to perform this action.',
+    ?bool $forceJson = null
+): void {
+    http_response_code(403);
+    $isJson = $forceJson ?? auth_request_expects_json();
+
+    if ($isJson) {
+        if (!headers_sent()) {
+            header('Content-Type: application/json; charset=UTF-8');
+        }
+        echo json_encode(['success' => false, 'error' => $message], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    $isPartial = ($_GET['register_partial'] ?? '') === '1' || ($_GET['revenue_charts_partial'] ?? '') === '1';
+    if ($method !== 'GET' || $isPartial) {
+        exit($message);
+    }
+
+    $landingPage = auth_default_landing_page($pdo) ?? 'login.php';
+    $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+    $safeLanding = htmlspecialchars($landingPage, ENT_QUOTES, 'UTF-8');
+    if (!headers_sent()) {
+        header('Content-Type: text/html; charset=UTF-8');
+        header('Refresh: 3; url=' . $landingPage);
+    }
+    echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<meta http-equiv="refresh" content="3;url=' . $safeLanding . '">'
+        . '<title>Access Denied | Katunggan Accounting</title>'
+        . '<style>'
+        . 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
+        . 'background:#f8fafc;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}'
+        . '.card{max-width:460px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:12px;'
+        . 'padding:36px 32px;text-align:center;box-shadow:0 10px 25px -5px rgba(8,48,107,.08);}'
+        . '.icon{width:52px;height:52px;border-radius:50%;background:#fef2f2;color:#dc2626;'
+        . 'display:inline-flex;align-items:center;justify-content:center;margin-bottom:16px;font-size:24px;font-weight:700;}'
+        . 'h1{margin:0 0 10px;color:#08306B;font-size:22px;}'
+        . 'p{margin:0 0 22px;color:#475569;font-size:14px;line-height:1.55;}'
+        . 'a{display:inline-block;background:#08306B;color:#fff;text-decoration:none;font-weight:600;'
+        . 'font-size:14px;padding:10px 20px;border-radius:8px;}'
+        . '.note{margin:16px 0 0;font-size:12px;color:#64748b;}'
+        . '</style></head><body><main class="card">'
+        . '<div class="icon" aria-hidden="true">!</div>'
+        . '<h1>Access Denied</h1>'
+        . '<p>' . $safeMessage . '</p>'
+        . '<a href="' . $safeLanding . '">Return to My Page</a>'
+        . '<p class="note">Redirecting automatically in 3 seconds...</p>'
+        . '</main><script>setTimeout(function(){window.location.replace(' . json_encode($landingPage) . ');},3000);</script>'
+        . '</body></html>';
+    exit;
+}
+
+/**
  * Require a specific permission before continuing.
  * Call this before processing protected page actions.
  */
@@ -90,11 +214,9 @@ function requirePermission(
         (int)$user['role_id'] !== $roleId ||
         !userCan($pdo, (int)$user['role_id'], $moduleName, $permissionName)
     ) {
-        http_response_code(403);
-
-        exit(
-            'Access denied. You do not have permission '
-            . 'to perform this action.'
+        auth_deny_access(
+            $pdo,
+            'Access denied. You do not have permission to perform this action.'
         );
     }
 }

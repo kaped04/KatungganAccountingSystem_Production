@@ -61,6 +61,24 @@ No user accounts are seeded. Use the server-authorized setup page or
 employee accounts individually from Settings with administrator-controlled
 temporary passwords.
 
+## Production administration hierarchy
+
+Before deploying the administration hierarchy, create and verify a restorable
+production backup, test `database/migrations/20261224_admin_security_hierarchy.sql`
+against an isolated restore, and apply that migration only to
+`katunggan_accounting_production`. Then run
+`php app/cli_provision_it_super_admin.php` locally on the server to provision
+`sgayonoche.admin`; the command refuses any other database and generates a
+one-time password for the local terminal. Do not copy that password into
+source code, logs, or chat. Tin must change her individually provisioned
+Security PIN before using password-reset or restore actions.
+
+The business Admin can administer operational users and permissions but cannot
+access technical maintenance controls or backup configuration. Only the
+designated IT Super Admin can change maintenance mode and technical backup
+settings. Restore is limited to verified server-side production archives that
+include the currently designated IT account and the security hierarchy.
+
 ## Verification checklist
 
 1. Confirm the database name and PHP/PDO connection.

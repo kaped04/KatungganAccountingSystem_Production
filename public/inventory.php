@@ -20,7 +20,7 @@ $isManager = strcasecmp($userRole, 'Manager') === 0;
 $isStaff = strcasecmp($userRole, 'Staff') === 0;
 
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
-$canEditInventory = auth_user_can($pdo, 'Inventory', 'edit') || in_array($userRole, ['Admin', 'Manager', 'Staff'], true);
+$canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
 $canEdit = $canEditInventory;
 $canDeleteInventory = $isAdmin;
 $canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
@@ -33,6 +33,11 @@ $reopenEditModal = false;
 $deleteFormOld = [];
 $reopenDeleteModal = false;
 $reopenImportModal = false;
+$pendingImportPreview = null;
+$pendingImportPreviewRows = [];
+$pendingImportToken = '';
+$pendingImportFileName = '';
+$reopenImportPreviewModal = false;
 
 // Flash message check
 $flash = pi_get_flash();
@@ -41,6 +46,41 @@ if ($flash) {
         $successMessage = $flash['message'];
     } else {
         $errorMessage = $flash['message'];
+    }
+}
+
+$pendingImportRecord = $_SESSION['inventory_pending_import'] ?? null;
+$requestedImportToken = is_string($_GET['import_preview'] ?? null)
+    ? trim((string)$_GET['import_preview'])
+    : '';
+if (
+    !is_array($pendingImportRecord)
+    || !is_string($pendingImportRecord['token'] ?? null)
+    || !is_array($pendingImportRecord['items'] ?? null)
+    || !is_int($pendingImportRecord['created_at'] ?? null)
+    || $pendingImportRecord['created_at'] < time() - 1800
+) {
+    unset($_SESSION['inventory_pending_import']);
+    $pendingImportRecord = null;
+}
+if ($requestedImportToken !== '') {
+    if (
+        is_array($pendingImportRecord)
+        && hash_equals((string)$pendingImportRecord['token'], $requestedImportToken)
+    ) {
+        $pendingImportPreview = $pendingImportRecord['items'];
+        $pendingImportPreviewRows = is_array($pendingImportRecord['rows'] ?? null)
+            ? $pendingImportRecord['rows']
+            : array_map(static function ($item): array {
+                return is_array($item)
+                    ? $item + ['file_row' => null, 'status' => 'Ready', 'reason' => '']
+                    : ['file_row' => null, 'status' => 'Rejected', 'reason' => 'Invalid preview row'];
+            }, $pendingImportRecord['items']);
+        $pendingImportToken = (string)$pendingImportRecord['token'];
+        $pendingImportFileName = (string)($pendingImportRecord['file_name'] ?? '');
+        $reopenImportPreviewModal = true;
+    } else {
+        $errorMessage = 'This import preview expired or is no longer available. Please choose the file again.';
     }
 }
 
@@ -61,7 +101,7 @@ if (isset($_GET['api'])) {
                 echo json_encode(['items' => []]);
                 exit;
             }
-            $liveQuery = 'SELECT item_code, name, category, unit FROM inventory_items WHERE (name LIKE ? OR item_code LIKE ?)';
+            $liveQuery = 'SELECT item_code, name, category, unit FROM inventory_items WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(item_code) LIKE LOWER(?))';
             $liveParams = ['%' . $term . '%', '%' . $term . '%'];
             $activeFilter = trim((string)($_GET['active_filter'] ?? '1'));
             if ($activeFilter !== 'All' && $activeFilter !== '') {
@@ -73,7 +113,7 @@ if (isset($_GET['api'])) {
                 $liveQuery .= ' AND category = ?';
                 $liveParams[] = $liveCategory;
             }
-            $liveQuery .= ' ORDER BY name ASC LIMIT 10';
+            $liveQuery .= ' ORDER BY name ASC LIMIT 25';
             $liveStatement = $pdo->prepare($liveQuery);
             $liveStatement->execute($liveParams);
             echo json_encode(['items' => $liveStatement->fetchAll(PDO::FETCH_ASSOC)], JSON_UNESCAPED_UNICODE);
@@ -262,7 +302,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     $requiredPermission = [
         'add_item' => 'add',
-        'import_items' => 'add',
+        'preview_import_items' => 'add',
+        'confirm_import_items' => 'add',
+        'cancel_import_items' => 'view',
         'edit_item' => 'edit',
         'stock_out' => 'stock_out',
         'classify_stock_out' => 'edit',
@@ -294,7 +336,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         // ==========================================
         // 0. IMPORT INVENTORY ITEMS FROM CSV / XLSX
         // ==========================================
-        if ($action === 'import_items') {
+        if ($action === 'preview_import_items') {
             if (!isset($_FILES['inventory_file']) || !is_array($_FILES['inventory_file'])) {
                 throw new RuntimeException('Choose a CSV or .xlsx inventory file to import.');
             }
@@ -348,13 +390,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 ->fetchAll(PDO::FETCH_COLUMN);
             $validCategories = array_values(array_unique(array_merge($validCategories, array_map('strval', $storedCategories))));
             $newCodeNumber = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
-            $importedItems = [];
-
-            $pdo->beginTransaction();
-            $insertItem = $pdo->prepare("
-                INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
-                VALUES (:code, :name, :category, :unit, :reorder_level, 1, :remarks, NOW())
-            ");
+            $previewItems = [];
+            $previewRows = [];
+            $rejectedRows = [];
+            $seenNames = [];
+            $seenCodes = [];
+            $nameCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1');
+            $codeCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE LOWER(TRIM(item_code)) = LOWER(?) LIMIT 1');
             foreach (array_slice($rows, 1) as $rowIndex => $row) {
                 $values = [];
                 foreach ($headerIndexes as $field => $columnIndex) {
@@ -365,77 +407,235 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 }
 
                 $fileRowNumber = $rowIndex + 2;
-                $name = $values['name'] ?? '';
-                if ($name === '') {
-                    throw new RuntimeException("Product Name is required on file row {$fileRowNumber}.");
-                }
-                if (mb_strlen($name, 'UTF-8') > 180) {
-                    throw new RuntimeException("Product Name exceeds 180 characters on file row {$fileRowNumber}.");
-                }
-
-                $code = $values['item_code'] ?? '';
-                $category = $values['category'] ?? 'Food & Kitchen Ingredients';
-                $unitRaw = $values['unit'] ?? 'kg';
-                $initialQtyRaw = $values['initial_quantity'] ?? '0';
-                $reorderLevelRaw = $values['reorder_level'] ?? '0';
-                if ($category === '') {
-                    $category = 'Food & Kitchen Ingredients';
-                }
-                if (!in_array($category, $validCategories, true)) {
-                    throw new RuntimeException("Unknown category '{$category}' on file row {$fileRowNumber}.");
-                }
-                if (mb_strlen($code, 'UTF-8') > 60 || mb_strlen($category, 'UTF-8') > 100) {
-                    throw new RuntimeException("Item Code or Category is too long on file row {$fileRowNumber}.");
-                }
-                if (strcasecmp($unitRaw, 'other') === 0) {
-                    throw new RuntimeException("Enter the actual unit (for example, bundle) instead of 'Other' on file row {$fileRowNumber}.");
-                }
-                $unit = pi_normalize_unit($unitRaw !== '' ? $unitRaw : 'kg');
-                if (mb_strlen($unit, 'UTF-8') > 40) {
-                    throw new RuntimeException("Unit exceeds 40 characters on file row {$fileRowNumber}.");
-                }
-
-                $initialQty = is_numeric($initialQtyRaw) ? (float)$initialQtyRaw : -1;
-                $reorderLevel = is_numeric($reorderLevelRaw) ? (float)$reorderLevelRaw : -1;
-                foreach (['Initial Quantity' => $initialQty, 'Minimum Stock Level' => $reorderLevel] as $label => $quantity) {
-                    if (!is_finite($quantity) || $quantity < 0 || $quantity > 99999999999.999 || abs($quantity - round($quantity, 3)) > 0.000001) {
-                        throw new RuntimeException("{$label} must be a non-negative number with up to 3 decimal places on file row {$fileRowNumber}.");
+                $name = trim($values['name'] ?? '');
+                $code = trim($values['item_code'] ?? '');
+                $category = trim($values['category'] ?? 'Food & Kitchen Ingredients');
+                $unitRaw = trim($values['unit'] ?? 'kg');
+                $initialQtyRaw = trim($values['initial_quantity'] ?? '0');
+                $reorderLevelRaw = trim($values['reorder_level'] ?? '0');
+                $row = [
+                    'file_row' => $fileRowNumber,
+                    'item_code' => $code,
+                    'name' => $name,
+                    'category' => $category,
+                    'unit' => $unitRaw,
+                    'initial_quantity' => $initialQtyRaw,
+                    'reorder_level' => $reorderLevelRaw,
+                ];
+                try {
+                    if ($name === '') {
+                        throw new RuntimeException('Product Name is required.');
                     }
-                }
-                if ($initialQty > 0.0001 && !$canStockIn) {
-                    throw new RuntimeException("Stock-in permission is required for an opening quantity on file row {$fileRowNumber}.");
-                }
+                    if (mb_strlen($name, 'UTF-8') > 180) {
+                        throw new RuntimeException('Product Name exceeds 180 characters.');
+                    }
+                    if ($category === '') {
+                        $category = 'Food & Kitchen Ingredients';
+                    }
+                    if (!in_array($category, $validCategories, true)) {
+                        throw new RuntimeException("Unknown category '{$category}'.");
+                    }
+                    if (mb_strlen($code, 'UTF-8') > 60 || mb_strlen($category, 'UTF-8') > 100) {
+                        throw new RuntimeException('Item Code or Category is too long.');
+                    }
+                    if (strcasecmp($unitRaw, 'other') === 0) {
+                        throw new RuntimeException("Enter the actual unit (for example, bundle) instead of 'Other'.");
+                    }
+                    $unit = pi_normalize_unit($unitRaw !== '' ? $unitRaw : 'kg');
+                    if (mb_strlen($unit, 'UTF-8') > 40) {
+                        throw new RuntimeException('Unit exceeds 40 characters.');
+                    }
 
-                $duplicate = pi_check_item_duplicate($pdo, $name, $code !== '' ? $code : null);
-                if (!empty($duplicate['code_match'])) {
-                    throw new RuntimeException("Item Code '{$code}' already exists (file row {$fileRowNumber}).");
+                    $initialQty = is_numeric($initialQtyRaw) ? (float)$initialQtyRaw : -1;
+                    $reorderLevel = is_numeric($reorderLevelRaw) ? (float)$reorderLevelRaw : -1;
+                    foreach (['Initial Quantity' => $initialQty, 'Minimum Stock Level' => $reorderLevel] as $label => $quantity) {
+                        if (!is_finite($quantity) || $quantity < 0 || $quantity > 99999999999.999 || abs($quantity - round($quantity, 3)) > 0.000001) {
+                            throw new RuntimeException("{$label} must be a non-negative number with up to 3 decimal places.");
+                        }
+                    }
+                    if ($initialQty > 0.0001 && !$canStockIn) {
+                        throw new RuntimeException('Stock-in permission is required for an opening quantity.');
+                    }
+
+                    $nameKey = mb_strtolower(trim($name), 'UTF-8');
+                    $duplicateReasons = [];
+                    if (isset($seenNames[$nameKey])) {
+                        $duplicateReasons[] = 'Duplicate item name within this file.';
+                    } else {
+                        $nameCheck->execute([$name]);
+                        if ($nameCheck->fetchColumn() !== false) {
+                            $duplicateReasons[] = 'An item with this exact name already exists, including inactive items.';
+                        }
+                    }
+                    if ($code === '') {
+                        do {
+                            $code = sprintf('INV-%04d', $newCodeNumber++);
+                            $codeKey = mb_strtolower(trim($code), 'UTF-8');
+                            $codeCheck->execute([$code]);
+                        } while (isset($seenCodes[$codeKey]) || $codeCheck->fetchColumn() !== false);
+                    } else {
+                        $codeKey = mb_strtolower(trim($code), 'UTF-8');
+                        if (isset($seenCodes[$codeKey])) {
+                            $duplicateReasons[] = 'Duplicate item code/SKU within this file.';
+                        } else {
+                            $codeCheck->execute([$code]);
+                            if ($codeCheck->fetchColumn() !== false) {
+                                $duplicateReasons[] = 'This item code/SKU already exists.';
+                            }
+                        }
+                    }
+                    if ($duplicateReasons) {
+                        throw new RuntimeException(implode(' ', $duplicateReasons));
+                    }
+
+                    $row['item_code'] = $code;
+                    $row['name'] = $name;
+                    $row['category'] = $category;
+                    $row['unit'] = $unit;
+                    $row['initial_quantity'] = $initialQty;
+                    $row['reorder_level'] = $reorderLevel;
+                    $row['status'] = 'Ready';
+                    $row['reason'] = '';
+                    $previewItems[] = $row;
+                    $previewRows[] = $row;
+                    $seenNames[$nameKey] = true;
+                    $seenCodes[$codeKey] = true;
+                    continue;
+                } catch (RuntimeException | InvalidArgumentException $rowError) {
+                    $row['status'] = 'Rejected';
+                    $row['reason'] = $rowError->getMessage();
+                    $previewRows[] = $row;
+                    $rejectedRows[] = $row;
+                    continue;
                 }
-                if (!empty($duplicate['exact'])) {
-                    throw new RuntimeException("Product '{$name}' already exists in inventory (file row {$fileRowNumber}).");
+            }
+
+            if (!$previewRows) {
+                throw new RuntimeException('The inventory file contains no product rows to import.');
+            }
+            $pendingImportToken = bin2hex(random_bytes(32));
+            $_SESSION['inventory_pending_import'] = [
+                'token' => $pendingImportToken,
+                'created_at' => time(),
+                'file_name' => basename((string)($upload['name'] ?? 'inventory file')),
+                'items' => $previewItems,
+                'rows' => $previewRows,
+                'rejected' => $rejectedRows,
+            ];
+            header('Location: inventory.php?import_preview=' . rawurlencode($pendingImportToken));
+            exit;
+        }
+
+        if ($action === 'cancel_import_items') {
+            $postedToken = is_string($_POST['import_token'] ?? null) ? (string)$_POST['import_token'] : '';
+            $pendingRecord = $_SESSION['inventory_pending_import'] ?? null;
+            if (
+                !is_array($pendingRecord)
+                || !is_string($pendingRecord['token'] ?? null)
+                || !hash_equals((string)$pendingRecord['token'], $postedToken)
+                || !is_int($pendingRecord['created_at'] ?? null)
+                || $pendingRecord['created_at'] < time() - 1800
+            ) {
+                throw new RuntimeException('This import preview expired or is no longer available. No items were added.');
+            }
+            unset($_SESSION['inventory_pending_import']);
+            pi_set_flash('success', 'Import cancelled. No inventory items were added.');
+            header('Location: inventory.php');
+            exit;
+        }
+
+        if ($action === 'confirm_import_items') {
+            $postedToken = is_string($_POST['import_token'] ?? null) ? (string)$_POST['import_token'] : '';
+            $pendingRecord = $_SESSION['inventory_pending_import'] ?? null;
+            if (
+                !is_array($pendingRecord)
+                || !is_string($pendingRecord['token'] ?? null)
+                || !hash_equals((string)$pendingRecord['token'], $postedToken)
+                || !is_array($pendingRecord['items'] ?? null)
+                || !is_int($pendingRecord['created_at'] ?? null)
+                || $pendingRecord['created_at'] < time() - 1800
+            ) {
+                throw new RuntimeException('This import preview expired or is no longer available. Please choose the file again.');
+            }
+            $itemsToImport = $pendingRecord['items'];
+            if (count($itemsToImport) > 5000) {
+                throw new RuntimeException('The import preview is invalid. Please choose the file again.');
+            }
+            if (!$itemsToImport) {
+                throw new RuntimeException('There are no valid rows to import. Review the rejected rows and cancel this preview.');
+            }
+
+            $pdo->beginTransaction();
+            $insertItem = $pdo->prepare("
+                INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
+                VALUES (:code, :name, :category, :unit, :reorder_level, 1, :remarks, NOW())
+            ");
+            $nameCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1');
+            $codeCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE LOWER(TRIM(item_code)) = LOWER(?) LIMIT 1');
+            $seenNames = [];
+            $seenCodes = [];
+            $importConflicts = [];
+            $importCount = 0;
+            foreach ($itemsToImport as $item) {
+                if (!is_array($item)) {
+                    throw new RuntimeException('The import preview is invalid. Please choose the file again.');
                 }
-                if ($code === '') {
-                    do {
-                        $code = sprintf('INV-%04d', $newCodeNumber++);
-                        $codeCheck = $pdo->prepare('SELECT 1 FROM inventory_items WHERE item_code = ? LIMIT 1');
-                        $codeCheck->execute([$code]);
-                    } while ($codeCheck->fetchColumn() !== false);
+                $name = trim((string)($item['name'] ?? ''));
+                $code = trim((string)($item['item_code'] ?? ''));
+                $category = trim((string)($item['category'] ?? ''));
+                $unit = trim((string)($item['unit'] ?? ''));
+                $initialQty = filter_var($item['initial_quantity'] ?? null, FILTER_VALIDATE_FLOAT);
+                $reorderLevel = filter_var($item['reorder_level'] ?? null, FILTER_VALIDATE_FLOAT);
+                if (
+                    $name === '' || $code === '' || $category === '' || $unit === ''
+                    || $initialQty === false || $reorderLevel === false
+                    || !is_finite((float)$initialQty) || !is_finite((float)$reorderLevel)
+                    || (float)$initialQty < 0 || (float)$reorderLevel < 0
+                ) {
+                    throw new RuntimeException('The import preview contains invalid item details. No items were added.');
                 }
+                if ((float)$initialQty > 0.0001 && !$canStockIn) {
+                    throw new RuntimeException('Stock-in permission is required for items with opening quantities. No items were added.');
+                }
+                $nameKey = mb_strtolower(trim($name), 'UTF-8');
+                $codeKey = mb_strtolower(trim($code), 'UTF-8');
+                $fileRow = (int)($item['file_row'] ?? 0);
+                if (isset($seenNames[$nameKey]) || isset($seenCodes[$codeKey])) {
+                    $importConflicts[] = [
+                        'row' => $fileRow,
+                        'reason' => 'Duplicate name or item code/SKU within the preview.',
+                    ];
+                    continue;
+                }
+                $nameCheck->execute([$name]);
+                $nameExists = $nameCheck->fetchColumn() !== false;
+                $codeCheck->execute([$code]);
+                $codeExists = $codeCheck->fetchColumn() !== false;
+                if ($nameExists || $codeExists) {
+                    $reasons = [];
+                    if ($nameExists) $reasons[] = 'Exact item name already exists';
+                    if ($codeExists) $reasons[] = 'Item code/SKU already exists';
+                    $importConflicts[] = ['row' => $fileRow, 'reason' => implode(' and ', $reasons)];
+                    continue;
+                }
+                $seenNames[$nameKey] = true;
+                $seenCodes[$codeKey] = true;
 
                 $insertItem->execute([
                     ':code' => $code,
                     ':name' => $name,
                     ':category' => $category,
                     ':unit' => $unit,
-                    ':reorder_level' => $reorderLevel,
+                    ':reorder_level' => (float)$reorderLevel,
                     ':remarks' => null,
                 ]);
                 $newItemId = (int)$pdo->lastInsertId();
-                if ($initialQty > 0.0001) {
+                if ((float)$initialQty > 0.0001) {
                     pi_record_stock_movement(
                         $pdo,
                         $newItemId,
                         'Opening Stock',
-                        $initialQty,
+                        (float)$initialQty,
                         0.000,
                         'Bulk Inventory Import Opening Balance',
                         $code,
@@ -448,17 +648,30 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 pi_audit($pdo, 'Add Inventory Item (Bulk Import)', 'inventory_items', $newItemId, [
                     'name' => $name,
                     'code' => $code,
-                    'initial_qty' => $initialQty,
+                    'initial_qty' => (float)$initialQty,
+                    'file_row' => $fileRow,
                 ]);
-                $importedItems[] = $name;
+                $importCount++;
             }
-
-            if (!$importedItems) {
-                throw new RuntimeException('The inventory file contains no product rows to import.');
+            if ($importCount === 0) {
+                throw new RuntimeException('No rows were imported because all previously valid rows now conflict with existing inventory items.');
             }
             $pdo->commit();
-            $importCount = count($importedItems);
-            pi_set_flash('success', "{$importCount} inventory item" . ($importCount === 1 ? '' : 's') . ' imported successfully.');
+            unset($_SESSION['inventory_pending_import']);
+            $previewRejected = is_array($pendingRecord['rejected'] ?? null) ? $pendingRecord['rejected'] : [];
+            $skippedCount = count($previewRejected) + count($importConflicts);
+            $successMessage = "{$importCount} inventory item" . ($importCount === 1 ? '' : 's') . ' imported successfully.';
+            if ($skippedCount > 0) {
+                $successMessage .= " {$skippedCount} row" . ($skippedCount === 1 ? ' was' : 's were') . ' skipped because of validation or duplicate conflicts.';
+            }
+            if ($importConflicts) {
+                $conflictSummary = array_map(
+                    static fn(array $conflict): string => 'row ' . $conflict['row'] . ': ' . $conflict['reason'],
+                    $importConflicts
+                );
+                $successMessage .= ' ' . implode('; ', $conflictSummary) . '.';
+            }
+            pi_set_flash('success', $successMessage);
             header('Location: inventory.php');
             exit;
         }
@@ -544,14 +757,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($name === '') {
                 throw new RuntimeException('Product Name is required.');
             }
-
-            // Uniqueness & Duplicate Prevention (Section 3.1)
-            $dup = pi_check_item_duplicate($pdo, $name, $code ?: null);
-            if ($dup['code_match']) {
-                throw new RuntimeException("Item Code '{$code}' already exists. Please choose a unique SKU/Code.");
-            }
-            if ($dup['exact']) {
-                throw new RuntimeException("An item with the exact name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}, Unit: {$dup['exact']['unit']}). For different sizes, packaging, or grades, please specify the variant in the product name (e.g. '{$name} 1.5 L' or '{$name} Sakto 250 mL').");
+            if (mb_strlen($name, 'UTF-8') > 180) {
+                throw new RuntimeException('Product Name cannot exceed 180 characters.');
             }
 
             if (!is_finite($reorderLevel) || $reorderLevel < 0) {
@@ -571,6 +778,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
 
             $pdo->beginTransaction();
+            $dup = pi_check_item_duplicate($pdo, $name, $code ?: null);
+            if ($dup['code_match']) {
+                throw new RuntimeException("Item Code '{$code}' already exists. Please choose a unique SKU/Code.");
+            }
+            if ($dup['exact']) {
+                throw new RuntimeException("An item with the exact name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}, Unit: {$dup['exact']['unit']}). Names remain reserved while an item is inactive.");
+            }
 
             $ins = $pdo->prepare("
                 INSERT INTO inventory_items (item_code, name, category, unit, reorder_level, active, remarks, created_at)
@@ -620,7 +834,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('Invalid item ID.');
             }
 
-            $curStmt = $pdo->prepare('SELECT item_code, name, category, unit, active FROM inventory_items WHERE id = ?');
+            $pdo->beginTransaction();
+            $curStmt = $pdo->prepare('SELECT item_code, name, category, unit, reorder_level, active, remarks FROM inventory_items WHERE id = ? FOR UPDATE');
             $curStmt->execute([$itemId]);
             $curr = $curStmt->fetch(PDO::FETCH_ASSOC);
             if (!$curr) {
@@ -665,6 +880,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($name === '') {
                 throw new RuntimeException('Product Name is required.');
             }
+            if (mb_strlen($name, 'UTF-8') > 180) {
+                throw new RuntimeException('Product Name cannot exceed 180 characters.');
+            }
             if ($category === '') {
                 throw new RuntimeException('Category is required.');
             }
@@ -678,11 +896,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($isAdmin) {
                 $dup = pi_check_item_duplicate($pdo, $name, null, $itemId);
                 if ($dup['exact']) {
-                    throw new RuntimeException("Another item with the name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}).");
+                    throw new RuntimeException("Another item with the name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}). Names remain reserved while an item is inactive.");
+                }
+                if ($curr['unit'] !== $unit && pi_inventory_item_has_history($pdo, $itemId)) {
+                    throw new RuntimeException('The unit of measure cannot be changed after this item has stock or transaction history. Use a controlled inventory conversion instead.');
                 }
             }
-
-            $pdo->beginTransaction();
 
             if ($isAdmin) {
                 $upd = $pdo->prepare("
@@ -719,7 +938,24 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 ]);
             }
 
-            pi_audit($pdo, 'Edit Inventory Item', 'inventory_items', $itemId, ['name' => $name]);
+            pi_audit($pdo, 'Edit Inventory Item', 'inventory_items', $itemId, [
+                'before' => [
+                    'name' => $curr['name'],
+                    'category' => $curr['category'],
+                    'unit' => $curr['unit'],
+                    'reorder_level' => (float)$curr['reorder_level'],
+                    'active' => (int)$curr['active'],
+                    'remarks' => $curr['remarks'],
+                ],
+                'after' => [
+                    'name' => $name,
+                    'category' => $category,
+                    'unit' => $unit,
+                    'active' => $active,
+                    'reorder_level' => $reorderLevel,
+                    'remarks' => $remarks !== '' ? $remarks : null,
+                ],
+            ]);
 
             $pdo->commit();
             pi_set_flash('success', "Item '{$name}' updated successfully.");
@@ -745,20 +981,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('This inventory item no longer exists. Refresh the list and try again.');
             }
 
-            // These are the inventory-specific historical references defined by
-            // the purchase inventory schema. Never remove or cascade these records.
-            $dependencies = [
-                ['table' => 'stock_movements', 'label' => 'inventory movement history'],
-                ['table' => 'purchase_order_items', 'label' => 'purchase order records'],
-                ['table' => 'stock_receipt_items', 'label' => 'receiving records'],
-                ['table' => 'inventory_corrections', 'label' => 'inventory correction records'],
-            ];
-            foreach ($dependencies as $dependency) {
-                $dependencyStmt = $pdo->prepare('SELECT 1 FROM `' . $dependency['table'] . '` WHERE inventory_item_id = ? LIMIT 1');
-                $dependencyStmt->execute([$itemId]);
-                if ($dependencyStmt->fetchColumn() !== false) {
-                    throw new RuntimeException('This item cannot be deleted because it has existing inventory or purchase records. Consider marking it inactive instead.');
-                }
+            if (pi_inventory_item_has_history($pdo, (int)$itemId)) {
+                throw new RuntimeException('This item cannot be deleted because it has existing stock, issue, correction, receipt, or purchase history. Mark it inactive instead.');
             }
 
             $deleteStmt = $pdo->prepare('DELETE FROM inventory_items WHERE id = ?');
@@ -905,8 +1129,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 }
             }
             $reopenDeleteModal = true;
-        } elseif ($action === 'import_items') {
+        } elseif ($action === 'preview_import_items') {
             $reopenImportModal = true;
+        } elseif ($action === 'confirm_import_items' && $pendingImportPreview !== null) {
+            $reopenImportPreviewModal = true;
         } elseif ($action === 'edit_item') {
             foreach (['item_id', 'name', 'item_code', 'category', 'unit', 'custom_unit', 'reorder_level', 'active', 'remarks'] as $field) {
                 if (isset($_POST[$field]) && is_scalar($_POST[$field])) {
@@ -1146,7 +1372,8 @@ if ($canEditInventory && !$isStaff) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Inventory Management | Katunggan Cove Resort</title>
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css">
     <link rel="stylesheet" href="css/inventory.css?v=<?= filemtime(__DIR__ . '/css/inventory.css') ?>">
@@ -1193,7 +1420,7 @@ if ($canEditInventory && !$isStaff) {
                 <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
             </div>
         <?php endif; ?>
-        <?php if ($errorMessage !== '' && !$reopenDeleteModal): ?>
+        <?php if ($errorMessage !== '' && !$reopenDeleteModal && !$reopenImportPreviewModal): ?>
             <div class="purchase-toast purchase-toast-error" role="alert" data-auto-dismiss>
                 <span><?= pi_h($errorMessage) ?></span>
                 <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
@@ -1304,7 +1531,7 @@ if ($canEditInventory && !$isStaff) {
                                 if ($it['stock_status'] === 'Low Stock') $stockPill = 'status-low-stock';
                                 elseif ($it['stock_status'] === 'Out of Stock') $stockPill = 'status-out-of-stock';
                                 ?>
-                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>">
+                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>" data-editable="<?= $canEditInventory ? 'true' : 'false' ?>">
                                     <?php if ($canEditInventory || $canDeleteInventory): ?>
                                         <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && (in_array((string)$it['id'], $deleteFormOld['item_ids'] ?? [], true) || ($deleteFormOld['item_id'] ?? '') === (string)$it['id']))) ? 'checked' : '' ?>></td>
                                     <?php endif; ?>
@@ -1415,7 +1642,7 @@ if ($canEditInventory && !$isStaff) {
         <div class="modal-dialog">
             <form method="POST" action="inventory.php" enctype="multipart/form-data" id="importInventoryForm">
                 <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-                <input type="hidden" name="action" value="import_items">
+                <input type="hidden" name="action" value="preview_import_items">
                 <div class="modal-header">
                     <div>
                         <h2>Import Initial Inventory</h2>
@@ -1439,11 +1666,86 @@ if ($canEditInventory && !$isStaff) {
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                    <button type="submit" class="btn btn-primary">Import Items</button>
+                    <button type="submit" class="btn btn-primary">Review Import</button>
                 </div>
             </form>
         </div>
     </div>
+
+    <?php if ($pendingImportPreview !== null): ?>
+        <div class="modal" id="importPreviewModal" aria-hidden="true" data-reopen="<?= $reopenImportPreviewModal ? 'true' : 'false' ?>">
+            <div class="modal-dialog">
+                <div class="modal-header">
+                    <div>
+                        <h2>Review Inventory Import</h2>
+                        <p>
+                            <?= pi_h($pendingImportFileName) ?> &middot;
+                            <?= count($pendingImportPreview) ?> row<?= count($pendingImportPreview) === 1 ? '' : 's' ?> ready
+                            <?php $rejectedPreviewCount = count(array_filter($pendingImportPreviewRows, static fn($row): bool => is_array($row) && ($row['status'] ?? '') === 'Rejected')); ?>
+                            <?php if ($rejectedPreviewCount > 0): ?> &middot; <?= $rejectedPreviewCount ?> rejected<?php endif; ?>
+                        </p>
+                    </div>
+                    <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <?php if ($errorMessage !== '' && $reopenImportPreviewModal): ?>
+                        <div class="notice notice-error import-preview-error" role="alert"><?= pi_h($errorMessage) ?></div>
+                    <?php endif; ?>
+                    <div class="notice notice-info import-preview-notice">
+                        Nothing has been added yet. Confirm to add valid rows, or cancel to discard this preview. Duplicate names are compared without case or surrounding spaces, regardless of category.
+                    </div>
+                    <div class="import-preview-table-wrap">
+                        <table class="data-table import-preview-table">
+                            <thead>
+                                <tr>
+                                    <th>File Row</th>
+                                    <th>Item Code</th>
+                                    <th>Product Name</th>
+                                    <th>Category</th>
+                                    <th>Unit</th>
+                                    <th>Initial Quantity</th>
+                                    <th>Minimum Stock</th>
+                                    <th>Import Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($pendingImportPreviewRows as $previewItem): ?>
+                                    <?php $previewReady = ($previewItem['status'] ?? '') === 'Ready'; ?>
+                                    <tr class="<?= $previewReady ? '' : 'import-preview-row-rejected' ?>">
+                                        <td><?= pi_h((string)($previewItem['file_row'] ?? '—')) ?></td>
+                                        <td><?= pi_h((string)($previewItem['item_code'] ?? '')) ?></td>
+                                        <td><?= pi_h((string)($previewItem['name'] ?? '')) ?></td>
+                                        <td><?= pi_h((string)($previewItem['category'] ?? '')) ?></td>
+                                        <td><?= pi_h((string)($previewItem['unit'] ?? '')) ?></td>
+                                        <td><?= $previewReady ? pi_h(number_format((float)($previewItem['initial_quantity'] ?? 0), 3, '.', '')) : pi_h((string)($previewItem['initial_quantity'] ?? '')) ?></td>
+                                        <td><?= $previewReady ? pi_h(number_format((float)($previewItem['reorder_level'] ?? 0), 3, '.', '')) : pi_h((string)($previewItem['reorder_level'] ?? '')) ?></td>
+                                        <td>
+                                            <strong><?= $previewReady ? 'Ready' : 'Rejected' ?></strong>
+                                            <?php if (!$previewReady): ?><div><?= pi_h((string)($previewItem['reason'] ?? 'This row cannot be imported.')) ?></div><?php endif; ?>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <form method="POST" action="inventory.php?import_preview=<?= rawurlencode($pendingImportToken) ?>">
+                        <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+                        <input type="hidden" name="action" value="cancel_import_items">
+                        <input type="hidden" name="import_token" value="<?= pi_h($pendingImportToken) ?>">
+                        <button type="submit" class="btn btn-secondary">Cancel</button>
+                    </form>
+                    <form method="POST" action="inventory.php?import_preview=<?= rawurlencode($pendingImportToken) ?>">
+                        <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+                        <input type="hidden" name="action" value="confirm_import_items">
+                        <input type="hidden" name="import_token" value="<?= pi_h($pendingImportToken) ?>">
+                        <button type="submit" class="btn btn-primary" <?= !$pendingImportPreview ? 'disabled' : '' ?>>Confirm Import (<?= count($pendingImportPreview) ?>)</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
 <!-- ========================================================================= -->
 <!-- SECTION 3 & 4: ADD NEW INVENTORY ITEM MODAL (+ Add Item)                  -->
@@ -1541,7 +1843,7 @@ if ($canEditInventory && !$isStaff) {
 
             <div class="modal-body">
                 <div id="editUnitWarning" class="notice notice-warning" style="display: none; margin-bottom: 12px;">
-                    <strong>Caution:</strong> This item has recorded stock movements. Changing its unit of measurement will not retroactively convert past transactions.
+                    <strong>Unit protection:</strong> An item's unit cannot be changed after stock or transaction history exists. Use a controlled inventory conversion instead.
                 </div>
 
                 <div class="filter-field" style="margin-bottom: 12px;">

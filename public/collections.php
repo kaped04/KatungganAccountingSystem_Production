@@ -8,17 +8,18 @@ require_once __DIR__ . '/../app/notifications.php';
 require_once __DIR__ . '/../app/revenue_categories.php';
 
 $authUser = auth_require_login($pdo);
+$isBusinessAdmin = auth_is_business_or_designated_it_admin($pdo, $authUser);
+$isManagerOrBusinessAdmin = $isBusinessAdmin || strcasecmp((string)$authUser['role'], 'Manager') === 0;
+$isStaffManagerOrBusinessAdmin = $isManagerOrBusinessAdmin || strcasecmp((string)$authUser['role'], 'Staff') === 0;
 $canViewCollections = auth_user_can($pdo, 'Collections & Revenue', 'view');
 $canViewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view');
 if (!$canViewCollections && !$canViewShifts) {
-    http_response_code(403);
-    exit('Access denied. You do not have permission to view collections or shift summaries.');
+    auth_deny_access($pdo, 'Access denied. You do not have permission to view collections or shift summaries.');
 }
 $isDailyRegisterPartial = ($_GET['register_partial'] ?? '') === '1';
 $isRevenueChartsPartial = ($_GET['revenue_charts_partial'] ?? '') === '1';
 if (($isDailyRegisterPartial || $isRevenueChartsPartial) && !$canViewCollections) {
-    http_response_code(403);
-    exit('Access denied. You do not have permission to view collections.');
+    auth_deny_access($pdo, 'Access denied. You do not have permission to view collections.');
 }
 if ($isDailyRegisterPartial || $isRevenueChartsPartial) {
     ob_start();
@@ -55,6 +56,9 @@ function parseControlNumberInput(string $input): array
 }
 
 if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
+    if (!$canViewCollections) {
+        auth_deny_access($pdo, 'Access denied. You do not have permission to view collections.', true);
+    }
     header('Content-Type: application/json; charset=UTF-8');
     $rawInput = trim((string)($_GET['control_number'] ?? ($_GET['control_numbers'] ?? '')));
     $collectionIdToExclude = filter_var($_GET['collection_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
@@ -108,6 +112,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
 }
 
 if (isset($_GET['action']) && $_GET['action'] === 'get_deposit_details') {
+    if (!$canViewCollections) {
+        auth_deny_access($pdo, 'Access denied. You do not have permission to view guest deposit details.', true);
+    }
     header('Content-Type: application/json; charset=UTF-8');
     $colId = filter_var($_GET['collection_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
     $depId = filter_var($_GET['deposit_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
@@ -660,7 +667,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $postedAction = (string)($_POST['action'] ?? '');
     if ($postedAction === 'save_report') {
         $postedReportId = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
-        if ($postedReportId && $authUser['role'] === 'Admin') {
+        if ($postedReportId && $isBusinessAdmin) {
             $checkReport = $pdo->prepare('SELECT prepared_by FROM daily_sales_reports WHERE id = ?');
             $checkReport->execute([$postedReportId]);
             $prepBy = (string)$checkReport->fetchColumn();
@@ -676,7 +683,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         auth_require_permission($pdo, 'Collections & Revenue', 'add');
     } elseif ($postedAction === 'add_transaction') {
         $postedReportId = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
-        if ($postedReportId && $authUser['role'] === 'Admin') {
+        if ($postedReportId && $isBusinessAdmin) {
             $checkReport = $pdo->prepare('SELECT prepared_by FROM daily_sales_reports WHERE id = ?');
             $checkReport->execute([$postedReportId]);
             $prepBy = (string)$checkReport->fetchColumn();
@@ -687,25 +694,25 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
         auth_require_permission($pdo, 'Collections & Revenue', 'add');
     } elseif ($postedAction === 'submit_shift') {
-        if ($authUser['role'] === 'Admin') {
+        if ($isBusinessAdmin) {
             http_response_code(403);
             exit('Administrators cannot submit shift summaries. Reports must be prepared by Staff.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'submit');
     } elseif ($postedAction === 'check_shift') {
-        if (!in_array($authUser['role'], ['Manager', 'Admin'], true)) {
+        if (!$isManagerOrBusinessAdmin) {
             http_response_code(403);
             exit('Only a Manager or Administrator can review and verify shift reports.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'check');
     } elseif ($postedAction === 'return_shift') {
-        if (!in_array($authUser['role'], ['Manager', 'Admin'], true)) {
+        if (!$isManagerOrBusinessAdmin) {
             http_response_code(403);
             exit('Only a Manager or Administrator can return shift reports for correction.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'return');
     } elseif ($postedAction === 'confirm_cash') {
-        if (!in_array($authUser['role'], ['Admin'], true)) {
+        if (!$isBusinessAdmin) {
             http_response_code(403);
             exit('Only an Administrator can confirm receipt of cash handover.');
         }
@@ -735,15 +742,15 @@ if (
         http_response_code(400);
         exit('A valid shift report is required.');
     }
-    if ($action === 'submit_shift' && !in_array($authUser['role'], ['Staff', 'Manager', 'Admin'], true)) {
+    if ($action === 'submit_shift' && !$isStaffManagerOrBusinessAdmin) {
         http_response_code(403);
         exit('Only authorized users can submit a shift report.');
     }
-    if (in_array($action, ['check_shift', 'return_shift'], true) && !in_array($authUser['role'], ['Manager', 'Admin'], true)) {
+    if (in_array($action, ['check_shift', 'return_shift'], true) && !$isManagerOrBusinessAdmin) {
         http_response_code(403);
         exit('Only a Manager or Administrator can review and verify a shift report.');
     }
-    if ($action === 'confirm_cash' && !in_array($authUser['role'], ['Admin'], true)) {
+    if ($action === 'confirm_cash' && !$isBusinessAdmin) {
         http_response_code(403);
         exit('Only an Administrator can confirm receipt of cash handover.');
     }
@@ -1017,7 +1024,7 @@ if (
 
             $_SESSION['collections_success_notice'] = 'Refund exception request submitted for Deposit ' . $dep['deposit_number'] . '. Awaiting Manager/Admin review.';
         } elseif ($gdAction === 'gd_review_refund') {
-            if (!in_array($authUser['role'], ['Manager', 'Admin'], true) && !auth_user_can($pdo, 'Collections & Revenue', 'approve_refund') && !auth_user_can($pdo, 'Guest Deposits', 'approve_refund')) {
+            if (!$isManagerOrBusinessAdmin && !auth_user_can($pdo, 'Collections & Revenue', 'approve_refund') && !auth_user_can($pdo, 'Guest Deposits', 'approve_refund')) {
                 http_response_code(403);
                 exit('Only authorized Managers and Administrators can review and approve refund exceptions.');
             }
@@ -1065,7 +1072,7 @@ if (
                 $_SESSION['collections_success_notice'] = 'Refund exception request rejected. Standard non-refundable policy remains in effect.';
             }
         } elseif ($gdAction === 'gd_disburse_refund') {
-            if (!in_array($authUser['role'], ['Manager', 'Admin'], true)) {
+            if (!$isManagerOrBusinessAdmin) {
                 http_response_code(403);
                 exit('Only authorized Managers and Administrators can record and disburse cash/bank refund payouts.');
             }
@@ -1398,11 +1405,11 @@ if (
 
                 if ($openReportId) {
                     $savedReportId = (int)$openReportId;
-                    if ($authUser['role'] === 'Admin') {
+                    if ($isBusinessAdmin) {
                         $pdo->prepare("UPDATE daily_sales_reports SET status='Cash Received', checked_by=?, cash_received_by=?, cash_received_at=NOW() WHERE id=? AND status='Open'")
                             ->execute(['Administrator (' . $authUser['name'] . ')', $authUser['name'], $savedReportId]);
                     }
-                } elseif ($authUser['role'] === 'Admin') {
+                } elseif ($isBusinessAdmin) {
                     $createReport = $pdo->prepare(
                         'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, checked_by, cash_received_by, cash_received_at, status)
                          VALUES (:business_date, :shift, :prepared_by, :checked_by, :cash_received_by, NOW(), :status)'
@@ -1441,10 +1448,10 @@ if (
                 if (!$lockedReport) {
                     throw new RuntimeException('Report could not be found.');
                 }
-                if ($authUser['role'] === 'Admin' && (string)($lockedReport['prepared_by'] ?? '') !== (string)$authUser['username']) {
+                if ($isBusinessAdmin && (string)($lockedReport['prepared_by'] ?? '') !== (string)$authUser['username']) {
                     throw new RuntimeException('Administrators cannot edit shift reports prepared by Staff.');
                 }
-                if ($authUser['role'] !== 'Admin' && $lockedReport['status'] !== 'Open') {
+                if (!$isBusinessAdmin && $lockedReport['status'] !== 'Open') {
                     throw new RuntimeException('Only Open reports can be edited.');
                 }
                 $businessDate = $lockedReport['business_date'];
@@ -1764,7 +1771,7 @@ if (
             if ($existingReportId) {
                 $newReportId = (int)$existingReportId;
             } else {
-                if ($authUser['role'] === 'Admin') {
+                if ($isBusinessAdmin) {
                     $createReport = $pdo->prepare(
                         'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, checked_by, cash_received_by, cash_received_at, status)
                          VALUES (:business_date, :shift, :prepared_by, :checked_by, :cash_received_by, NOW(), :status)'
@@ -2197,7 +2204,7 @@ if (isset($_GET['saved']) && $_GET['saved'] === '1') {
 
 $openAddModal = $openAddModal || (
     $currentReport !== null
-    && ($authUser['role'] === 'Admin' ? (string)($currentReport['prepared_by'] ?? '') === (string)$authUser['username'] : $currentReport['status'] === 'Open')
+    && ($isBusinessAdmin ? (string)($currentReport['prepared_by'] ?? '') === (string)$authUser['username'] : $currentReport['status'] === 'Open')
     && ((isset($_GET['add']) && $_GET['add'] === '1') || (isset($_GET['edit']) && $_GET['edit'] === '1'))
 );
 
@@ -2217,7 +2224,7 @@ try {
         $reportListSql .= ' WHERE prepared_by = :owner';
         $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
         $reportListStatement->execute([':owner' => $authUser['username']]);
-    } elseif (strcasecmp((string)$authUser['role'], 'Admin') === 0) {
+    } elseif ($isBusinessAdmin) {
         $reportListSql .= " WHERE status IN ('Submitted', 'Checked', 'Cash Received') OR prepared_by = :admin_owner";
         $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
         $reportListStatement->execute([':admin_owner' => $authUser['username']]);
@@ -2256,7 +2263,7 @@ try {
             ':owner' => $authUser['username'],
             ':entered_by' => mb_substr($authUser['name'], 0, 50),
         ]);
-    } elseif (strcasecmp((string)$authUser['role'], 'Admin') === 0) {
+    } elseif ($isBusinessAdmin) {
         $collectionsSql .= " WHERE r.status IN ('Submitted', 'Checked', 'Cash Received') OR r.prepared_by = :admin_owner OR c.daily_sales_report_id IS NULL OR c.entered_by = :entered_by";
         $collectionsStatement = $pdo->prepare($collectionsSql . ' ORDER BY c.transaction_date DESC, c.id DESC');
         $collectionsStatement->execute([
@@ -2711,12 +2718,13 @@ if ($isRevenueChartsPartial) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Collections &amp; Revenue | Katunggan Accounting Management System</title>
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
 </head>
 <body class="collections-page">
@@ -2735,7 +2743,7 @@ if ($isRevenueChartsPartial) {
             <div class="header-actions">
                 <button type="button" class="btn btn-secondary" data-open-modal="reportsModal">Reports</button>
                 <?php if (auth_user_can($pdo, 'Collections & Revenue', 'add')): ?>
-                    <button type="button" class="btn btn-primary" id="openAddCollectionModal"><?= $authUser['role'] === 'Admin' ? '+ Add Revenue' : 'Create Daily Report' ?></button>
+                    <button type="button" class="btn btn-primary" id="openAddCollectionModal"><?= $isBusinessAdmin ? '+ Add Revenue' : 'Create Daily Report' ?></button>
                 <?php endif; ?>
             </div>
         </header>
@@ -2980,7 +2988,7 @@ if ($isRevenueChartsPartial) {
                                                             <span class="batch-tag" title="Batch Reference: <?= escapeHtml($transaction['batch_reference']) ?>">Batch</span>
                                                         <?php endif; ?>
                                                         <?php if (
-                                                            $authUser['role'] !== 'Admin' &&
+                                                            !$isBusinessAdmin &&
                                                             $report['status'] === 'Open' &&
                                                             $transaction['status'] === 'Posted' &&
                                                             auth_user_can($pdo, 'Collections & Revenue', 'edit')
@@ -3053,7 +3061,7 @@ if ($isRevenueChartsPartial) {
                             <div class="shift-footer-actions" style="margin-top: 18px; padding: 14px 16px; background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
                                 <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
                                     <?php if ($report['status'] === 'Open'): ?>
-                                        <?php if ($authUser['role'] !== 'Admin' && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')): ?>
+                                        <?php if (!$isBusinessAdmin && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')): ?>
                                             <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Submit this <?= escapeHtml($report['shift']) ?> Shift Summary with <?= formatAmount($totals['cash_amount']) ?> cash handover for review?');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="submit_shift">
@@ -3067,7 +3075,7 @@ if ($isRevenueChartsPartial) {
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-submitted" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">⏳ Submitted (Pending Review)</span>
                                         </div>
-                                        <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true)
+                                        <?php if ($isManagerOrBusinessAdmin
                                             && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
                                             && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'return')): ?>
                                             <form method="post" action="collections.php" style="margin: 0; display: inline-flex;" onsubmit="return confirm('Verify and check this shift summary? A notification will be sent to Admin to confirm physical receipt of <?= formatAmount($totals['cash_amount']) ?> cash.');">
@@ -3090,7 +3098,7 @@ if ($isRevenueChartsPartial) {
                                         <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
                                             <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Verified (Awaiting Cash)</span>
                                         </div>
-                                        <?php if (in_array($authUser['role'], ['Admin'], true)): ?>
+                                        <?php if ($isBusinessAdmin): ?>
                                             <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Confirm that you have physically received <?= formatAmount($totals['cash_amount']) ?> cash handover from <?= escapeHtml($report['checked_by'] ?: 'Manager') ?> for this checked shift summary?');">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="confirm_cash">
@@ -3368,7 +3376,7 @@ if ($isRevenueChartsPartial) {
 
             <div class="modal-header paper-report-heading">
                 <div>
-                    <h2><?= $authUser['role'] === 'Admin' ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
+                    <h2><?= $isBusinessAdmin ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -3743,7 +3751,7 @@ if ($isRevenueChartsPartial) {
 
             <div class="modal-footer paper-modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary"><?= $authUser['role'] === 'Admin' ? 'Save Revenue' : 'Save Report' ?></button>
+                <button type="submit" class="btn btn-primary"><?= $isBusinessAdmin ? 'Save Revenue' : 'Save Report' ?></button>
             </div>
         </form>
     </div>
@@ -4021,7 +4029,7 @@ if ($isRevenueChartsPartial) {
                         <div style="margin-top: 4px; color: #475569;">Reason: <span id="gdmRevReason">—</span></div>
                     </div>
 
-                    <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true) || auth_user_can($pdo, 'Collections & Revenue', 'approve_refund')): ?>
+                    <?php if ($isManagerOrBusinessAdmin || auth_user_can($pdo, 'Collections & Revenue', 'approve_refund')): ?>
                     <form method="post" action="collections.php" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_review_refund">
@@ -4062,7 +4070,7 @@ if ($isRevenueChartsPartial) {
                     <h4 style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 4px;">Disburse Actual Refund Payout</h4>
                     <p style="font-size: 13px; color: #475569; margin: 0 0 12px;">This registers the actual payment handed to or transferred to the guest. Automatically records Dr 2020 (Guest Deposits) / Cr Cash/Bank in the General Ledger.</p>
                     
-                    <?php if (in_array($authUser['role'], ['Manager', 'Admin'], true)): ?>
+                    <?php if ($isManagerOrBusinessAdmin): ?>
                     <form method="post" action="collections.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;" onsubmit="return confirm('Disburse this refund payout and create the General Ledger payment entry?');">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_disburse_refund">

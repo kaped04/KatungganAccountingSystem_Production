@@ -15,7 +15,7 @@ declare(strict_types=1);
  *
  *   CLI Flag Mode:
  *     php app/cli_admin_recovery.php --list
- *     php app/cli_admin_recovery.php --user <username> --password <new_password> [--must-change]
+ *     KATUNGGAN_ADMIN_PIN=<pin> php app/cli_admin_recovery.php --create --user <username> --password <new_password> --name <full_name>
  */
 
 if (php_sapi_name() !== 'cli') {
@@ -157,8 +157,8 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
         echo "[ERROR] Password must be at least 8 characters long.\n";
         return false;
     }
-    if (!preg_match('/^[0-9]{4,8}$/', $pin)) {
-        echo "[ERROR] Security PIN must be 4 to 8 digits.\n";
+    if (!preg_match('/^[0-9]{6,12}$/', $pin)) {
+        echo "[ERROR] Security PIN must be 6 to 12 digits.\n";
         return false;
     }
 
@@ -274,10 +274,12 @@ if (isset($options['create'])) {
     $user = (string)($options['user'] ?? '');
     $pass = (string)($options['password'] ?? '');
     $name = (string)($options['name'] ?? 'System Administrator');
-    $pin = (string)($options['pin'] ?? '1234');
+    $pin = isset($options['pin'])
+        ? (string)$options['pin']
+        : (string)(getenv('KATUNGGAN_ADMIN_PIN') ?: '');
 
-    if ($user === '' || $pass === '') {
-        echo "[ERROR] --create requires --user <username> and --password <password>.\n";
+    if ($user === '' || $pass === '' || $pin === '') {
+        echo "[ERROR] --create requires --user, --password, and a 6-12 digit PIN via KATUNGGAN_ADMIN_PIN or --pin. No default PIN is used.\n";
         exit(1);
     }
     $ok = cli_create_admin($pdo, $user, $name, $pass, $pin);
@@ -351,10 +353,11 @@ while (true) {
             continue;
         }
 
-        echo "Enter Admin Security PIN (4-8 digits) [1234]: ";
+        echo "Enter Admin Security PIN (6-12 digits; no default): ";
         $pin = trim((string)fgets(STDIN));
-        if ($pin === '') {
-            $pin = '1234';
+        if (!preg_match('/^[0-9]{6,12}$/', $pin)) {
+            echo "[ERROR] Security PIN must be 6 to 12 digits.\n\n";
+            continue;
         }
 
         echo "\nCreating Administrator '{$username}'...\n";

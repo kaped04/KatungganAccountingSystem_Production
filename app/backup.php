@@ -56,10 +56,25 @@ function backup_get_storage_dir(): string
         $candidates[] = dirname($parentDir) . DIRECTORY_SEPARATOR . 'katunggan_secure_backups';
     }
 
-    // Default internal fallback directory
-    $candidates[] = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'backups';
+    $documentRoot = isset($_SERVER['DOCUMENT_ROOT']) ? realpath((string)$_SERVER['DOCUMENT_ROOT']) : false;
+    $projectRoot = realpath(dirname(__DIR__));
 
     foreach ($candidates as $dir) {
+        $candidatePath = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $dir);
+        $resolvedCandidate = realpath($candidatePath);
+        $normalizedCandidate = strtolower(rtrim($resolvedCandidate !== false ? $resolvedCandidate : $candidatePath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
+        $normalizedDocumentRoot = $documentRoot !== false
+            ? strtolower(rtrim($documentRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+            : '';
+        $normalizedProjectRoot = $projectRoot !== false
+            ? strtolower(rtrim($projectRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)
+            : '';
+        if (
+            ($normalizedDocumentRoot !== '' && str_starts_with($normalizedCandidate, $normalizedDocumentRoot))
+            || ($normalizedProjectRoot !== '' && str_starts_with($normalizedCandidate, $normalizedProjectRoot))
+        ) {
+            continue;
+        }
         if (!is_dir($dir)) {
             @mkdir($dir, 0750, true);
         }
@@ -70,10 +85,7 @@ function backup_get_storage_dir(): string
     }
 
     if ($resolvedDir === null) {
-        $resolvedDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'backups';
-        if (!is_dir($resolvedDir)) {
-            @mkdir($resolvedDir, 0750, true);
-        }
+        throw new RuntimeException('No writable backup directory outside the web root is available. Configure BACKUP_STORAGE_DIR to an external path.');
     }
 
     // Ensure .htaccess protection exists
@@ -155,11 +167,11 @@ function backup_get_history(PDO $pdo, int $limit = 50): array
 function backup_get_settings(PDO $pdo): array
 {
     $defaults = [
-        'auto_enabled'    => true,
+        'auto_enabled'    => false,
         'schedule_time'   => '22:00',
         'retention_days'  => 30,
         'last_auto_date'  => '',
-        'cron_token'      => '9f7d2e4c8b1a3f6e5d0c7b2a4e8f1c3d',
+        'cron_token'      => '',
         'secondary_dir'   => '',
     ];
 
@@ -175,7 +187,8 @@ function backup_get_settings(PDO $pdo): array
             'cron_token'      => !empty($rows['backup_cron_token']) ? (string)$rows['backup_cron_token'] : $defaults['cron_token'],
             'secondary_dir'   => (string)($rows['backup_secondary_dir'] ?? ''),
         ];
-    } catch (Throwable) {
+    } catch (Throwable $error) {
+        error_log('Unable to load backup settings; using fail-closed defaults: ' . $error->getMessage());
         return $defaults;
     }
 }
@@ -232,6 +245,9 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
     $storageDir = backup_get_storage_dir();
     $timestamp = date('Y-m-d_His');
     $dbName = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    if ($dbName !== 'katunggan_accounting_production') {
+        throw new RuntimeException('Backups are restricted to katunggan_accounting_production.');
+    }
 
     $prefixMap = [
         'Manual'      => 'katunggan_accounting_production_backup_',
@@ -384,13 +400,14 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
         // Verify the created file
         clearstatcache(true, $filePath);
         $fileSize = (int)filesize($filePath);
+        $sha256 = hash_file('sha256', $filePath);
 
-        if ($fileSize <= 0) {
+        if ($fileSize <= 0 || !is_string($sha256)) {
             throw new RuntimeException('Generated backup file is empty (0 bytes).');
         }
 
         // Verify trailer signature
-        $verification = backup_verify_file($filePath);
+        $verification = backup_verify_file($filePath, $dbName, $sha256);
         if (!$verification['valid']) {
             throw new RuntimeException('Backup verification failed: ' . $verification['reason']);
         }
@@ -398,18 +415,20 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
         // Record in database_backups table
         $ins = $pdo->prepare(
             "INSERT INTO database_backups (
-                backup_type, file_name, file_path, file_size, status, error_details,
+                backup_type, file_name, database_name, file_path, file_size, sha256, status, error_details,
                 tables_count, records_count, created_by, created_at, verified_at
             ) VALUES (
-                :type, :name, :path, :size, 'Successful', NULL,
+                :type, :name, :database_name, :path, :size, :sha256, 'Successful', NULL,
                 :tables, :records, :actor, NOW(), NOW()
             )"
         );
         $ins->execute([
             ':type'    => $type,
             ':name'    => $fileName,
+            ':database_name' => $dbName,
             ':path'    => $filePath,
             ':size'    => $fileSize,
+            ':sha256'  => $sha256,
             ':tables'  => $tablesCount,
             ':records' => $totalRecords,
             ':actor'   => $actor,
@@ -475,15 +494,16 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
         try {
             $errIns = $pdo->prepare(
                 "INSERT INTO database_backups (
-                    backup_type, file_name, file_path, file_size, status, error_details,
+                    backup_type, file_name, database_name, file_path, file_size, status, error_details,
                     tables_count, records_count, created_by, created_at
                 ) VALUES (
-                    :type, :name, :path, 0, 'Failed', :error, 0, 0, :actor, NOW()
+                    :type, :name, :database_name, :path, 0, 'Failed', :error, 0, 0, :actor, NOW()
                 )"
             );
             $errIns->execute([
                 ':type'  => $type,
                 ':name'  => $fileName,
+                ':database_name' => $dbName,
                 ':path'  => $filePath,
                 ':error' => mb_substr($e->getMessage(), 0, 1000),
                 ':actor' => $actor,
@@ -506,7 +526,7 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
 /**
  * Verify integrity of a backup file on disk.
  */
-function backup_verify_file(string $filePath): array
+function backup_verify_file(string $filePath, ?string $expectedDatabase = null, ?string $expectedSha256 = null): array
 {
     if (!is_file($filePath)) {
         return ['valid' => false, 'reason' => 'File does not exist on disk.'];
@@ -515,6 +535,23 @@ function backup_verify_file(string $filePath): array
     $size = (int)filesize($filePath);
     if ($size <= 0) {
         return ['valid' => false, 'reason' => 'File size is 0 bytes.'];
+    }
+
+    $fp = fopen($filePath, 'rb');
+    if (!$fp) {
+        return ['valid' => false, 'reason' => 'Unable to read backup file.'];
+    }
+    $header = fread($fp, 4096);
+    fclose($fp);
+    if (!is_string($header) || !preg_match('/^-- Database: ([A-Za-z0-9_]+)$/m', $header, $databaseMatch)) {
+        return ['valid' => false, 'reason' => 'Missing production database identity in backup header.'];
+    }
+    $databaseName = $databaseMatch[1];
+    if (
+        $databaseName !== 'katunggan_accounting_production'
+        || ($expectedDatabase !== null && $databaseName !== $expectedDatabase)
+    ) {
+        return ['valid' => false, 'reason' => 'Backup does not identify the designated production database.'];
     }
 
     // Inspect tail of file for integrity trailer
@@ -532,7 +569,67 @@ function backup_verify_file(string $filePath): array
         return ['valid' => false, 'reason' => 'Missing valid completion signature. File may be truncated or corrupted.'];
     }
 
-    return ['valid' => true, 'size' => $size, 'reason' => 'Valid backup archive.'];
+    $actualSha256 = hash_file('sha256', $filePath);
+    if (!is_string($actualSha256)) {
+        return ['valid' => false, 'reason' => 'Unable to calculate backup integrity hash.'];
+    }
+    if (
+        $expectedSha256 !== null
+        && (!preg_match('/\A[a-f0-9]{64}\z/i', $expectedSha256) || !hash_equals(strtolower($expectedSha256), $actualSha256))
+    ) {
+        return ['valid' => false, 'reason' => 'Backup integrity hash does not match the recorded file.'];
+    }
+
+    return [
+        'valid' => true,
+        'size' => $size,
+        'database_name' => $databaseName,
+        'sha256' => $actualSha256,
+        'reason' => 'Valid production backup archive.',
+    ];
+}
+
+function backup_backfill_legacy_metadata(PDO $pdo): array
+{
+    $dbName = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    if ($dbName !== 'katunggan_accounting_production') {
+        throw new RuntimeException('Backup verification metadata may only be updated in katunggan_accounting_production.');
+    }
+
+    $rows = $pdo->query("
+        SELECT id, file_name, file_path
+        FROM database_backups
+        WHERE status = 'Successful' AND (database_name IS NULL OR sha256 IS NULL)
+        ORDER BY id
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $verified = 0;
+    $unverified = [];
+    $update = $pdo->prepare("
+        UPDATE database_backups
+        SET database_name = ?, sha256 = ?, verified_at = NOW()
+        WHERE id = ? AND status = 'Successful'
+    ");
+
+    foreach ($rows as $row) {
+        $path = backup_find_file((string)$row['file_path'], (string)$row['file_name']);
+        $result = $path !== null ? backup_verify_file($path) : ['valid' => false, 'reason' => 'Backup file is missing.'];
+        if (empty($result['valid'])) {
+            $unverified[] = [
+                'id' => (int)$row['id'],
+                'file_name' => (string)$row['file_name'],
+                'reason' => (string)$result['reason'],
+            ];
+            continue;
+        }
+        $update->execute([
+            (string)$result['database_name'],
+            (string)$result['sha256'],
+            (int)$row['id'],
+        ]);
+        $verified++;
+    }
+
+    return ['verified' => $verified, 'unverified' => $unverified];
 }
 
 /**
@@ -653,13 +750,81 @@ function backup_run_scheduled_cron(PDO $pdo, bool $force = false): array
  * Strictly verifies Admin password, performs a pre-restore safety snapshot,
  * validates SQL file contents, and executes restoration.
  */
-function backup_restore_sql(PDO $pdo, string $filePath, string $adminPassword, array $user, bool $skipPasswordCheck = false, ?PDO $targetPdo = null): array
+function backup_assert_security_compatible_restore(PDO $pdo, string $sqlContent): void
+{
+    $currentIt = $pdo->query("
+        SELECT u.id, u.username, u.role_id
+        FROM app_protected_accounts p
+        JOIN app_users u ON u.id = p.user_id
+        JOIN app_roles r ON r.id = u.role_id
+        WHERE p.account_type = 'it_super_admin' AND r.name = 'IT Super Admin'
+        LIMIT 1
+    ")->fetch(PDO::FETCH_ASSOC);
+    if (!$currentIt) {
+        throw new RuntimeException('The designated IT Super Admin account is not configured in the live database.');
+    }
+
+    $hasProtectedTables = false;
+    $hasPinTable = false;
+    $hasBackupMetadataSchema = false;
+    $hasCurrentItUser = false;
+    $hasCurrentItDesignation = false;
+    $userIdPattern = preg_quote((string)$currentIt['id'], '/');
+    $roleIdPattern = preg_quote((string)$currentIt['role_id'], '/');
+    $usernamePattern = preg_quote($pdo->quote((string)$currentIt['username']), '/');
+
+    foreach (backup_split_sql_queries($sqlContent) as $query) {
+        $query = trim($query);
+        if (stripos($query, 'CREATE TABLE `app_protected_accounts`') === 0) {
+            $hasProtectedTables = true;
+        } elseif (stripos($query, 'CREATE TABLE `app_user_security_pins`') === 0) {
+            $hasPinTable = true;
+        } elseif (stripos($query, 'CREATE TABLE `database_backups`') === 0) {
+            $hasBackupMetadataSchema = strpos($query, '`database_name`') !== false
+                && strpos($query, '`sha256`') !== false;
+        } elseif (stripos($query, 'INSERT INTO `app_users`') === 0) {
+            $hasCurrentItUser = $hasCurrentItUser || preg_match(
+                '/\(\s*' . $userIdPattern . '\s*,\s*\'(?:\\\\.|[^\'])*\'\s*,\s*'
+                    . $usernamePattern . '\s*,\s*\'(?:\\\\.|[^\'])*\'\s*,\s*'
+                    . $roleIdPattern . '\s*,/s',
+                $query
+            ) === 1;
+        } elseif (stripos($query, 'INSERT INTO `app_protected_accounts`') === 0) {
+            $compactQuery = preg_replace('/\s+/', '', $query) ?? $query;
+            $hasCurrentItDesignation = $hasCurrentItDesignation
+                || strpos($compactQuery, '(' . (string)$currentIt['id'] . ',' . $pdo->quote('it_super_admin') . ',') !== false;
+        }
+    }
+
+    if (
+        !$hasProtectedTables
+        || !$hasPinTable
+        || !$hasBackupMetadataSchema
+        || !$hasCurrentItUser
+        || !$hasCurrentItDesignation
+    ) {
+        throw new RuntimeException(
+            'Restore rejected: this archive predates or omits the active security hierarchy. '
+            . 'Select a verified backup that includes the current IT account and protected security tables.'
+        );
+    }
+}
+
+function backup_restore_sql(PDO $pdo, string $filePath, string $adminPassword, array $user, bool $skipPasswordCheck = false, ?PDO $targetPdo = null, bool $pinVerified = false, ?array $backupRecord = null): array
 {
     // 1. Role verification
     $userRole = (string)($user['role'] ?? $user['role_name'] ?? '');
     $userName = (string)($user['full_name'] ?? $user['name'] ?? $user['username'] ?? 'Admin');
-    if (!in_array(strtolower($userRole), ['admin', 'owner'], true)) {
-        throw new RuntimeException('Access denied. Only an authorized Admin/Owner can restore a database backup.');
+    $isItSuperAdmin = $targetPdo === null && auth_is_it_super_admin($pdo, $user);
+    $isTinManager = auth_is_tin_manager($user) && $pinVerified;
+    if (!$isItSuperAdmin && !$isTinManager) {
+        throw new RuntimeException('Access denied. Only the designated IT Super Admin or PIN-verified Manager may restore a database backup.');
+    }
+    if ($targetPdo === null && (string)$pdo->query('SELECT DATABASE()')->fetchColumn() !== 'katunggan_accounting_production') {
+        throw new RuntimeException('Live restoration is restricted to katunggan_accounting_production.');
+    }
+    if ($backupRecord === null || (string)($backupRecord['database_name'] ?? '') !== 'katunggan_accounting_production') {
+        throw new RuntimeException('Restoration requires a registered backup verified for katunggan_accounting_production.');
     }
 
     // 2. Password verification
@@ -685,7 +850,11 @@ function backup_restore_sql(PDO $pdo, string $filePath, string $adminPassword, a
     }
     $filePath = $resolvedPath;
 
-    $verification = backup_verify_file($filePath);
+    $verification = backup_verify_file(
+        $filePath,
+        (string)$backupRecord['database_name'],
+        (string)($backupRecord['sha256'] ?? '')
+    );
     if (!$verification['valid']) {
         throw new RuntimeException('The backup file is invalid: ' . $verification['reason']);
     }
@@ -716,6 +885,10 @@ function backup_restore_sql(PDO $pdo, string $filePath, string $adminPassword, a
     // Block any attempt to touch databases outside katunggan_accounting_production
     if (preg_match('/\b(CREATE\s+DATABASE|DROP\s+DATABASE|USE\s+[`\w]+)/i', $sqlContent, $matches)) {
         throw new RuntimeException('Restoration rejected: The SQL backup file contains unauthorized database selection statements (' . htmlspecialchars($matches[0]) . ').');
+    }
+
+    if ($targetPdo === null) {
+        backup_assert_security_compatible_restore($pdo, $sqlContent);
     }
 
     try {

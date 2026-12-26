@@ -93,7 +93,6 @@ $todayRevenue = 0.0;
 $revenueByCategory = [];
 $expensesByCategory = [];
 $expensesChartUnavailable = false;
-$outstandingPayables = null;
 if ($canViewFinancial) {
     $todayRevStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM collections WHERE transaction_date = ? AND status = 'Posted' AND revenue_category <> 'Guest Deposit' AND (room_transaction_type IS NULL OR room_transaction_type <> 'Guest Deposit')");
     $todayRevStmt->execute([$today]);
@@ -128,16 +127,6 @@ if ($canViewFinancial) {
         }
     }
 
-    if ($canViewPurchases) {
-        $payablesStmt = $pdo->query(
-            "SELECT COALESCE(SUM(balance), 0) FROM (
-                SELECT i.id, GREATEST(i.amount - COALESCE(SUM(p.amount), 0), 0) AS balance
-                FROM supplier_invoices i LEFT JOIN supplier_payments p ON p.invoice_id = i.id
-                WHERE i.status <> 'Paid' GROUP BY i.id, i.amount
-            ) invoice_balances"
-        );
-        $outstandingPayables = (float)$payablesStmt->fetchColumn();
-    }
 }
 
 // Low-stock data contains no costs or financial values.
@@ -428,10 +417,11 @@ if ($canViewAudit) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dashboard | Katunggan Accounting Management System</title>
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css">
     <link rel="stylesheet" href="css/dashboard.css?v=20261111_04">
@@ -477,7 +467,6 @@ if ($canViewAudit) {
                 <a href="#low-stock-panel" class="summary-card">
                     <div class="summary-label">Low Stock Alerts</div>
                     <div class="summary-value <?= count($lowStockAlerts) > 0 ? 'summary-value-danger' : 'summary-value-success' ?>"><?= number_format(count($lowStockAlerts)) ?></div>
-                    <div class="summary-note">Items at or below minimum level</div>
                 </a>
             <?php endif; ?>
         </div>
@@ -680,7 +669,6 @@ if ($canViewAudit) {
                 <div class="panel-header">
                     <div>
                         <h2 class="panel-title">Low Stock Items</h2>
-                        <p class="panel-subtitle">Items at or below minimum level</p>
                     </div>
                     <a href="inventory.php?status=Low+Stock" class="btn btn-secondary btn-sm">View All in Inventory</a>
                 </div>
@@ -759,7 +747,6 @@ if ($canViewAudit) {
                                     </span>
                                 <?php endif; ?>
                             </div>
-                            <p class="panel-subtitle">Submitted operational summaries awaiting manager verification</p>
                         </div>
                         <a href="collections.php" class="btn btn-secondary btn-sm">All Shift Summaries</a>
                     </div>

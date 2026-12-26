@@ -53,7 +53,7 @@ CREATE TABLE `app_roles` (
 CREATE TABLE `app_role_permissions` (
   `role_id` int(10) unsigned NOT NULL,
   `module_name` varchar(80) NOT NULL,
-  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password') NOT NULL,
+  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password','reset_password') NOT NULL,
   PRIMARY KEY (`role_id`,`module_name`,`permission_name`),
   CONSTRAINT `fk_app_permissions_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -97,6 +97,34 @@ CREATE TABLE `app_users` (
   KEY `fk_app_users_role` (`role_id`),
   CONSTRAINT `fk_app_users_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Table: app_protected_accounts
+
+CREATE TABLE `app_protected_accounts` (
+  `user_id` int(10) unsigned NOT NULL,
+  `account_type` enum('it_super_admin','business_admin') NOT NULL,
+  `assigned_by` int(10) unsigned DEFAULT NULL,
+  `assigned_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `uq_protected_account_type` (`account_type`),
+  CONSTRAINT `fk_protected_account_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `fk_protected_account_assigner` FOREIGN KEY (`assigned_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Table: app_user_security_pins
+
+CREATE TABLE `app_user_security_pins` (
+  `user_id` int(10) unsigned NOT NULL,
+  `pin_hash` varchar(255) NOT NULL,
+  `must_change` tinyint(1) NOT NULL DEFAULT 1,
+  `failed_attempts` smallint unsigned NOT NULL DEFAULT 0,
+  `locked_until` datetime DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `updated_by` int(10) unsigned DEFAULT NULL,
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_user_security_pin_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_user_security_pin_updater` FOREIGN KEY (`updated_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: audit_log
 
@@ -209,8 +237,10 @@ CREATE TABLE `database_backups` (
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `backup_type` enum('Manual','Automatic','Pre-Restore') NOT NULL DEFAULT 'Manual',
   `file_name` varchar(255) NOT NULL,
+  `database_name` varchar(128) DEFAULT NULL,
   `file_path` varchar(500) NOT NULL,
   `file_size` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `sha256` char(64) DEFAULT NULL,
   `status` enum('Successful','Failed') NOT NULL DEFAULT 'Successful',
   `error_details` text DEFAULT NULL,
   `tables_count` int(10) unsigned NOT NULL DEFAULT 0,

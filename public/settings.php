@@ -5,18 +5,22 @@ require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
 require_once __DIR__ . '/../app/profile_photos.php';
 require_once __DIR__ . '/../app/backup.php';
+require_once __DIR__ . '/../app/user_security_pins.php';
 
 $authUser = auth_require_login($pdo);
 $currentUser = pi_current_user();
 $isAdmin = strcasecmp((string)($authUser['role'] ?? ''), 'Admin') === 0;
-$canManageSettings = $isAdmin
-    && auth_user_can($pdo, 'Settings', 'view')
-    && auth_user_can($pdo, 'User Accounts', 'view');
+$isItSuperAdmin = auth_is_it_super_admin($pdo, $authUser);
+$isTinManager = auth_is_tin_manager($authUser);
+$canViewUserAccounts = auth_user_can($pdo, 'User Accounts', 'view')
+    && ($isAdmin || $isItSuperAdmin || $isTinManager);
+$canManageSettings = $isAdmin || $isItSuperAdmin || $isTinManager;
+$canAccessBackups = $isItSuperAdmin || $isTinManager;
 
 if (isset($_GET['download_backup_id'])) {
-    if (!$isAdmin) {
+    if (!$canAccessBackups) {
         http_response_code(403);
-        exit('Access denied. Administrator access is required.');
+        exit('Access denied. Backup access is restricted to the designated IT Super Admin and Tin.');
     }
     $token = (string)($_GET['csrf'] ?? '');
     if (!hash_equals(pi_csrf_token(), $token)) {
@@ -28,9 +32,16 @@ if (isset($_GET['download_backup_id'])) {
         $stmt = $pdo->prepare("SELECT * FROM database_backups WHERE id = ? LIMIT 1");
         $stmt->execute([$backupId]);
         $backup = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($backup) {
+        if (
+            $backup
+            && $backup['status'] === 'Successful'
+            && (string)($backup['database_name'] ?? '') === 'katunggan_accounting_production'
+        ) {
             $filePath = backup_find_file((string)$backup['file_path'], (string)$backup['file_name']);
-            if ($filePath && is_file($filePath)) {
+            $verification = $filePath
+                ? backup_verify_file($filePath, (string)($backup['database_name'] ?? ''), (string)($backup['sha256'] ?? ''))
+                : ['valid' => false];
+            if ($filePath && is_file($filePath) && !empty($verification['valid'])) {
                 pi_audit($pdo, 'Backup Downloaded', 'database_backups', (int)$backup['id'], [
                     'file_name' => $backup['file_name'],
                     'file_size' => (int)$backup['file_size'],
@@ -55,9 +66,8 @@ if (isset($_GET['download_backup_id'])) {
 // Server-side enforcement: Deny access to backup section for non-admin users
 $requestedNav = (string)($_GET['section'] ?? $_GET['tab'] ?? '');
 if (in_array(strtolower($requestedNav), ['section-backups', 'backups', 'backup'], true)) {
-    if (!$isAdmin) {
-        http_response_code(403);
-        exit('Access denied. Database Backup and Restore is accessible exclusively to the Administrator.');
+    if (!$canAccessBackups) {
+        auth_deny_access($pdo, 'Access denied. Backup access is restricted to the designated IT Super Admin and Tin.');
     }
 }
 $profilePhotoError = '';
@@ -72,6 +82,40 @@ $csrf = pi_csrf_token();
 
 function settings_h($value): string { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); }
 
+function settings_error_log_preview(): array
+{
+    $configuredPath = trim((string)ini_get('error_log'));
+    if ($configuredPath === '' || in_array(strtolower($configuredPath), ['syslog', 'stderr'], true)) {
+        return ['status' => 'No readable file-based PHP error log is configured.', 'lines' => []];
+    }
+
+    $path = realpath($configuredPath);
+    if ($path === false || !is_file($path) || !is_readable($path)) {
+        return ['status' => 'The configured PHP error log is not readable by the application.', 'lines' => []];
+    }
+
+    $handle = fopen($path, 'rb');
+    if ($handle === false) {
+        return ['status' => 'The configured PHP error log could not be opened.', 'lines' => []];
+    }
+    $size = filesize($path);
+    if ($size > 32768) {
+        fseek($handle, -32768, SEEK_END);
+    }
+    $contents = stream_get_contents($handle);
+    fclose($handle);
+    if ($contents === false) {
+        return ['status' => 'The configured PHP error log could not be read.', 'lines' => []];
+    }
+
+    $lines = array_slice(preg_split('/\r\n|\r|\n/', $contents) ?: [], -60);
+    foreach ($lines as &$line) {
+        $line = preg_replace('/\b(password|pass|pin|token|secret|authorization|cookie)\b\s*(?:=|:)\s*[^,\s;]+/i', '$1=[REDACTED]', $line) ?? '';
+    }
+    unset($line);
+    return ['status' => 'Showing at most the latest 60 lines; sensitive key/value fields are redacted.', 'lines' => $lines];
+}
+
 $action = (string)($_POST['action'] ?? '');
 $isProfilePhotoAction = in_array($action, ['upload_profile_photo', 'remove_profile_photo'], true);
 $isSelfAccountAction = $isProfilePhotoAction || ($action === 'change_personal_password');
@@ -84,9 +128,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup
         echo json_encode(['success' => false, 'error' => 'Security check failed. Please reload the page and try again.']);
         exit;
     }
-    if (!$isAdmin || !auth_user_can($pdo, 'Settings', 'edit')) {
+    if (!$canAccessBackups) {
         http_response_code(403);
-        echo json_encode(['success' => false, 'error' => 'Administrator access is required to create a database backup.']);
+        echo json_encode(['success' => false, 'error' => 'Backup access is restricted to the designated IT Super Admin and Tin.']);
         exit;
     }
 
@@ -96,6 +140,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup
             throw new RuntimeException((string)($result['error'] ?? 'Unable to create the database backup.'));
         }
         $result['download_url'] = 'settings.php?download_backup_id=' . (int)$result['id'] . '&csrf=' . rawurlencode(pi_csrf_token());
+        unset($result['file_path'], $result['secondary_warning']);
         echo json_encode($result);
     } catch (Throwable $error) {
         http_response_code(500);
@@ -203,16 +248,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
     }
 }
 
-if (
-    ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST'
-    && $action === 'reset_password'
-    && !$isAdmin
-) {
-    http_response_code(403);
-    exit('Administrator access is required to reset user passwords.');
-}
-
 if (!$canManageSettings) {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+        auth_deny_access($pdo, 'Access denied. You do not have permission to access user management or system settings.');
+    }
+    $requestedRestrictedSection = strtolower(trim((string)($_GET['section'] ?? $_GET['tab'] ?? '')));
+    if (
+        in_array($requestedRestrictedSection, ['security', 'section-security', 'users', 'section-users', 'roles', 'section-roles', 'backups', 'section-backups', 'backup', 'maintenance', 'section-maintenance'], true)
+        || isset($_GET['role'])
+    ) {
+        auth_deny_access($pdo, 'Access denied. You do not have permission to access user management or system settings.');
+    }
     ?>
     <!doctype html>
     <html lang="en">
@@ -220,9 +266,10 @@ if (!$canManageSettings) {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>My Profile | Katunggan Accounting</title>
-        <link rel="stylesheet" href="css/sidebar.css">
+        <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
+        <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
         <link rel="stylesheet" href="css/collections.css">
-        <link rel="stylesheet" href="css/profile.css?v=20261110_04">
+        <link rel="stylesheet" href="css/profile.css?v=<?= filemtime(__DIR__ . '/css/profile.css') ?>">
     </head>
     <body class="settings-page">
     <div class="page-layout">
@@ -249,7 +296,7 @@ if (!$canManageSettings) {
             </div>
         </main>
     </div>
-    <script src="js/settings-tabs.js?v=20261110_04" defer></script>
+    <script src="js/settings-tabs.js?v=20261224_05" defer></script>
     </body>
     </html>
     <?php
@@ -269,7 +316,7 @@ $accessLevels = [
 $additionalPermissionChoices = [
     'Daily Sales / Shift Summary' => ['submit' => 'Submit', 'check' => 'Check', 'return' => 'Return for correction'],
     'Inventory' => ['stock_in' => 'Record stock in', 'stock_out' => 'Record stock out', 'adjust_stock' => 'Adjust stock'],
-    'Purchase & Payables' => ['receive_delivery' => 'Receive delivery', 'approve_excess_delivery' => 'Approve excess delivery', 'record_payment' => 'Record supplier payment'],
+    'Purchase & Payables' => ['receive_delivery' => 'Receive delivery', 'approve_excess_delivery' => 'Approve excess delivery'],
     'Expenses' => ['void' => 'Void expense'],
     'General Ledger' => ['post' => 'Post journal', 'reverse' => 'Reverse journal', 'manage_mappings' => 'Manage mappings'],
     'Chart of Accounts' => ['manage_accounts' => 'Manage accounts'],
@@ -286,11 +333,12 @@ try {
 
 if (!$schemaReady) {
     http_response_code(503);
-    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Settings setup required</title><link rel="stylesheet" href="css/sidebar.css"><link rel="stylesheet" href="css/collections.css"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/profile_photo_section.php'; ?></div></main></div></body></html><?php exit;
+    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Settings setup required</title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/profile_photo_section.php'; ?></div></main></div></body></html><?php exit;
 }
 
 $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
 $pinExists = is_string($pinRow) && $pinRow !== '';
+$managerPinState = $isTinManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 $verifyPin = static function () use ($pinExists, $pinRow): void {
     if (!$pinExists) {
         throw new RuntimeException('Admin Security PIN has not been set yet. Please set an Admin PIN in the section below first.');
@@ -298,6 +346,15 @@ $verifyPin = static function () use ($pinExists, $pinRow): void {
     $enteredPin = (string)($_POST['admin_pin'] ?? '');
     if ($enteredPin === '' || !password_verify($enteredPin, (string)$pinRow)) {
         throw new RuntimeException('Admin PIN verification failed. Incorrect PIN entered.');
+    }
+};
+$verifyAdminMutation = static function () use ($isAdmin, $isItSuperAdmin, $verifyPin): void {
+    if ($isAdmin) {
+        $verifyPin();
+        return;
+    }
+    if (!$isItSuperAdmin) {
+        throw new RuntimeException('Only an authorized administrator may modify accounts or permissions.');
     }
 };
 
@@ -313,25 +370,74 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         'reset_password' => ['User Accounts', 'manage_users'],
         'unlock_user' => ['User Accounts', 'manage_users'],
         'delete_user' => ['User Accounts', 'manage_users'],
-        'create_backup' => ['Settings', 'edit'],
         'update_backup_settings' => ['Settings', 'edit'],
-        'restore_backup' => ['Settings', 'edit'],
+        'toggle_maintenance' => ['IT Maintenance & Recovery Center', 'manage_maintenance'],
+        'verify_legacy_backups' => ['Database Backup & Restore', 'manage_backup_retention'],
     ][$action] ?? null;
 
-    if ($requiredPermission === null) {
+    $managerActions = ['reset_password', 'change_manager_pin', 'create_backup', 'restore_backup'];
+    if ($isTinManager && !in_array($action, $managerActions, true)) {
+        auth_deny_access($pdo, 'Access denied. Tin may view user accounts and backups, reset passwords with her Security PIN, and manage her own PIN only.');
+    }
+
+    if ($action === 'change_manager_pin') {
+        if (!$isTinManager) {
+            http_response_code(403);
+            exit('Only Tin may change her own Security PIN.');
+        }
+    } elseif ($action === 'recover_manager_pin') {
+        if (!$isItSuperAdmin) {
+            http_response_code(403);
+            exit('Only the designated IT Super Admin may recover Tin’s Security PIN.');
+        }
+    } elseif (in_array($action, ['create_backup', 'restore_backup'], true)) {
+        if (!$canAccessBackups) {
+            http_response_code(403);
+            exit('Backup access is restricted to the designated IT Super Admin and Tin.');
+        }
+    } elseif ($action === 'update_backup_settings') {
+        if (!$isItSuperAdmin) {
+            http_response_code(403);
+            exit('Only the designated IT Super Admin may change technical backup settings.');
+        }
+    } elseif ($action === 'toggle_maintenance') {
+        if (!$isItSuperAdmin) {
+            http_response_code(403);
+            exit('Only the designated IT Super Admin may change maintenance mode.');
+        }
+    } elseif ($action === 'verify_legacy_backups') {
+        if (!$isItSuperAdmin) {
+            http_response_code(403);
+            exit('Only the designated IT Super Admin may verify legacy backup metadata.');
+        }
+    } elseif ($requiredPermission === null) {
         http_response_code(400);
         exit('Unsupported settings action.');
     }
-    if (in_array($action, ['create_backup', 'update_backup_settings', 'restore_backup'], true)) {
-        if (!$isAdmin) {
-            http_response_code(403);
-            exit('Access denied. Database Backup and Restore is accessible exclusively to the Administrator.');
-        }
+
+    if ($action === 'reset_password' && $isTinManager) {
+        auth_require_permission($pdo, 'User Accounts', 'reset_password');
+    } elseif (!in_array($action, ['change_manager_pin', 'recover_manager_pin', 'create_backup', 'restore_backup'], true)) {
+        auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
     }
-    auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
 
     try {
-        if ($action === 'set_pin') {
+        if ($action === 'change_manager_pin') {
+            user_security_change_own_pin(
+                $pdo,
+                $authUser,
+                (string)($_POST['current_pin'] ?? ''),
+                (string)($_POST['new_pin'] ?? ''),
+                (string)($_POST['confirm_pin'] ?? '')
+            );
+            $messages[] = 'Your Security PIN has been changed successfully.';
+        } elseif ($action === 'recover_manager_pin') {
+            $temporaryManagerPin = user_security_provision_manager_pin($pdo, $authUser);
+            $messages[] = 'Tin’s one-time Security PIN: ' . $temporaryManagerPin . '. It will be required to set a new PIN on first use.';
+        } elseif ($action === 'set_pin') {
+            if (!$isAdmin) {
+                throw new RuntimeException('Only the Business Administrator may change the shared business PIN.');
+            }
             if ($pinExists) {
                 $currentPin = (string)($_POST['current_pin'] ?? $_POST['admin_pin'] ?? '');
                 if ($currentPin === '' || !password_verify($currentPin, (string)$pinRow)) {
@@ -351,11 +457,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $pinRow = password_hash($pin, PASSWORD_DEFAULT);
             $pinExists = true;
         } elseif ($action === 'save_permissions') {
-            $verifyPin();
+            $verifyAdminMutation();
             $roleId = (int)($_POST['role_id'] ?? 0);
             $roleQ = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleQ->execute([$roleId]); $roleName = $roleQ->fetchColumn();
             if (!$roleName) throw new RuntimeException('Choose a valid role.');
-            if ($roleName === 'Admin') throw new RuntimeException('Admin permissions are fixed to preserve full administrator access.');
+            if (in_array($roleName, ['Admin', 'IT Super Admin'], true)) {
+                throw new RuntimeException('Protected system role permissions cannot be edited here.');
+            }
             $pdo->beginTransaction();
             $pdo->prepare('DELETE FROM app_role_permissions WHERE role_id=?')->execute([$roleId]);
             $insert = $pdo->prepare('INSERT INTO app_role_permissions (role_id,module_name,permission_name) VALUES (?,?,?)');
@@ -367,13 +475,31 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             foreach ((array)($_POST['extra_permissions'] ?? []) as $module => $submitted) {
                 if (!isset($additionalPermissionChoices[$module]) || !is_array($submitted)) continue;
                 foreach (array_keys($additionalPermissionChoices[$module]) as $permission) {
-                    if (in_array($permission, $submitted, true)) $insert->execute([$roleId, $module, $permission]);
+                    if (
+                        in_array($permission, $submitted, true)
+                        && !($roleName === 'Manager' && in_array($permission, ['view_audit_log', 'manage_users', 'manage_permissions'], true))
+                    ) {
+                        $insert->execute([$roleId, $module, $permission]);
+                    }
                 }
+            }
+            if ($roleName === 'Manager') {
+                $pdo->prepare("
+                    INSERT INTO app_role_permissions (role_id, module_name, permission_name)
+                    VALUES (?, 'User Accounts', 'view'), (?, 'User Accounts', 'reset_password')
+                ")->execute([$roleId, $roleId]);
+                $pdo->prepare("
+                    DELETE FROM app_role_permissions
+                    WHERE role_id = ? AND (
+                        module_name IN ('Settings', 'Audit Log')
+                        OR permission_name IN ('manage_users', 'manage_permissions', 'view_audit_log')
+                    )
+                ")->execute([$roleId]);
             }
             $pdo->commit();
             $messages[] = 'Role permissions updated.';
         } elseif ($action === 'rename_role') {
-            $verifyPin();
+            $verifyAdminMutation();
             $roleId = filter_var($_POST['role_id'] ?? null, FILTER_VALIDATE_INT);
             $newRoleName = trim((string)($_POST['role_name'] ?? ''));
             if (!$roleId || $roleId < 1) {
@@ -386,7 +512,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             if (!is_string($oldRoleName) || $oldRoleName === '') {
                 throw new RuntimeException('Choose a valid role.');
             }
-            if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting'], true)) {
+            if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin'], true)) {
                 throw new RuntimeException('Core system roles cannot be renamed.');
             }
             if (
@@ -412,8 +538,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $pdo->commit();
             $messages[] = "Role '{$oldRoleName}' renamed to '{$newRoleName}'. Historical transaction attribution is unchanged.";
         } elseif ($action === 'save_user') {
-            // Require Admin PIN for modifying or creating ANY account
-            $verifyPin();
+            $verifyAdminMutation();
 
             $id = (int)($_POST['id'] ?? 0);
             $name = trim((string)($_POST['full_name'] ?? ''));
@@ -426,15 +551,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
             $roleQ = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleQ->execute([$roleId]); $roleName = $roleQ->fetchColumn();
             if (!$roleName) throw new RuntimeException('Choose a valid role.');
+            if ($roleName === 'IT Super Admin') {
+                throw new RuntimeException('IT Super Admin accounts can only be provisioned or transferred through the protected IT workflow.');
+            }
 
             $existing = null;
             if ($id) {
-                $q = $pdo->prepare('SELECT u.id,u.role_id,u.status,r.name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
+                $q = $pdo->prepare('SELECT u.id,u.full_name AS name,u.role_id,u.status,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
                 $q->execute([$id]);
                 $existing = $q->fetch(PDO::FETCH_ASSOC);
                 if (!$existing) throw new RuntimeException('User account not found.');
             }
 
+            if (!empty($existing['account_type'])) {
+                throw new RuntimeException('Protected administrator accounts cannot be changed through standard user editing.');
+            }
             if ($existing && $existing['name'] === 'Admin' && ($roleName !== 'Admin' || $status !== 'Active')) {
                 throw new RuntimeException('An Admin account cannot be demoted or deactivated.');
             }
@@ -470,15 +601,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 $messages[] = "New user account '{$username}' created successfully. The user will be required to change their temporary password upon first login.";
             }
         } elseif ($action === 'toggle_status') {
-            // Require Admin PIN to deactivate or activate any account
-            $verifyPin();
+            $verifyAdminMutation();
 
             $id = (int)($_POST['id'] ?? 0);
-            $q = $pdo->prepare('SELECT u.id, u.username, u.status, r.name AS role_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
+            $q = $pdo->prepare('SELECT u.id, u.username, u.status, r.name AS role_name, p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
             $q->execute([$id]);
             $target = $q->fetch(PDO::FETCH_ASSOC);
             if (!$target) throw new RuntimeException('User account not found.');
 
+            if (!empty($target['account_type']) || $target['role_name'] === 'IT Super Admin') {
+                throw new RuntimeException('Protected administrator accounts cannot be activated or deactivated here.');
+            }
             if ($target['role_name'] === 'Admin' && $target['status'] === 'Active') {
                 throw new RuntimeException('An Admin account cannot be deactivated.');
             }
@@ -491,15 +624,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
             $messages[] = "User '{$target['username']}' status changed to {$newStatus}.";
         } elseif ($action === 'reset_password') {
-            $verifyPin();
+            if ($isTinManager) {
+                user_security_verify_pin(
+                    $pdo,
+                    $authUser,
+                    (string)($_POST['security_pin'] ?? ''),
+                    'Manager Password Reset PIN Verification'
+                );
+            } else {
+                $verifyAdminMutation();
+            }
             $id = (int)($_POST['id'] ?? 0);
             $password = auth_default_temporary_password();
 
-            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
+            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name, p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
             $targetQ->execute([$id]);
             $targetUser = $targetQ->fetch(PDO::FETCH_ASSOC);
             if (!$targetUser) {
                 throw new RuntimeException('User account not found.');
+            }
+            if ($targetUser['role_name'] === 'IT Super Admin') {
+                throw new RuntimeException('The designated IT Super Admin cannot be reset from User Accounts.');
             }
 
             $newHash = password_hash($password, PASSWORD_DEFAULT);
@@ -515,18 +660,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 'target_username' => $targetUser['username'],
                 'target_role' => $targetUser['role_name'],
                 'reset_by' => $authUser['username'],
-                'reset_to_default' => true
+                'temporary_password_generated' => true
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
-            $messages[] = "Password for '{$targetUser['username']}' has been reset to the default temporary password '{$password}'. The user must change it upon next login.";
+            $messages[] = "Password for '{$targetUser['username']}' has been reset. One-time temporary password: {$password}. It must be changed at next login.";
         } elseif ($action === 'unlock_user') {
-            $verifyPin();
+            $verifyAdminMutation();
             $id = (int)($_POST['id'] ?? 0);
-            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
+            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name, p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
             $targetQ->execute([$id]);
             $targetUser = $targetQ->fetch(PDO::FETCH_ASSOC);
             if (!$targetUser) {
                 throw new RuntimeException('User account not found.');
+            }
+            if (!empty($targetUser['account_type']) || $targetUser['role_name'] === 'IT Super Admin') {
+                throw new RuntimeException('Protected administrator accounts cannot be unlocked through standard user management.');
             }
 
             $pdo->prepare('UPDATE app_users SET failed_login_attempts=0, locked_until=NULL WHERE id=?')->execute([$id]);
@@ -539,11 +687,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
 
             $messages[] = "User account '{$targetUser['username']}' has been unlocked successfully. Failed login attempts reset to 0.";
         } elseif ($action === 'delete_user') {
-            $verifyPin();
+            $verifyAdminMutation();
             $id = (int)($_POST['id'] ?? 0);
-            $q = $pdo->prepare('SELECT r.name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=?');
+            $q = $pdo->prepare('SELECT r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
             $q->execute([$id]);
-            if ($q->fetchColumn() === 'Admin') throw new RuntimeException('Admin accounts cannot be deleted.');
+            $target = $q->fetch(PDO::FETCH_ASSOC);
+            if (!$target) throw new RuntimeException('User account not found.');
+            if (!empty($target['account_type']) || in_array($target['name'], ['Admin', 'IT Super Admin'], true)) {
+                throw new RuntimeException('Protected administrator accounts cannot be deleted.');
+            }
             $pdo->prepare('DELETE FROM app_users WHERE id=?')->execute([$id]);
             $messages[] = 'User account deleted successfully.';
         } elseif ($action === 'create_backup') {
@@ -564,11 +716,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
             $msg = "Database backup '{$result['file_name']}' (" . backup_format_size($result['file_size']) . ") created and verified successfully.";
             if (!empty($result['secondary_warning'])) {
-                $msg .= " (Note: " . $result['secondary_warning'] . ")";
+                $msg .= ' The configured secondary backup copy could not be completed; contact IT.';
             }
             $messages[] = $msg;
         } elseif ($action === 'update_backup_settings') {
-            $verifyPin();
+            if (!$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may update technical backup settings.');
+            }
             $autoEnabled = !empty($_POST['auto_enabled']);
             $scheduleTime = trim((string)($_POST['schedule_time'] ?? '22:00'));
             $retentionDays = max(1, min(365, (int)($_POST['retention_days'] ?? 30)));
@@ -580,63 +734,92 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 'secondary_dir'  => $secondaryDir,
             ], $authUser['name'] . ' [' . $authUser['role'] . ']', (int)$authUser['id']);
             $messages[] = 'Automatic daily backup settings updated successfully.';
+        } elseif ($action === 'toggle_maintenance') {
+            if (!$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may change maintenance mode.');
+            }
+            $enabled = (($_POST['maintenance_enabled'] ?? '') === '1') ? '1' : '0';
+            $pdo->prepare("
+                INSERT INTO app_security_settings (setting_key, setting_value)
+                VALUES ('maintenance_mode_enabled', ?)
+                ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)
+            ")->execute([$enabled]);
+            pi_audit(
+                $pdo,
+                $enabled === '1' ? 'Maintenance Mode Enabled' : 'Maintenance Mode Disabled',
+                'app_security_settings',
+                null,
+                ['maintenance_mode_enabled' => $enabled],
+                $authUser['name'] . ' [' . $authUser['role'] . ']'
+            );
+            $messages[] = $enabled === '1'
+                ? 'Maintenance mode enabled. Only the designated IT Super Admin can access the application.'
+                : 'Maintenance mode disabled.';
+        } elseif ($action === 'verify_legacy_backups') {
+            if (!$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may verify legacy backup metadata.');
+            }
+            $backfill = backup_backfill_legacy_metadata($pdo);
+            pi_audit($pdo, 'Legacy Backup Metadata Verification Completed', 'database_backups', null, [
+                'verified_count' => (int)$backfill['verified'],
+                'unverified_count' => count($backfill['unverified']),
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+            $messages[] = count($backfill['unverified']) === 0
+                ? (int)$backfill['verified'] . ' legacy backup(s) verified successfully.'
+                : (int)$backfill['verified'] . ' legacy backup(s) verified; ' . count($backfill['unverified']) . ' missing or invalid archive(s) remain unavailable for restore.';
         } elseif ($action === 'restore_backup') {
-            $adminPassword = (string)($_POST['admin_password'] ?? '');
-            if ($adminPassword === '') {
-                throw new RuntimeException('Admin password is required to authorize live database restoration.');
+            $currentPassword = (string)($_POST['admin_password'] ?? '');
+            if ($currentPassword === '') {
+                throw new RuntimeException('Your current login password is required to authorize database restoration.');
             }
             if (empty($_POST['confirm_restore'])) {
                 throw new RuntimeException('You must check the confirmation checkbox acknowledging that restoration replaces existing database records.');
             }
 
-            $sourceType = (string)($_POST['restore_source'] ?? 'existing');
-            $restoreFilePath = '';
-            $tempFileToDelete = null;
-
-            if ($sourceType === 'upload') {
-                if (!isset($_FILES['restore_file']) || empty($_FILES['restore_file']['tmp_name'])) {
-                    throw new RuntimeException('Please choose an SQL backup file to upload.');
-                }
-                $file = $_FILES['restore_file'];
-                if ($file['error'] !== UPLOAD_ERR_OK) {
-                    throw new RuntimeException('File upload failed with error code ' . (int)$file['error']);
-                }
-                $origName = (string)$file['name'];
-                if (strtolower(pathinfo($origName, PATHINFO_EXTENSION)) !== 'sql') {
-                    throw new RuntimeException('Invalid file type. Only .sql database backup files are accepted.');
-                }
-                $tempTarget = backup_get_storage_dir() . DIRECTORY_SEPARATOR . 'temp_restore_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.sql';
-                if (!move_uploaded_file($file['tmp_name'], $tempTarget)) {
-                    throw new RuntimeException('Failed to process uploaded file.');
-                }
-                $restoreFilePath = $tempTarget;
-                $tempFileToDelete = $tempTarget;
-            } else {
-                $backupId = filter_var($_POST['existing_backup_id'] ?? null, FILTER_VALIDATE_INT);
-                if (!$backupId) {
-                    throw new RuntimeException('Please select an existing backup archive to restore.');
-                }
-                $stmt = $pdo->prepare("SELECT * FROM database_backups WHERE id = ? AND status = 'Successful' LIMIT 1");
-                $stmt->execute([$backupId]);
-                $row = $stmt->fetch(PDO::FETCH_ASSOC);
-                if (!$row) {
-                    throw new RuntimeException('The selected backup archive record could not be found.');
-                }
-                $foundFile = backup_find_file((string)$row['file_path'], (string)$row['file_name']);
-                if (!$foundFile || !is_file($foundFile)) {
-                    throw new RuntimeException('The selected backup archive file could not be found on the server.');
-                }
-                $restoreFilePath = $foundFile;
+            $backupId = filter_var($_POST['existing_backup_id'] ?? null, FILTER_VALIDATE_INT);
+            if (!$backupId || $backupId < 1) {
+                throw new RuntimeException('Select a verified production backup from server history.');
             }
 
-            try {
-                $restoreResult = backup_restore_sql($pdo, $restoreFilePath, $adminPassword, $authUser);
-                $messages[] = $restoreResult['message'];
-            } finally {
-                if ($tempFileToDelete && is_file($tempFileToDelete)) {
-                    @unlink($tempFileToDelete);
-                }
+            $stmt = $pdo->prepare("SELECT * FROM database_backups WHERE id = ? AND status = 'Successful' LIMIT 1");
+            $stmt->execute([$backupId]);
+            $backupRecord = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$backupRecord || (string)$backupRecord['database_name'] !== 'katunggan_accounting_production') {
+                throw new RuntimeException('The selected backup is not a registered production archive.');
             }
+            $restoreFilePath = backup_find_file((string)$backupRecord['file_path'], (string)$backupRecord['file_name']);
+            if (!$restoreFilePath) {
+                throw new RuntimeException('The selected backup archive file could not be found on the server.');
+            }
+            $verification = backup_verify_file(
+                $restoreFilePath,
+                (string)$backupRecord['database_name'],
+                (string)($backupRecord['sha256'] ?? '')
+            );
+            if (empty($verification['valid'])) {
+                throw new RuntimeException('The selected archive failed verification: ' . ($verification['reason'] ?? 'unknown verification error'));
+            }
+
+            $pinVerified = false;
+            if ($isTinManager) {
+                $pinVerified = user_security_verify_pin(
+                    $pdo,
+                    $authUser,
+                    (string)($_POST['security_pin'] ?? ''),
+                    'Database Restore PIN Verification'
+                );
+            }
+            $restoreResult = backup_restore_sql(
+                $pdo,
+                $restoreFilePath,
+                $currentPassword,
+                $authUser,
+                false,
+                null,
+                $pinVerified,
+                $backupRecord
+            );
+            $messages[] = $restoreResult['message'];
         }
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -644,6 +827,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
     }
     $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
     $pinExists = is_string($pinRow) && $pinRow !== '';
+    $managerPinState = $isTinManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 }
 
 $roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
@@ -656,12 +840,87 @@ if ($selectedRoleId) {
     $q->execute([$selectedRoleId]);
     foreach ($q as $row) $savedPermissions[$row['module_name']][$row['permission_name']] = true;
 }
-$users = $pdo->query('SELECT u.*, r.name AS role_name FROM app_users u JOIN app_roles r ON r.id=u.role_id ORDER BY u.id DESC')->fetchAll(PDO::FETCH_ASSOC);
-$backupSettings = $isAdmin ? backup_get_settings($pdo) : [];
-$backupHistory = $isAdmin ? $pdo->query("SELECT * FROM database_backups ORDER BY created_at DESC, id DESC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC) : [];
-$lastSuccessfulBackup = $isAdmin ? $pdo->query("SELECT * FROM database_backups WHERE status = 'Successful' ORDER BY created_at DESC, id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC) : null;
-$lastAutoBackup = $isAdmin ? $pdo->query("SELECT * FROM database_backups WHERE backup_type = 'Automatic' ORDER BY created_at DESC, id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC) : null;
-$availableSuccessfulBackups = $isAdmin ? $pdo->query("SELECT id, file_name, file_size, created_at FROM database_backups WHERE status = 'Successful' ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC) : [];
+$users = $canViewUserAccounts
+    ? $pdo->query("SELECT u.id,u.full_name,u.username,u.role_id,u.status,u.failed_login_attempts,u.locked_until,r.name AS role_name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE r.name <> 'IT Super Admin' AND COALESCE(p.account_type, '') <> 'it_super_admin' ORDER BY u.id DESC")->fetchAll(PDO::FETCH_ASSOC)
+    : [];
+$maintenanceEnabled = (string)$pdo->query("
+    SELECT setting_value FROM app_security_settings
+    WHERE setting_key = 'maintenance_mode_enabled' LIMIT 1
+")->fetchColumn() === '1';
+$systemDiagnostics = [];
+$errorLogPreview = ['status' => '', 'lines' => []];
+if ($isItSuperAdmin) {
+    $currentDatabase = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+    $tableCount = count($pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN));
+    $backupDirectory = backup_get_storage_dir();
+    $documentRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    $backupPathReal = realpath($backupDirectory);
+    $backupOutsideWebRoot = $backupPathReal !== false
+        && ($documentRoot === false || strncasecmp($backupPathReal, $documentRoot . DIRECTORY_SEPARATOR, strlen($documentRoot . DIRECTORY_SEPARATOR)) !== 0);
+    $systemDiagnostics = [
+        ['Production database identity', $currentDatabase === 'katunggan_accounting_production' ? 'Healthy' : 'Unexpected database: ' . $currentDatabase],
+        ['Database connectivity', 'Healthy'],
+        ['Database tables detected', (string)$tableCount],
+        ['Backup storage', is_dir($backupDirectory) && is_writable($backupDirectory) && $backupOutsideWebRoot ? 'Writable and outside web root' : 'Check storage location and permissions'],
+        ['PHP version', PHP_VERSION],
+        ['Maintenance mode', $maintenanceEnabled ? 'Enabled' : 'Disabled'],
+    ];
+    $errorLogPreview = settings_error_log_preview();
+}
+$itAccountAssignedAt = $canAccessBackups
+    ? $pdo->query("SELECT assigned_at FROM app_protected_accounts WHERE account_type = 'it_super_admin' LIMIT 1")->fetchColumn()
+    : false;
+$backupSettings = $isItSuperAdmin ? backup_get_settings($pdo) : [];
+$backupHistory = $canAccessBackups
+    ? $pdo->query($isItSuperAdmin
+        ? "SELECT * FROM database_backups WHERE database_name = 'katunggan_accounting_production' ORDER BY created_at DESC, id DESC LIMIT 50"
+        : "SELECT id,backup_type,file_name,database_name,file_path,file_size,status,tables_count,records_count,created_by,created_at,verified_at,sha256 FROM database_backups WHERE database_name = 'katunggan_accounting_production' ORDER BY created_at DESC,id DESC LIMIT 50"
+    )->fetchAll(PDO::FETCH_ASSOC)
+    : [];
+$lastSuccessfulBackup = null;
+$lastAutoBackup = $isItSuperAdmin
+    ? $pdo->query("SELECT * FROM database_backups WHERE backup_type = 'Automatic' ORDER BY created_at DESC, id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC)
+    : null;
+$availableSuccessfulBackups = [];
+if ($canAccessBackups && is_string($itAccountAssignedAt) && $itAccountAssignedAt !== '') {
+    $availableStmt = $pdo->prepare("
+        SELECT id, file_name, database_name, sha256, file_path, file_size, created_at
+        FROM database_backups
+        WHERE database_name = 'katunggan_accounting_production'
+          AND status = 'Successful'
+          AND created_at >= ?
+        ORDER BY created_at DESC
+    ");
+    $availableStmt->execute([$itAccountAssignedAt]);
+    $availableSuccessfulBackups = $availableStmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+foreach ($backupHistory as &$backupRow) {
+    $backupPath = backup_find_file((string)$backupRow['file_path'], (string)$backupRow['file_name']);
+    $backupCheck = $backupPath
+        ? backup_verify_file($backupPath, (string)($backupRow['database_name'] ?? ''), (string)($backupRow['sha256'] ?? ''))
+        : ['valid' => false];
+    $backupRow['_verified'] = !empty($backupCheck['valid']);
+    $backupRow['_restore_compatible_window'] = is_string($itAccountAssignedAt)
+        && (string)$backupRow['created_at'] >= $itAccountAssignedAt;
+}
+unset($backupRow);
+
+$availableSuccessfulBackups = array_values(array_filter(
+    $availableSuccessfulBackups,
+    static function (array $backupRow): bool {
+        $backupPath = backup_find_file((string)$backupRow['file_path'], (string)$backupRow['file_name']);
+        if ($backupPath === null) {
+            return false;
+        }
+        return !empty(backup_verify_file(
+            $backupPath,
+            (string)($backupRow['database_name'] ?? ''),
+            (string)($backupRow['sha256'] ?? '')
+        )['valid']);
+    }
+));
+$lastSuccessfulBackup = $availableSuccessfulBackups[0] ?? null;
 
 function settings_access_level(array $saved, string $module): string {
     $values = array_values(array_intersect(array_keys($saved[$module] ?? []), ['view','add','edit','delete','export']));
@@ -675,16 +934,29 @@ function settings_access_level(array $saved, string $module): string {
     return $map[$key] ?? 'none';
 }
 
+$requestedSectionParam = strtolower(trim((string)($_GET['section'] ?? $_GET['tab'] ?? '')));
+if (
+    $isTinManager
+    && (in_array($requestedSectionParam, ['roles', 'section-roles', 'maintenance', 'section-maintenance'], true) || isset($_GET['role']))
+) {
+    auth_deny_access($pdo, 'Access denied. You do not have permission to manage roles, permissions, or IT maintenance settings.');
+}
+if ($isAdmin && !$isItSuperAdmin && in_array($requestedSectionParam, ['maintenance', 'section-maintenance'], true)) {
+    auth_deny_access($pdo, 'Access denied. IT Maintenance is restricted to the designated IT Super Admin.');
+}
+
 $activeTab = 'profile';
-if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users', 'roles', 'backups'], true)) {
+if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
     $activeTab = $_GET['tab'];
 } elseif (isset($_GET['role'])) {
     $activeTab = 'roles';
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $postTab = (string)($_POST['tab'] ?? '');
-    if (in_array($postTab, ['profile', 'security', 'users', 'roles', 'backups'], true)) {
+    if (in_array($postTab, ['profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
         $activeTab = $postTab;
     } elseif ($action === 'set_pin') {
+        $activeTab = 'security';
+    } elseif (in_array($action, ['change_manager_pin', 'recover_manager_pin'], true)) {
         $activeTab = 'security';
     } elseif (in_array($action, ['save_user', 'toggle_status', 'reset_password', 'delete_user'], true)) {
         $activeTab = 'users';
@@ -692,8 +964,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         $activeTab = 'roles';
     } elseif ($action === 'rename_role') {
         $activeTab = 'roles';
-    } elseif (in_array($action, ['create_backup', 'update_backup_settings', 'restore_backup'], true)) {
+    } elseif (in_array($action, ['create_backup', 'update_backup_settings', 'restore_backup', 'verify_legacy_backups'], true)) {
         $activeTab = 'backups';
+    } elseif ($action === 'toggle_maintenance') {
+        $activeTab = 'maintenance';
     }
 }
 ?>
@@ -703,9 +977,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Settings &amp; User Accounts | Katunggan Accounting</title>
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css">
-    <link rel="stylesheet" href="css/profile.css?v=20261110_04">
+    <link rel="stylesheet" href="css/profile.css?v=<?= filemtime(__DIR__ . '/css/profile.css') ?>">
     <style>
         .settings-section { background: #fff; border: 1px solid #eaedf3; border-radius: 14px; padding: 24px 28px; margin: 0 0 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03); }
         .settings-section h2, .settings-tab-title { margin: 0 0 6px; color: #1e293b; font-size: 21px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; letter-spacing: -0.01em; }
@@ -741,7 +1016,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         .settings-extra-permissions input { width: 14px; height: 14px; margin: 0; }
     </style>
 </head>
-<body class="settings-page">
+<body class="settings-page" data-initial-section="section-<?= settings_h($activeTab) ?>">
 <div class="page-layout">
     <?php require __DIR__ . '/../app/sidebar.php'; ?>
 
@@ -761,17 +1036,24 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <a href="#section-security" class="settings-nav-link" data-nav-target="section-security">
                             Security &amp; PIN
                         </a>
-                        <?php if ($canManageSettings): ?>
+                        <?php if ($canViewUserAccounts): ?>
                             <a href="#section-users" class="settings-nav-link" data-nav-target="section-users">
                                 User Accounts
                             </a>
+                        <?php endif; ?>
+                        <?php if ($isAdmin || $isItSuperAdmin): ?>
                             <a href="#section-roles" class="settings-nav-link" data-nav-target="section-roles">
                                 Roles &amp; Permissions
                             </a>
                         <?php endif; ?>
-                        <?php if ($isAdmin): ?>
+                        <?php if ($canAccessBackups): ?>
                             <a href="#section-backups" class="settings-nav-link" data-nav-target="section-backups">
                                 Database Backup
+                            </a>
+                        <?php endif; ?>
+                        <?php if ($isItSuperAdmin): ?>
+                            <a href="#section-maintenance" class="settings-nav-link" data-nav-target="section-maintenance">
+                                IT Maintenance
                             </a>
                         <?php endif; ?>
                     </nav>
@@ -793,14 +1075,18 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     </svg>
                                 </div>
                                 <h2 id="settingsErrorTitle" style="color: #0f172a; margin-bottom: 8px;">
-                                    <?= (stripos($error, 'PIN') !== false) ? 'Admin Security PIN Invalid' : 'Action Notice' ?>
+                                    <?= stripos($error, 'PIN') !== false
+                                        ? ($isTinManager ? 'Security PIN Verification Failed' : 'Admin Security PIN Invalid')
+                                        : 'Action Notice' ?>
                                 </h2>
                                 <p id="settingsErrorMessage" style="color: #475569; font-size: 14px; margin-bottom: 22px; line-height: 1.5;">
                                     <?= settings_h($error) ?>
                                 </p>
                                 <div class="pin-dialog-actions" style="justify-content: center;">
                                     <button type="button" class="btn btn-primary" id="settingsErrorCloseBtn" style="min-width: 150px;">
-                                        <?= (stripos($error, 'Current Admin PIN') !== false) ? 'Try Again' : ((stripos($error, 'PIN') !== false) ? 'Change Admin PIN' : 'OK, Got It') ?>
+                                        <?= (stripos($error, 'Current Admin PIN') !== false || ($isTinManager && stripos($error, 'PIN') !== false))
+                                            ? 'Try Again'
+                                            : ((stripos($error, 'PIN') !== false) ? 'Change Admin PIN' : 'OK, Got It') ?>
                                     </button>
                                 </div>
                             </div>
@@ -817,6 +1103,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <h2 class="settings-tab-title">Security &amp; PIN</h2>
 
                         <!-- Card 1: Admin Security PIN -->
+                        <?php if ($isAdmin): ?>
                         <div class="settings-section" id="admin-pin-section">
                             <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN</h3>
                             <p class="settings-small">
@@ -891,8 +1178,58 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <button class="btn btn-primary" type="submit"><?= $pinExists ? 'Update PIN' : 'Save Security PIN' ?></button>
                             </form>
                         </div>
+                        <?php endif; ?>
+
+                        <?php if ($isTinManager): ?>
+                            <div class="settings-section" id="manager-pin-section">
+                                <h3 class="profile-card-title" style="margin-bottom: 6px;">My Security PIN</h3>
+                                <?php if ($managerPinState === null): ?>
+                                    <div class="settings-notice settings-error" role="status">
+                                        Your Security PIN has not been provisioned. Contact the IT Super Admin.
+                                    </div>
+                                <?php else: ?>
+                                    <?php if (!empty($managerPinState['must_change'])): ?>
+                                        <div class="settings-notice settings-error" role="status">
+                                            Change your one-time Security PIN before using password resets.
+                                        </div>
+                                    <?php else: ?>
+                                        <div class="settings-notice" role="status">Your personal Security PIN is active.</div>
+                                    <?php endif; ?>
+                                    <form method="post" class="settings-form" autocomplete="off">
+                                        <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                        <input type="hidden" name="action" value="change_manager_pin">
+                                        <label>
+                                            Current PIN
+                                            <input type="password" name="current_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="off">
+                                        </label>
+                                        <label>
+                                            New PIN
+                                            <input type="password" name="new_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="new-password">
+                                        </label>
+                                        <label>
+                                            Confirm New PIN
+                                            <input type="password" name="confirm_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="new-password">
+                                        </label>
+                                        <button class="btn btn-primary" type="submit">Change My PIN</button>
+                                    </form>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+
+                        <?php if ($isItSuperAdmin): ?>
+                            <div class="settings-section" id="manager-pin-recovery">
+                                <h3 class="profile-card-title" style="margin-bottom: 6px;">Tin’s Security PIN Recovery</h3>
+                                <p class="settings-small">Provision or recover Tin’s PIN. A one-time PIN is shown only in this IT-only session and must be changed on first use.</p>
+                                <form method="post" onsubmit="return confirm('Issue a new one-time PIN and invalidate Tin’s current PIN?');">
+                                    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                    <input type="hidden" name="action" value="recover_manager_pin">
+                                    <button class="btn btn-secondary" type="submit">Issue One-Time PIN</button>
+                                </form>
+                            </div>
+                        <?php endif; ?>
                     </section>
 
+                    <?php if ($canViewUserAccounts): ?>
                     <!-- Section 3: User Accounts -->
                     <section class="settings-page-section" id="section-users">
                         <div class="settings-tab-header-row">
@@ -900,7 +1237,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <h2 class="settings-tab-title">User Accounts</h2>
                                 <p class="settings-small" style="margin: 0;">Authorized administrator, manager, and staff accounts with system access.</p>
                             </div>
-                            <button type="button" class="btn btn-primary" id="openAddUserBtn">+ Add User Account</button>
+                            <?php if ($isAdmin || $isItSuperAdmin): ?>
+                                <button type="button" class="btn btn-primary" id="openAddUserBtn">+ Add User Account</button>
+                            <?php endif; ?>
                         </div>
                         <div class="settings-section" id="user-accounts-section">
                             <div class="user-accounts-table-wrap">
@@ -918,6 +1257,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <?php foreach ($users as $u):
                             $roleClass = 'role-' . strtolower((string)$u['role_name']);
                             $isTargetAdmin = ($u['role_name'] === 'Admin');
+                            $isTargetProtected = !empty($u['account_type']) || $u['role_name'] === 'IT Super Admin';
+                            $canResetTarget = $u['role_name'] !== 'IT Super Admin'
+                                && (!$isTinManager || (int)$u['id'] !== (int)$authUser['id']);
+                            $canManageTarget = ($isAdmin || $isItSuperAdmin) && !$isTargetProtected;
                             $isLocked = auth_is_user_locked_out($u['locked_until'] ?? null);
                             $lockRemaining = $isLocked ? auth_lockout_remaining_minutes($u['locked_until'] ?? null) : 0;
                         ?>
@@ -937,6 +1280,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     <?php endif; ?>
                                 </td>
                                 <td style="text-align: right;">
+                                    <?php if ($canResetTarget || ($canManageTarget && ($isLocked || !$isTargetAdmin))): ?>
                                     <div class="user-action-dropdown">
                                         <button type="button" class="btn btn-secondary btn-sm user-action-trigger" aria-haspopup="true" aria-expanded="false">
                                             <span>Options</span>
@@ -945,7 +1289,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                             </svg>
                                         </button>
                                         <div class="user-action-menu" hidden>
-                                            <?php if ($isLocked): ?>
+                                            <?php if ($canManageTarget && $isLocked): ?>
                                                 <!-- Unlock Account button with PIN protection -->
                                                 <form method="post" class="js-pin-protected-form" data-action-desc="unlocking account for <?= settings_h($u['username']) ?>" style="margin: 0;">
                                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
@@ -960,6 +1304,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                             <?php endif; ?>
 
                                             <!-- Edit button -->
+                                            <?php if ($canManageTarget): ?>
                                             <button type="button" class="user-action-item js-edit-user"
                                                     data-id="<?= (int)$u['id'] ?>"
                                                     data-fullname="<?= settings_h($u['full_name']) ?>"
@@ -970,18 +1315,24 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                                 <span>Edit</span>
                                             </button>
+                                            <?php endif; ?>
 
                                             <!-- Reset Password button -->
-                                            <button type="button" class="user-action-item js-reset-pass"
-                                                    data-id="<?= (int)$u['id'] ?>"
-                                                    data-username="<?= settings_h($u['username']) ?>">
-                                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                                                <span>Reset Password</span>
-                                            </button>
+                                            <?php if ($canResetTarget): ?>
+                                                <button type="button" class="user-action-item js-reset-pass"
+                                                        data-id="<?= (int)$u['id'] ?>"
+                                                        data-username="<?= settings_h($u['username']) ?>">
+                                                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                                                    <span>Reset Password</span>
+                                                </button>
+                                            <?php endif; ?>
 
-                                            <div class="user-action-divider"></div>
+                                            <?php if ($canManageTarget && $canResetTarget): ?>
+                                                <div class="user-action-divider"></div>
+                                            <?php endif; ?>
 
                                             <!-- Deactivate / Activate button with PIN protection -->
+                                            <?php if ($canManageTarget): ?>
                                             <form method="post" class="js-pin-protected-form" data-action-desc="<?= $u['status'] === 'Active' ? 'deactivating account for ' . settings_h($u['username']) : 'activating account for ' . settings_h($u['username']) ?>" style="margin: 0;">
                                                 <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                 <input type="hidden" name="action" value="toggle_status">
@@ -997,9 +1348,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                     <?php endif; ?>
                                                 </button>
                                             </form>
+                                            <?php endif; ?>
 
                                             <!-- Delete User button (non-admin accounts only) -->
-                                            <?php if (!$isTargetAdmin): ?>
+                                            <?php if ($canManageTarget && !$isTargetAdmin): ?>
                                                 <form method="post" class="js-pin-protected-form" data-action-desc="deleting user account '<?= settings_h($u['username']) ?>'" style="margin: 0;">
                                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                     <input type="hidden" name="action" value="delete_user">
@@ -1012,6 +1364,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                             <?php endif; ?>
                                         </div>
                                     </div>
+                                    <?php else: ?>
+                                        <span class="settings-small">—</span>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -1020,8 +1375,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                 </div>
             </div>
         </section>
+        <?php endif; ?>
 
         <!-- Section 4: Roles & Permissions Matrix -->
+        <?php if ($isAdmin || $isItSuperAdmin): ?>
         <section class="settings-page-section" id="section-roles">
             <div class="settings-tab-header-row">
                 <div>
@@ -1041,8 +1398,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     </label>
                 </form>
             </div>
-            <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting'], true)): ?>
-                <form method="post" class="js-pin-protected-form settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
+            <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin'], true)): ?>
+                <form method="post" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                     <input type="hidden" name="action" value="rename_role">
                     <input type="hidden" name="tab" value="roles">
@@ -1058,10 +1415,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                 <?php if ($selectedRoleName === 'Admin'): ?>
                     <div class="settings-notice">
-                        <strong>Administrator Role:</strong> Has comprehensive, unrestricted access across all modules, approvals, financial disbursements, and configurations.
+                        <strong>Business Administrator:</strong> Has comprehensive business access. IT maintenance, diagnostics, and backup controls remain exclusive to the IT Super Admin.
+                    </div>
+                <?php elseif ($selectedRoleName === 'IT Super Admin'): ?>
+                    <div class="settings-notice">
+                        <strong>IT Super Admin:</strong> Protected technical role. Its capabilities are fixed and cannot be edited in this matrix.
                     </div>
                 <?php else: ?>
-                    <form method="post" class="js-pin-protected-form" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
+                    <form method="post" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
                         <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                         <input type="hidden" name="action" value="save_permissions">
                         <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
@@ -1080,7 +1441,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                         <td><strong><?= settings_h($module) ?></strong></td>
                                         <td>
                                             <?php if ($module === 'User Accounts'): ?>
-                                                <span class="settings-small">No Access. User account administration is strictly reserved for Admin.</span>
+                                                <span class="settings-small"><?= $selectedRoleName === 'Manager' ? 'Tin may view accounts and reset passwords with her personal Security PIN only. All other user-management actions are prohibited.' : 'User-account capabilities are controlled by dedicated server-side safeguards.' ?></span>
                                             <?php else: ?>
                                                 <select name="access[<?= settings_h($module) ?>]" style="min-width: 160px;">
                                                     <?php foreach (['none'=>'No Access','view'=>'View Only','add'=>'View & Add','edit'=>'View & Edit','export'=>'View & Export','full'=>'Full Access'] as $value => $label): ?>
@@ -1115,8 +1476,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                 <?php endif; ?>
             </div>
         </section>
+        <?php endif; ?>
 
-        <?php if ($isAdmin): ?>
+        <?php if ($canAccessBackups): ?>
         <!-- Section 5: Database Backup & Automatic Backup Section -->
         <section class="settings-page-section" id="section-backups">
             <h2 class="settings-tab-title">Database Backup &amp; Restore</h2>
@@ -1152,6 +1514,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <?php endif; ?>
                     </div>
 
+                    <?php if ($isItSuperAdmin): ?>
                     <!-- Card 2: Automatic Daily Backup -->
                     <div style="padding: 18px 20px; background: #ffffff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.03);">
                         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
@@ -1177,6 +1540,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                             </div>
                         </div>
                     </div>
+                    <?php endif; ?>
 
                     <!-- Card 3: Backup Actions -->
                     <div style="padding: 18px 20px; background: #ffffff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.03); display: flex; flex-direction: column; justify-content: center; gap: 8px;">
@@ -1206,7 +1570,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     Backup Now
                                 </button>
                             </form>
-                            <button type="button" class="btn btn-secondary btn-sm" id="openRestoreBackupBtn" style="flex: 1; justify-content: center; color: #dc2626; border-color: #fca5a5; min-height: 34px;">
+                            <button type="button" class="btn btn-secondary btn-sm" id="openRestoreBackupBtn" style="flex: 1; justify-content: center; color: #dc2626; border-color: #fca5a5; min-height: 34px;" <?= empty($availableSuccessfulBackups) || ($isTinManager && ($managerPinState === null || !empty($managerPinState['must_change']))) ? 'disabled' : '' ?>>
                                 Restore Database
                             </button>
                         </div>
@@ -1214,9 +1578,19 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                 </div>
 
                 <!-- Backup History Table (Simplified Presentation) -->
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                <div class="backup-history-panel">
+                <div class="backup-history-header">
                     <h3 style="margin: 0; font-size: 15px; font-weight: 600; color: var(--primary);">Backup History</h3>
-                    <span style="font-size: 12px; color: var(--muted);">Showing latest <?= count($backupHistory) ?> archives</span>
+                    <div class="settings-inline">
+                        <span style="font-size: 12px; color: var(--muted);">Showing latest <?= count($backupHistory) ?> archives</span>
+                        <?php if ($isItSuperAdmin): ?>
+                            <form method="post" style="margin: 0;" onsubmit="return confirm('Verify registered legacy backups and update metadata only for files that pass integrity verification?');">
+                                <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                <input type="hidden" name="action" value="verify_legacy_backups">
+                                <button class="btn btn-secondary btn-sm" type="submit">Verify Legacy Archives</button>
+                            </form>
+                        <?php endif; ?>
+                    </div>
                 </div>
 
                 <div class="settings-table-wrap backup-table-wrap">
@@ -1238,6 +1612,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <?php else: ?>
                             <?php foreach ($backupHistory as $b):
                                 $ts = strtotime($b['created_at']);
+                                $rowVerified = !empty($b['_verified']);
                                 $typeClass = match($b['backup_type']) {
                                     'Automatic' => 'role-accounting',
                                     'Pre-Restore' => 'role-admin',
@@ -1255,13 +1630,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     </td>
                                     <td class="col-size"><?= $b['file_size'] > 0 ? backup_format_size((int)$b['file_size']) : '—' ?></td>
                                     <td class="col-status">
-                                        <span class="status-pill <?= $b['status'] === 'Successful' ? 'status-posted' : 'status-cancelled' ?>" style="font-size: 11px; padding: 2px 8px; white-space: nowrap;">
-                                            <?= $b['status'] === 'Successful' ? '● Successful' : '✕ Failed' ?>
+                                        <span class="status-pill <?= $b['status'] === 'Successful' && $rowVerified ? 'status-posted' : 'status-cancelled' ?>" style="font-size: 11px; padding: 2px 8px; white-space: nowrap;">
+                                            <?= $b['status'] !== 'Successful' ? '✕ Failed' : ($rowVerified ? (!empty($b['_restore_compatible_window']) ? '● Verified' : '● Verified · Pre-IT') : '⚠ Unverified') ?>
                                         </span>
                                     </td>
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="settings-row-actions" style="display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex-wrap: nowrap;">
-                                            <?php if ($b['status'] === 'Successful' && $diskPath && is_file($diskPath)): ?>
+                                            <?php if ($b['status'] === 'Successful' && $rowVerified && $diskPath && is_file($diskPath)): ?>
                                                 <a href="settings.php?download_backup_id=<?= (int)$b['id'] ?>&csrf=<?= settings_h($csrf) ?>" class="btn btn-secondary btn-sm" style="min-height: 26px; padding: 3px 8px; font-size: 11.5px;" title="Download SQL backup file">
                                                     Download
                                                 </a>
@@ -1276,8 +1651,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                     data-tables="<?= (int)$b['tables_count'] ?>"
                                                     data-records="<?= (int)$b['records_count'] ?>"
                                                     data-error="<?= settings_h($b['error_details'] ?? '') ?>"
-                                                    data-verified="<?= !empty($b['verified_at']) ? 'Verified' : 'Unverified' ?>"
-                                                    data-download="<?= ($b['status'] === 'Successful' && $diskPath && is_file($diskPath)) ? 'settings.php?download_backup_id=' . (int)$b['id'] . '&csrf=' . settings_h($csrf) : '' ?>">
+                                                    data-verified="<?= $rowVerified ? (!empty($b['_restore_compatible_window']) ? 'Verified' : 'Verified; predates IT protection') : 'Unverified' ?>"
+                                                    data-download="<?= ($b['status'] === 'Successful' && $rowVerified && $diskPath && is_file($diskPath)) ? 'settings.php?download_backup_id=' . (int)$b['id'] . '&csrf=' . settings_h($csrf) : '' ?>">
                                                 Details
                                             </button>
                                         </div>
@@ -1288,6 +1663,52 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         </tbody>
                     </table>
                 </div>
+                </div>
+            </div>
+        </section>
+        <?php endif; ?>
+
+        <?php if ($isItSuperAdmin): ?>
+        <section class="settings-page-section" id="section-maintenance">
+            <h2 class="settings-tab-title">IT Maintenance &amp; Recovery Center</h2>
+            <p class="settings-small">Technical controls and bounded diagnostics are restricted to the designated IT Super Admin.</p>
+            <div class="settings-section">
+                <h3 class="profile-card-title">Maintenance Mode</h3>
+                <p class="settings-small">When enabled, authenticated non-IT users are temporarily blocked from the application.</p>
+                <form method="post" class="settings-inline" onsubmit="return confirm('Change maintenance mode for all non-IT users?');">
+                    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                    <input type="hidden" name="action" value="toggle_maintenance">
+                    <label for="maintenanceEnabled" class="settings-small">Mode</label>
+                    <select name="maintenance_enabled" id="maintenanceEnabled">
+                        <option value="0" <?= $maintenanceEnabled ? '' : 'selected' ?>>Disabled</option>
+                        <option value="1" <?= $maintenanceEnabled ? 'selected' : '' ?>>Enabled</option>
+                    </select>
+                    <button class="btn btn-primary" type="submit">Update Maintenance Mode</button>
+                </form>
+            </div>
+
+            <div class="settings-section">
+                <h3 class="profile-card-title">System Diagnostics</h3>
+                <div class="settings-table-wrap">
+                    <table class="settings-table">
+                        <thead><tr><th>Check</th><th>Result</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($systemDiagnostics as [$checkName, $checkResult]): ?>
+                            <tr><td><?= settings_h($checkName) ?></td><td><?= settings_h($checkResult) ?></td></tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="settings-section">
+                <h3 class="profile-card-title">Recent PHP Error Log</h3>
+                <p class="settings-small"><?= settings_h($errorLogPreview['status']) ?></p>
+                <?php if ($errorLogPreview['lines']): ?>
+                    <pre style="max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 14px; background: #0f172a; color: #e2e8f0; border-radius: 8px; font-size: 11px;"><?= settings_h(implode("\n", $errorLogPreview['lines'])) ?></pre>
+                <?php else: ?>
+                    <div class="settings-notice">No readable file-based error-log entries are available.</div>
+                <?php endif; ?>
             </div>
         </section>
         <?php endif; ?>
@@ -1297,6 +1718,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     </main>
 </div>
 
+<?php if ($isAdmin || $isItSuperAdmin): ?>
 <!-- Modal: Add New User -->
 <div class="modal" id="addUserModal" role="dialog" aria-modal="true" aria-labelledby="addUserTitle">
     <div class="modal-dialog">
@@ -1362,7 +1784,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <label for="addRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="addRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
+                                <?php if ($role['name'] !== 'IT Super Admin'): ?>
+                                    <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
+                                <?php endif; ?>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -1417,7 +1841,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <label for="editRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="editRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
+                                <?php if ($role['name'] !== 'IT Super Admin'): ?>
+                                    <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
+                                <?php endif; ?>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -1439,6 +1865,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <!-- Modal: Reset Password -->
 <div class="modal" id="resetPasswordModal" role="dialog" aria-modal="true" aria-labelledby="resetPasswordTitle">
@@ -1446,12 +1873,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         <div class="modal-header">
             <div>
                 <h2 id="resetPasswordTitle">Reset User Password</h2>
-                <p id="resetPasswordSubtitle">Reset this account to the system default temporary password.</p>
+                <p id="resetPasswordSubtitle">Reset this account to a unique one-time temporary password.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="resetPasswordForm" class="js-pin-protected-form" data-action-desc="resetting password">
+        <form method="post" id="resetPasswordForm" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="resetting password">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="reset_password">
             <input type="hidden" name="id" id="resetUserId" value="">
@@ -1463,9 +1890,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                 </div>
 
                 <div class="form-field full-width" style="margin-top: 14px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 12px 14px;">
-                    <div style="font-size: 12px; font-weight: 700; color: #9a3412;">Default Temporary Password</div>
-                    <div style="font-size: 18px; font-weight: 700; color: #7c2d12; margin-top: 4px;"><?= settings_h(auth_default_temporary_password()) ?></div>
+                    <div style="font-size: 12px; font-weight: 700; color: #9a3412;">One-Time Temporary Password</div>
+                    <div style="font-size: 13px; color: #7c2d12; margin-top: 4px;">A unique temporary password will be generated and displayed after the reset succeeds.</div>
                 </div>
+
+                <?php if ($isTinManager): ?>
+                    <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
+                        <div class="settings-notice settings-error" role="status">Set your provisioned one-time PIN to a personal PIN before resetting passwords.</div>
+                    <?php else: ?>
+                        <div class="form-field full-width" style="margin-top: 14px;">
+                            <label for="managerResetPin">Your Security PIN <span style="color: var(--danger);">*</span></label>
+                            <input type="password" name="security_pin" id="managerResetPin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="current-password">
+                        </div>
+                    <?php endif; ?>
+                <?php endif; ?>
 
                 <p style="font-size: 12px; color: #64748b; margin-top: 12px; line-height: 1.45;">
                     The user will be required to change this temporary password upon next login. All active sessions for this account will be invalidated immediately.
@@ -1474,7 +1912,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Reset Password</button>
+                <button type="submit" class="btn btn-primary" <?= $isTinManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>Reset Password</button>
             </div>
         </form>
     </div>
@@ -1541,7 +1979,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     </div>
 </div>
 
-<?php if ($isAdmin): ?>
+<?php if ($isItSuperAdmin): ?>
 <!-- Modal: Configure Automatic Backup -->
 <div class="modal" id="configureBackupModal" role="dialog" aria-modal="true" aria-labelledby="configureBackupTitle">
     <div class="modal-dialog" style="max-width: 580px;">
@@ -1612,7 +2050,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         </form>
     </div>
 </div>
+<?php endif; ?>
 
+<?php if ($canAccessBackups): ?>
 <!-- Modal: Restore Database Backup -->
 <div class="modal" id="restoreBackupModal" role="dialog" aria-modal="true" aria-labelledby="restoreBackupTitle">
     <div class="modal-dialog" style="max-width: 580px;">
@@ -1624,7 +2064,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="restoreBackupForm" enctype="multipart/form-data">
+        <form method="post" id="restoreBackupForm">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="restore_backup">
 
@@ -1636,51 +2076,41 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     <strong>Automatic Protection:</strong> A pre-restore safety snapshot of the live database will be created automatically before restoration begins.
                 </div>
 
-                <div class="form-field full-width" style="margin-bottom: 14px;">
-                    <label style="font-weight: 600; margin-bottom: 6px; display: block;">Select Backup Source</label>
-                    <div style="display: flex; gap: 16px; align-items: center;">
-                        <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px;">
-                            <input type="radio" name="restore_source" value="existing" checked id="restoreSourceExisting">
-                            From server backup history
-                        </label>
-                        <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px;">
-                            <input type="radio" name="restore_source" value="upload" id="restoreSourceUpload">
-                            Upload .sql backup file
-                        </label>
-                    </div>
-                </div>
-
                 <div class="form-field full-width" id="existingBackupSelectWrap" style="margin-bottom: 14px;">
-                    <label for="existingBackupSelect">Available Server Backups</label>
-                    <select name="existing_backup_id" id="existingBackupSelect" style="width: 100%; min-height: 38px;">
+                    <label for="existingBackupSelect">Production Backups Created After IT Protection</label>
+                    <select name="existing_backup_id" id="existingBackupSelect" required style="width: 100%; min-height: 38px;">
                         <?php if (empty($availableSuccessfulBackups)): ?>
                             <option value="">No verified backups found on server</option>
                         <?php else: ?>
                             <?php foreach ($availableSuccessfulBackups as $ab): ?>
                                 <option value="<?= (int)$ab['id'] ?>">
-                                    <?= pi_datetime($ab['created_at']) ?> &mdash; <?= settings_h($ab['file_name']) ?> (<?= backup_format_size((int)$ab['file_size']) ?>)
+                                    <?= pi_datetime($ab['created_at']) ?> &mdash; <?= settings_h($ab['file_name']) ?> [<?= settings_h($ab['database_name']) ?>] (<?= backup_format_size((int)$ab['file_size']) ?>)
                                 </option>
                             <?php endforeach; ?>
                         <?php endif; ?>
                     </select>
                 </div>
 
-                <div class="form-field full-width" id="uploadBackupWrap" style="margin-bottom: 14px; display: none;">
-                    <label for="restoreFileInput">Choose .sql Database Backup File</label>
-                    <input type="file" name="restore_file" id="restoreFileInput" accept=".sql" style="width: 100%; min-height: 38px;">
-                    <small style="color: var(--muted); display: block; margin-top: 4px;">Maximum file size: 50MB. Must be a Katunggan Accounting SQL backup archive.</small>
-                </div>
-
                 <div class="form-field full-width" style="margin-bottom: 14px;">
-                    <label for="adminRestorePassword">Confirm Administrator Password <span style="color: var(--danger);">*</span></label>
+                    <label for="adminRestorePassword">Confirm Your Current Login Password <span style="color: var(--danger);">*</span></label>
                     <div class="password-field-wrapper">
-                        <input type="password" name="admin_password" id="adminRestorePassword" required autocomplete="current-password" placeholder="Enter your Admin login password">
+                        <input type="password" name="admin_password" id="adminRestorePassword" required autocomplete="current-password" placeholder="Enter your current login password">
                         <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
                             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                             <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
                         </button>
                     </div>
                 </div>
+
+                <?php if ($isTinManager): ?>
+                    <div class="form-field full-width" style="margin-bottom: 14px;">
+                        <label for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
+                        <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
+                        <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
+                            <small class="settings-notice settings-error">Set your provisioned one-time PIN to a personal PIN before restoring backups.</small>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
 
                 <div class="form-field full-width" style="margin-bottom: 8px;">
                     <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; color: #dc2626; font-size: 13px; font-weight: 500;">
@@ -1692,7 +2122,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;">
+                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;" <?= $isTinManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>
                     ⚠️ Confirm &amp; Restore Live Database
                 </button>
             </div>
@@ -1821,7 +2251,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             document.getElementById('resetUserId').value = uid;
             const userDisplay = document.getElementById('resetUsernameDisplay');
             if (userDisplay) userDisplay.textContent = uname;
-            document.getElementById('resetPasswordSubtitle').textContent = `Reset account '${uname}' to the system default temporary password.`;
+            document.getElementById('resetPasswordSubtitle').textContent = `Reset account '${uname}' to a unique one-time temporary password.`;
             openModal(resetPasswordModal);
         });
     });
@@ -2056,34 +2486,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         });
     }
 
-    const restoreSourceExisting = document.getElementById('restoreSourceExisting');
-    const restoreSourceUpload = document.getElementById('restoreSourceUpload');
-    const existingBackupSelectWrap = document.getElementById('existingBackupSelectWrap');
-    const uploadBackupWrap = document.getElementById('uploadBackupWrap');
-    const restoreFileInput = document.getElementById('restoreFileInput');
-    const existingBackupSelect = document.getElementById('existingBackupSelect');
-
-    if (restoreSourceExisting && restoreSourceUpload && existingBackupSelectWrap && uploadBackupWrap) {
-        const toggleRestoreSource = () => {
-            if (restoreSourceUpload.checked) {
-                existingBackupSelectWrap.style.display = 'none';
-                uploadBackupWrap.style.display = 'block';
-                if (restoreFileInput) restoreFileInput.required = true;
-                if (existingBackupSelect) existingBackupSelect.required = false;
-            } else {
-                existingBackupSelectWrap.style.display = 'block';
-                uploadBackupWrap.style.display = 'none';
-                if (restoreFileInput) {
-                    restoreFileInput.required = false;
-                    restoreFileInput.value = '';
-                }
-                if (existingBackupSelect) existingBackupSelect.required = true;
-            }
-        };
-        restoreSourceExisting.addEventListener('change', toggleRestoreSource);
-        restoreSourceUpload.addEventListener('change', toggleRestoreSource);
-    }
-
     const restoreBackupForm = document.getElementById('restoreBackupForm');
     if (restoreBackupForm) {
         restoreBackupForm.addEventListener('submit', function (e) {
@@ -2136,6 +2538,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     });
 })();
 </script>
-<script src="js/settings-tabs.js?v=20261110_04" defer></script>
+<script src="js/settings-tabs.js?v=20261224_05" defer></script>
 </body>
 </html>

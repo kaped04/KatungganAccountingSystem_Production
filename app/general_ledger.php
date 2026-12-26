@@ -34,6 +34,21 @@ function gl_actor(array $user): string
     return mb_substr(trim((string)($user['name'] ?? 'User')) . ' [' . trim((string)($user['role'] ?? '')) . ']', 0, 100);
 }
 
+function gl_audit_mapping_change(PDO $pdo, ?array $user, string $action, int $mappingId, array $changes): void
+{
+    $stmt = $pdo->prepare("
+        INSERT INTO audit_log (user_id, actor, action, entity, record_id, details, created_at)
+        VALUES (:user_id, :actor, :action, 'accounting_category_mappings', :record_id, :details, NOW())
+    ");
+    $stmt->execute([
+        ':user_id' => $user !== null ? (int)$user['id'] : null,
+        ':actor' => $user !== null ? gl_actor($user) : 'System [Automatic Mapping]',
+        ':action' => mb_substr($action, 0, 80),
+        ':record_id' => $mappingId,
+        ':details' => json_encode($changes, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+    ]);
+}
+
 /** Create a unique, unposted queue entry only for a source record created now. */
 function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, string $date, string $description, array $user, ?string $customSourceKey = null): int
 {
@@ -188,14 +203,73 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
             $defStmt->execute([$defCode]);
             $defAccount = $defStmt->fetch(PDO::FETCH_ASSOC);
             if ($defAccount && $defAccount['account_type'] === $expectedType) {
-                try {
-                    $insertMap = $pdo->prepare(
-                        'INSERT INTO accounting_category_mappings (module_name, transaction_category, account_role, account_id, description, is_active)
-                         VALUES (?, ?, ?, ?, ?, 1)
-                         ON DUPLICATE KEY UPDATE account_id=VALUES(account_id), is_active=1'
-                    );
-                    $insertMap->execute([$module, $category, $role, (int)$defAccount['account_id'], 'Default ' . $defAccount['account_name']]);
-                } catch (Throwable $ignore) {}
+                $mappingUser = function_exists('auth_current_user') ? auth_current_user($pdo) : null;
+                $canPersistDefault = $mappingUser !== null
+                    && function_exists('auth_is_it_super_admin')
+                    && auth_is_it_super_admin($pdo, $mappingUser);
+                if ($canPersistDefault) {
+                    $ownsMappingTransaction = !$pdo->inTransaction();
+                    if ($ownsMappingTransaction) {
+                        $pdo->beginTransaction();
+                    }
+                    try {
+                        $priorMapStmt = $pdo->prepare(
+                            'SELECT id, account_id, is_active, description FROM accounting_category_mappings
+                             WHERE module_name=? AND transaction_category=? AND account_role=? LIMIT 1 FOR UPDATE'
+                        );
+                        $priorMapStmt->execute([$module, $category, $role]);
+                        $priorMap = $priorMapStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                        try {
+                            $insertMap = $pdo->prepare(
+                                'INSERT INTO accounting_category_mappings (module_name, transaction_category, account_role, account_id, description, is_active)
+                                 VALUES (?, ?, ?, ?, ?, 1)
+                                 ON DUPLICATE KEY UPDATE account_id=VALUES(account_id), is_active=1'
+                            );
+                            $insertMap->execute([$module, $category, $role, (int)$defAccount['account_id'], 'Default ' . $defAccount['account_name']]);
+                        } catch (Throwable $ignore) {}
+                        $savedMapStmt = $pdo->prepare(
+                            'SELECT id, account_id, is_active, description FROM accounting_category_mappings
+                             WHERE module_name=? AND transaction_category=? AND account_role=? LIMIT 1'
+                        );
+                        $savedMapStmt->execute([$module, $category, $role]);
+                        $savedMap = $savedMapStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+                        if ($savedMap !== null) {
+                            $before = $priorMap === null ? null : [
+                                'account_id' => (int)$priorMap['account_id'],
+                                'is_active' => (int)$priorMap['is_active'],
+                                'description' => $priorMap['description'],
+                            ];
+                            $after = [
+                                'account_id' => (int)$savedMap['account_id'],
+                                'is_active' => (int)$savedMap['is_active'],
+                                'description' => $savedMap['description'],
+                            ];
+                            if ($before !== $after) {
+                                $action = $priorMap === null
+                                    ? 'Create Default Accounting Mapping'
+                                    : ((int)$priorMap['is_active'] !== 1
+                                        ? 'Activate Default Accounting Mapping'
+                                        : 'Update Default Accounting Mapping');
+                                gl_audit_mapping_change($pdo, $mappingUser, $action, (int)$savedMap['id'], [
+                                    'module' => $module,
+                                    'category' => $category,
+                                    'role' => $role,
+                                    'source' => 'automatic_default',
+                                    'before' => $before,
+                                    'after' => $after,
+                                ]);
+                            }
+                        }
+                        if ($ownsMappingTransaction) {
+                            $pdo->commit();
+                        }
+                    } catch (Throwable $e) {
+                        if ($ownsMappingTransaction && $pdo->inTransaction()) {
+                            $pdo->rollBack();
+                        }
+                        throw $e;
+                    }
+                }
                 return $defAccount;
             }
         }

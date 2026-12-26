@@ -215,6 +215,7 @@ if ($adminExists):
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Setup Locked | Katunggan Accounting</title>
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <style>
         * {
             box-sizing: border-box;
@@ -343,7 +344,8 @@ endif;
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Initial System Setup | Katunggan Accounting</title>
-    <link rel="stylesheet" href="css/sidebar.css">
+    <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
+    <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css">
     <link rel="stylesheet" href="css/auth.css">
 </head>

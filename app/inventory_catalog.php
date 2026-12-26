@@ -2,6 +2,32 @@
 
 declare(strict_types=1);
 
+function pi_inventory_item_has_history(PDO $pdo, int $itemId): bool
+{
+    $historyTables = [
+        'inventory_corrections',
+        'purchase_order_items',
+        'stock_movements',
+        'stock_receipt_items',
+    ];
+    $optionalTable = $pdo->prepare(
+        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'stock_issue_items'"
+    );
+    $optionalTable->execute();
+    if ((int)$optionalTable->fetchColumn() > 0) {
+        $historyTables[] = 'stock_issue_items';
+    }
+
+    foreach ($historyTables as $table) {
+        $query = $pdo->prepare("SELECT 1 FROM `{$table}` WHERE inventory_item_id = ? LIMIT 1");
+        $query->execute([$itemId]);
+        if ($query->fetchColumn() !== false) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function pi_delete_or_deactivate_inventory_items(PDO $pdo, array $itemIds): array
 {
     if (!$pdo->inTransaction()) {

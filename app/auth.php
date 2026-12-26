@@ -2,11 +2,9 @@
 
 declare(strict_types=1);
 
-const AUTH_DEFAULT_TEMP_PASSWORD = 'user123';
-
 function auth_default_temporary_password(): string
 {
-    return AUTH_DEFAULT_TEMP_PASSWORD;
+    return rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
 }
 
 if (date_default_timezone_get() !== 'Asia/Manila') {
@@ -322,6 +320,51 @@ function auth_current_user(PDO $pdo): ?array
     ];
 }
 
+function auth_is_business_or_designated_it_admin(PDO $pdo, array $user): bool
+{
+    return strcasecmp((string)($user['role'] ?? ''), 'Admin') === 0
+        || auth_user_is_designated_it_super_admin($pdo, $user);
+}
+
+function auth_is_tin_manager(array $user): bool
+{
+    return strcasecmp((string)($user['username'] ?? ''), 'tin') === 0
+        && strcasecmp((string)($user['role'] ?? ''), 'Manager') === 0;
+}
+
+function auth_user_is_designated_it_super_admin(PDO $pdo, array $user): bool
+{
+    if (strcasecmp((string)($user['role'] ?? ''), 'IT Super Admin') !== 0) {
+        return false;
+    }
+
+    $stmt = $pdo->prepare("
+        SELECT 1
+        FROM app_protected_accounts
+        WHERE user_id = ? AND account_type = 'it_super_admin'
+        LIMIT 1
+    ");
+    $stmt->execute([(int)$user['id']]);
+    return $stmt->fetchColumn() !== false;
+}
+
+function auth_enforce_maintenance_mode(PDO $pdo, array $user): void
+{
+    $enabled = $pdo->query("
+        SELECT setting_value
+        FROM app_security_settings
+        WHERE setting_key = 'maintenance_mode_enabled'
+        LIMIT 1
+    ")->fetchColumn();
+    if ($enabled !== '1' || auth_user_is_designated_it_super_admin($pdo, $user)) {
+        return;
+    }
+
+    http_response_code(503);
+    header('Retry-After: 300');
+    exit('The accounting system is temporarily unavailable for scheduled maintenance. Please try again later.');
+}
+
 function auth_safe_redirect_target(?string $target, string $fallback = 'index.php'): string
 {
     $allowedFallbacks = ['index.php', 'collections.php', 'purchases.php', 'inventory.php', 'expenses.php', 'settings.php', 'change_password.php'];
@@ -372,6 +415,7 @@ function auth_require_login(PDO $pdo): array
                 exit;
             }
         }
+        auth_enforce_maintenance_mode($pdo, $user);
         return $user;
     }
 
