@@ -1448,6 +1448,110 @@ td.table-actions {
     text-decoration: none !important;
 }
 
+/* Inventory report workflow controls */
+#inventoryReportsModal .inventory-report-actions {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 9px;
+    margin-bottom: 14px;
+}
+
+#inventoryReportsModal .inventory-report-actions > .filter-field {
+    flex: 1 1 170px;
+    min-width: 145px;
+}
+
+#inventoryReportsModal .inventory-report-export-wrap {
+    position: relative;
+    flex: 0 0 auto;
+}
+
+#inventoryReportsModal .inventory-report-export-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    color: #334155;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+#inventoryReportsModal .inventory-report-export-toggle:hover:not(:disabled),
+#inventoryReportsModal .inventory-report-export-toggle:focus-visible {
+    color: var(--primary);
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+#inventoryReportsModal .inventory-report-export-toggle:focus-visible,
+#inventoryReportsModal .inventory-report-export-menu button:focus-visible {
+    outline: 2px solid rgba(8, 48, 107, 0.3);
+    outline-offset: 2px;
+}
+
+#inventoryReportsModal .inventory-report-export-toggle:disabled {
+    color: #94a3b8;
+    background: #f8fafc;
+    cursor: not-allowed;
+}
+
+#inventoryReportsModal .inventory-report-export-toggle svg {
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+#inventoryReportsModal .inventory-report-export-menu {
+    position: absolute;
+    z-index: 25;
+    top: calc(100% + 6px);
+    right: 0;
+    display: grid;
+    min-width: 150px;
+    padding: 5px;
+    background: #ffffff;
+    border: 1px solid #dbe3ec;
+    border-radius: 8px;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+
+#inventoryReportsModal .inventory-report-export-menu[hidden] {
+    display: none;
+}
+
+#inventoryReportsModal .inventory-report-export-menu button {
+    padding: 8px 10px;
+    color: #334155;
+    text-align: left;
+    white-space: nowrap;
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+#inventoryReportsModal .inventory-report-export-menu button:hover:not(:disabled),
+#inventoryReportsModal .inventory-report-export-menu button:focus-visible {
+    color: var(--primary);
+    background: #f1f5f9;
+}
+
+#inventoryReportsModal .inventory-report-export-menu button:disabled {
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
 @media print {
     @page { size: landscape; margin: 8mm; }
     *, *::before, *::after { box-shadow: none !important; text-shadow: none !important; }

@@ -18,6 +18,7 @@ $userRole = (string)($authUser['role'] ?? '');
 $isAdmin = strcasecmp($userRole, 'Admin') === 0;
 $isManager = strcasecmp($userRole, 'Manager') === 0;
 $isStaff = strcasecmp($userRole, 'Staff') === 0;
+$canManageInventoryCatalog = $isAdmin || $isManager;
 
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
 $canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
@@ -821,10 +822,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $unitInput = $_POST['unit'] ?? null;
             $customUnitInput = $_POST['custom_unit'] ?? null;
             $activeInput = $_POST['active'] ?? null;
-            if (!$isAdmin) {
+            if (!$isAdmin && array_key_exists('name', $_POST) && (!is_string($nameInput) || trim($nameInput) !== (string)$curr['name'])) {
+                throw new RuntimeException('Only Administrators may change an item name.');
+            }
+            if (!$canManageInventoryCatalog) {
                 if (
-                    (array_key_exists('name', $_POST) && (!is_string($nameInput) || trim($nameInput) !== (string)$curr['name']))
-                    || (array_key_exists('category', $_POST) && (!is_string($categoryInput) || trim($categoryInput) !== (string)$curr['category']))
+                    (array_key_exists('category', $_POST) && (!is_string($categoryInput) || trim($categoryInput) !== (string)$curr['category']))
                     || (
                         (array_key_exists('unit', $_POST) || array_key_exists('custom_unit', $_POST))
                         && pi_normalize_unit(
@@ -834,20 +837,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     )
                     || (array_key_exists('active', $_POST) && (!is_string($activeInput) || $activeInput !== (string)$curr['active']))
                 ) {
-                    throw new RuntimeException('Only Administrators may change an item name, category, unit, or catalog status.');
+                    throw new RuntimeException('Only Administrators and Managers may change an item category, unit, or catalog status.');
                 }
             }
 
             $name = $isAdmin && is_string($nameInput) ? trim($nameInput) : (string)$curr['name'];
-            $category = $isAdmin && is_string($categoryInput) ? trim($categoryInput) : (string)$curr['category'];
+            $category = $canManageInventoryCatalog && is_string($categoryInput) ? trim($categoryInput) : (string)$curr['category'];
             $unitRaw = is_string($unitInput) ? trim($unitInput) : '';
             $customUnit = is_string($customUnitInput) ? trim($customUnitInput) : '';
-            $unit = $isAdmin ? pi_normalize_unit($unitRaw, $customUnit) : (string)$curr['unit'];
+            $unit = $canManageInventoryCatalog ? pi_normalize_unit($unitRaw, $customUnit) : (string)$curr['unit'];
             $reorderInput = $_POST['reorder_level'] ?? '';
             $reorderRaw = is_string($reorderInput) ? trim($reorderInput) : '';
             $reorderLevel = (float)$reorderRaw;
             $activeRaw = is_string($activeInput) ? $activeInput : '';
-            $active = $isAdmin ? (int)$activeRaw : (int)$curr['active'];
+            $active = $canManageInventoryCatalog ? (int)$activeRaw : (int)$curr['active'];
             $remarksInput = $_POST['remarks'] ?? '';
             $remarks = is_string($remarksInput) ? trim($remarksInput) : '';
 
@@ -863,7 +866,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($reorderRaw === '' || !is_numeric($reorderRaw) || !is_finite($reorderLevel) || $reorderLevel < 0) {
                 throw new RuntimeException('Minimum Stock Level must be a valid non-negative number.');
             }
-            if ($isAdmin && !in_array($activeRaw, ['0', '1'], true)) {
+            if ($canManageInventoryCatalog && !in_array($activeRaw, ['0', '1'], true)) {
                 throw new RuntimeException('Please choose a valid catalog status.');
             }
 
@@ -872,12 +875,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 if ($dup['exact']) {
                     throw new RuntimeException("Another item with the name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}). Names remain reserved while an item is inactive.");
                 }
+            }
+            if ($canManageInventoryCatalog) {
                 if ($curr['unit'] !== $unit && pi_inventory_item_has_history($pdo, $itemId)) {
                     throw new RuntimeException('The unit of measure cannot be changed after this item has stock or transaction history. Use a controlled inventory conversion instead.');
                 }
             }
 
-            if ($isAdmin) {
+            if ($canManageInventoryCatalog) {
                 $upd = $pdo->prepare("
                     UPDATE inventory_items
                     SET name = :name, category = :cat, unit = :unit, reorder_level = :reorder, active = :active, remarks = :remarks, updated_at = NOW()
@@ -1813,7 +1818,7 @@ if ($canEditInventory && !$isStaff) {
             <div class="modal-header">
                 <div>
                     <h2>Edit Inventory Item</h2>
-                    <p><?= $isAdmin ? 'Update product specifications, minimum stock level, or active status.' : 'Administrators manage product specifications and catalog status. Staff may update the minimum stock level and remarks.' ?></p>
+                    <p><?= $canManageInventoryCatalog ? 'Update inventory category, unit, minimum stock level, or catalog status.' : 'Administrators and Managers manage category, unit, and catalog status. Staff may update the minimum stock level and remarks.' ?></p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -1835,7 +1840,7 @@ if ($canEditInventory && !$isStaff) {
                     </div>
                     <div class="filter-field">
                         <label for="editProdCategory">Category *</label>
-                        <select id="editProdCategory" name="category" required <?= !$isAdmin ? 'disabled' : '' ?>>
+                        <select id="editProdCategory" name="category" required <?= !$canManageInventoryCatalog ? 'disabled' : '' ?>>
                             <option value="" disabled <?= empty($editFormOld['category']) ? 'selected' : '' ?>>Choose a category</option>
                             <?php foreach ($categoriesList as $cat): ?>
                                 <option value="<?= pi_h($cat) ?>" <?= ($editFormOld['category'] ?? '') === $cat ? 'selected' : '' ?>><?= pi_h($cat) ?></option>
@@ -1850,14 +1855,14 @@ if ($canEditInventory && !$isStaff) {
                 <div class="form-grid-3" style="margin-bottom: 12px;">
                     <div class="filter-field">
                         <label for="editProdUnit">Unit of Measure *</label>
-                        <select id="editProdUnit" name="unit" class="unit-selector" required <?= !$isAdmin ? 'disabled' : '' ?>>
+                        <select id="editProdUnit" name="unit" class="unit-selector" required <?= !$canManageInventoryCatalog ? 'disabled' : '' ?>>
                             <?php foreach (pi_standard_units() as $uKey => $uLabel): ?>
                                 <option value="<?= pi_h($uKey) ?>" <?= $editOldUnitChoice === $uKey ? 'selected' : '' ?>><?= pi_h($uLabel) ?></option>
                             <?php endforeach; ?>
                         </select>
                         <div class="custom-unit-wrap" id="editCustomUnitWrap" style="display: none; margin-top: 6px;">
                             <label for="editCustomUnit">Custom Unit *</label>
-                            <input type="text" id="editCustomUnit" name="custom_unit" value="<?= pi_h($editOldCustomUnit) ?>" placeholder="e.g. tray, bundle" <?= !$isAdmin ? 'disabled' : '' ?>>
+                            <input type="text" id="editCustomUnit" name="custom_unit" value="<?= pi_h($editOldCustomUnit) ?>" placeholder="e.g. tray, bundle" <?= !$canManageInventoryCatalog ? 'disabled' : '' ?>>
                         </div>
                     </div>
                     <div class="filter-field">
@@ -1866,7 +1871,7 @@ if ($canEditInventory && !$isStaff) {
                     </div>
                     <div class="filter-field">
                         <label for="editProdActive">Catalog Status</label>
-                        <select id="editProdActive" name="active" <?= !$isAdmin ? 'disabled' : '' ?>>
+                        <select id="editProdActive" name="active" <?= !$canManageInventoryCatalog ? 'disabled' : '' ?>>
                             <option value="1" <?= ($editFormOld['active'] ?? '1') === '1' ? 'selected' : '' ?>>Active</option>
                             <option value="0" <?= ($editFormOld['active'] ?? '') === '0' ? 'selected' : '' ?>>Inactive / Deactivated</option>
                         </select>
@@ -2077,7 +2082,7 @@ if ($canEditInventory && !$isStaff) {
         </div>
 
         <div class="modal-body">
-            <div class="report-filters">
+            <div class="report-filters inventory-report-actions">
                 <div class="filter-field">
                     <label for="repCat">Category</label>
                     <select id="repCat">
@@ -2097,8 +2102,17 @@ if ($canEditInventory && !$isStaff) {
                     </select>
                 </div>
                 <button type="button" class="btn btn-primary" id="btnGenInvReport">Generate</button>
-                <button type="button" class="btn btn-secondary" id="btnExportInvCsv">Export CSV</button>
-                <button type="button" class="btn btn-secondary" id="btnPrintInvReport">Print</button>
+                <div class="inventory-report-export-wrap">
+                    <button type="button" class="inventory-report-export-toggle" id="btnInvReportExportMenu" aria-label="Download inventory report" aria-haspopup="menu" aria-controls="invReportExportMenu" aria-expanded="false" disabled>
+                        <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                            <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+                        </svg>
+                    </button>
+                    <div class="inventory-report-export-menu" id="invReportExportMenu" role="menu" aria-label="Inventory report export options" hidden>
+                        <button type="button" id="btnInvReportPdf" role="menuitem" disabled>PDF</button>
+                        <button type="button" id="btnInvReportExcel" role="menuitem" disabled>Excel (.xlsx)</button>
+                    </div>
+                </div>
             </div>
 
             <div class="table-wrap">
@@ -2128,7 +2142,7 @@ if ($canEditInventory && !$isStaff) {
     </div>
 </div>
 
-<script src="js/plain_report_print.js?v=20261226_standard01"></script>
+<script src="js/plain_report_print.js?v=20261226_standard02"></script>
 <script src="js/inventory.js?v=<?= filemtime(__DIR__ . '/js/inventory.js') ?>" defer></script>
 </body>
 </html>

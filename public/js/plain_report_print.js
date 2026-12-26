@@ -15,6 +15,7 @@
     window.KatungganPlainPrint = function (opts) {
         opts = opts || {};
         const title = opts.title || 'ACCOUNTING REPORT';
+        const documentTitle = opts.documentTitle || '';
         const subtitle = opts.subtitle || '';
         const period = opts.period || 'All dates';
         const generatedDate = new Date();
@@ -56,7 +57,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title></title>
+<title>${escapeHtml(documentTitle)}</title>
 <style>
     @page {
         size: ${orientation === 'portrait' ? 'A4 portrait' : 'A4 landscape'};
@@ -646,6 +647,12 @@
         margin-left: auto !important;
         text-align: right !important;
     }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(1) { width: 16% !important; }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(2) { width: 34% !important; }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(3) { width: 10% !important; }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(4) { width: 14% !important; }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(5) { width: 15% !important; }
+    body.accounting-report.portrait table.inventory-report-print-table th:nth-child(6) { width: 11% !important; }
 </style>
 </head>
 <body class="accounting-report ${orientation}${centerHeadings ? ' center-headings' : ''}${reportClass}">

@@ -56,6 +56,9 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function closeModal(modal) {
         if (!modal) return;
+        if (modal.id === 'editItemModal' && editItemForm && editItemForm.dataset.submitting !== 'true' && hasUnsavedEditChanges()) {
+            if (!window.confirm('You have unsaved changes. Are you sure you want to discard your edits?')) return false;
+        }
         modal.classList.remove('show');
         modal.setAttribute('aria-hidden', 'true');
         if (modal.id === 'deleteItemModal') {
@@ -75,6 +78,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 deleteForm.dataset.submitting = 'false';
             }
         }
+        return true;
     }
 
     function escapeHtml(str) {
@@ -359,6 +363,29 @@ document.addEventListener('DOMContentLoaded', function () {
     const deleteItemSubmitButton = document.getElementById('btnConfirmDeleteItem');
     const deleteItemModalError = document.getElementById('deleteItemModalError');
 
+    function getEditFormSnapshot() {
+        if (!editItemForm) return '';
+        const values = Array.from(editItemForm.elements)
+            .filter(function (control) {
+                return control.name && control.type !== 'hidden' && !['submit', 'button', 'reset'].includes(control.type);
+            })
+            .map(function (control) {
+                return [control.name, control.type === 'checkbox' || control.type === 'radio' ? control.checked : control.value];
+            });
+        return JSON.stringify(values);
+    }
+
+    function setEditFormBaseline() {
+        if (editItemForm) editItemForm.dataset.editBaseline = getEditFormSnapshot();
+    }
+
+    function hasUnsavedEditChanges() {
+        if (!editItemForm || !editItemForm.dataset.editBaseline) return false;
+        return editItemForm.dataset.editBaseline !== getEditFormSnapshot();
+    }
+
+    setEditFormBaseline();
+
     function clearDeleteModalError() {
         if (deleteItemModalError) {
             deleteItemModalError.textContent = '';
@@ -450,11 +477,6 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     function loadEditItem(itemId) {
-        inventoryRowCheckboxes.forEach(function (checkbox) {
-            checkbox.checked = (checkbox.value === String(itemId));
-        });
-        updateInventorySelection();
-
         return fetch('inventory.php?api=get_item&id=' + encodeURIComponent(itemId))
             .then(function (res) {
                 if (!res.ok) throw new Error('Failed to load item details.');
@@ -488,6 +510,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
 
                 editUnitWarning.style.display = it.movement_count > 0 ? 'block' : 'none';
+                editItemForm.dataset.submitting = 'false';
+                setEditFormBaseline();
                 openModal(editItemModal);
             });
     }
@@ -1028,7 +1052,14 @@ document.addEventListener('DOMContentLoaded', function () {
         document.querySelectorAll('.open-history-btn').forEach(function (btn) {
             btn.addEventListener('click', function (e) {
                 e.stopPropagation();
-                openItemHistory(btn.dataset.itemId);
+                const row = btn.closest('.inventory-item-row');
+                if (row?.dataset.editable === 'true') {
+                    loadEditItem(btn.dataset.itemId).catch(function (error) {
+                        showInventoryToast(error.message || 'Unable to load this inventory item.');
+                    });
+                } else {
+                    openItemHistory(btn.dataset.itemId);
+                }
             });
         });
     }
@@ -1063,22 +1094,67 @@ document.addEventListener('DOMContentLoaded', function () {
     // INVENTORY REPORTS & AUDIT COUNT SHEET
     // =========================================================================
     const btnGenInvReport = document.getElementById('btnGenInvReport');
-    const btnExportInvCsv = document.getElementById('btnExportInvCsv');
-    const btnPrintInvReport = document.getElementById('btnPrintInvReport');
+    const btnInvReportExportMenu = document.getElementById('btnInvReportExportMenu');
+    const invReportExportMenu = document.getElementById('invReportExportMenu');
+    const btnInvReportPdf = document.getElementById('btnInvReportPdf');
+    const btnInvReportExcel = document.getElementById('btnInvReportExcel');
     const repCat = document.getElementById('repCat');
     const repStat = document.getElementById('repStat');
     const invReportBody = document.getElementById('invReportBody');
     let invRows = [];
+    let generatedInvFilters = null;
+    let invReportRequestSequence = 0;
+
+    function getInvReportFilters() {
+        return { category: repCat?.value || '', status: repStat?.value || '' };
+    }
+
+    function isInvReportCurrent() {
+        const filters = getInvReportFilters();
+        return generatedInvFilters && generatedInvFilters.category === filters.category && generatedInvFilters.status === filters.status;
+    }
+
+    function closeInvReportExportMenu() {
+        if (!invReportExportMenu || !btnInvReportExportMenu) return;
+        invReportExportMenu.hidden = true;
+        btnInvReportExportMenu.setAttribute('aria-expanded', 'false');
+    }
+
+    function setInvReportExportAvailability(available) {
+        const enabled = Boolean(available && invRows.length > 0 && isInvReportCurrent());
+        if (btnInvReportExportMenu) btnInvReportExportMenu.disabled = !enabled;
+        if (btnInvReportPdf) btnInvReportPdf.disabled = !enabled;
+        if (btnInvReportExcel) btnInvReportExcel.disabled = !enabled;
+        if (!enabled) closeInvReportExportMenu();
+    }
+
+    function requireCurrentInvReport() {
+        if (isInvReportCurrent() && invRows.length > 0) return true;
+        showInventoryToast('Please click Generate to prepare the current report before exporting or printing.');
+        return false;
+    }
+
+    setInvReportExportAvailability(false);
 
     btnGenInvReport?.addEventListener('click', function () {
-        const cat = repCat?.value || '';
-        const stat = repStat?.value || '';
-
+        const filters = getInvReportFilters();
+        const requestSequence = ++invReportRequestSequence;
+        generatedInvFilters = null;
+        invRows = [];
+        setInvReportExportAvailability(false);
+        btnGenInvReport.disabled = true;
+        const originalLabel = btnGenInvReport.textContent;
+        btnGenInvReport.textContent = 'Generating...';
         invReportBody.innerHTML = '<tr><td colspan="8" class="empty-state">Loading stock count sheet...</td></tr>';
 
-        fetch('inventory.php?api=get_report&category=' + encodeURIComponent(cat) + '&status=' + encodeURIComponent(stat))
-            .then(function (res) { return res.json(); })
+        fetch('inventory.php?api=get_report&category=' + encodeURIComponent(filters.category) + '&status=' + encodeURIComponent(filters.status))
+            .then(function (res) {
+                if (!res.ok) throw new Error('Unable to generate the inventory report.');
+                return res.json();
+            })
             .then(function (data) {
+                if (requestSequence !== invReportRequestSequence) return;
+                if (data && data.error) throw new Error(data.error);
                 invRows = data.rows || [];
                 if (invRows.length === 0) {
                     invReportBody.innerHTML = '<tr><td colspan="8" class="empty-state">No items match the filter criteria.</td></tr>';
@@ -1103,47 +1179,37 @@ document.addEventListener('DOMContentLoaded', function () {
                     html += '</tr>';
                 });
                 invReportBody.innerHTML = html;
+                generatedInvFilters = filters;
+                setInvReportExportAvailability(true);
+            })
+            .catch(function (error) {
+                if (requestSequence !== invReportRequestSequence) return;
+                invRows = [];
+                generatedInvFilters = null;
+                invReportBody.innerHTML = '<tr><td colspan="8" class="empty-state">Unable to load the inventory report.</td></tr>';
+                showInventoryToast(error.message || 'Unable to generate the inventory report.');
+            })
+            .finally(function () {
+                if (requestSequence !== invReportRequestSequence) return;
+                btnGenInvReport.disabled = false;
+                btnGenInvReport.textContent = originalLabel;
             });
     });
 
-    btnExportInvCsv?.addEventListener('click', function () {
-        if (invRows.length === 0) {
-            showInventoryToast('Please click Generate to prepare the report before exporting.');
-            return;
-        }
-
-        const catSelect = document.getElementById('repCat');
-        const selectedCat = catSelect ? catSelect.options[catSelect.selectedIndex]?.text || 'All' : 'All';
-        const safeCat = selectedCat.replace(/[^a-zA-Z0-9_-]+/g, '_');
-        const today = new Date().toISOString().slice(0, 10);
-
-        let csv = '\uFEFF';
-        csv += 'Item Code,Product Name,Category,Unit,On-Hand Stock,Minimum Stock Level,Last Unit Cost,Status\n';
-        invRows.forEach(function (r) {
-            csv += [
-                '"' + (r.item_code || '').replace(/"/g, '""') + '"',
-                '"' + (r.name || '').replace(/"/g, '""') + '"',
-                '"' + (r.category || '').replace(/"/g, '""') + '"',
-                '"' + (r.unit || '').replace(/"/g, '""') + '"',
-                Number(r.current_stock || 0).toFixed(3),
-                Number(r.reorder_level || 0).toFixed(3),
-                (r.last_purchased_cost !== null && r.last_purchased_cost !== undefined && r.last_purchased_cost !== '') ? Number(r.last_purchased_cost).toFixed(2) : '',
-                '"' + (r.stock_status || '').replace(/"/g, '""') + '"'
-            ].join(',') + '\n';
+    [repCat, repStat].forEach(function (field) {
+        field?.addEventListener('change', function () {
+            invReportRequestSequence += 1;
+            generatedInvFilters = null;
+            setInvReportExportAvailability(false);
+            if (btnGenInvReport) {
+                btnGenInvReport.disabled = false;
+                btnGenInvReport.textContent = 'Generate';
+            }
         });
-
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Katunggan_Inventory_Stock_Sheet_${safeCat}_${today}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
     });
 
-    btnPrintInvReport?.addEventListener('click', function () {
+    function printCurrentInvReport() {
+        if (!requireCurrentInvReport()) return;
         const printTable = document.getElementById('invReportTable');
         if (!printTable) return;
         const catSelect = document.getElementById('repCat');
@@ -1151,15 +1217,23 @@ document.addEventListener('DOMContentLoaded', function () {
         const selectedCat = catSelect ? catSelect.options[catSelect.selectedIndex]?.text || 'All Categories' : 'All Categories';
         const selectedStat = statSelect ? statSelect.options[statSelect.selectedIndex]?.text || 'All Statuses' : 'All Statuses';
         const rowCount = document.querySelectorAll('#invReportBody tr:not(:has(.empty-state))').length;
+        const safeFilters = ((generatedInvFilters.category || 'All_Categories') + '_' + (generatedInvFilters.status || 'All_Statuses')).replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const dateToken = new Date().toISOString().slice(0, 10);
 
         const tableClone = printTable.cloneNode(true);
+        tableClone.classList.add('report-print-table', 'inventory-report-print-table');
+        tableClone.querySelectorAll('tr').forEach(function (row) {
+            if (row.cells.length >= 8) {
+                row.deleteCell(6);
+                row.deleteCell(2);
+            }
+        });
         const rows = tableClone.querySelectorAll('tbody tr:not(:has(.empty-state))');
         if (rows.length && !tableClone.querySelector('tfoot')) {
             const tfoot = document.createElement('tfoot');
             tfoot.innerHTML = `
                 <tr class="excel-total-row">
-                    <td colspan="4"><strong>TOTAL INVENTORY ITEMS COUNTED (${rows.length} items)</strong></td>
-                    <td colspan="4"></td>
+                    <td colspan="6">TOTAL INVENTORY ITEMS COUNTED (${rows.length} items)</td>
                 </tr>
             `;
             tableClone.appendChild(tfoot);
@@ -1168,16 +1242,161 @@ document.addEventListener('DOMContentLoaded', function () {
         if (window.KatungganPlainPrint) {
             window.KatungganPlainPrint({
                 title: 'INVENTORY STOCK SHEET & COUNT REPORT',
-                subtitle: 'Stock-On-Hand, Par Levels, Last Purchased Cost & Reorder Status',
+                documentTitle: 'Katunggan_Inventory_Stock_Sheet_' + safeFilters + '_' + dateToken,
+                orientation: 'portrait',
+                subtitle: 'Stock-On-Hand, Minimum Stock Levels & Reorder Status',
                 period: 'As of ' + new Date().toLocaleDateString('en-US', { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll('/', '-'),
                 meta: [
                     { label: 'Category', value: selectedCat },
                     { label: 'Status Filter', value: selectedStat },
                     { label: 'Items Listed', value: String(rowCount) }
                 ],
-                orientation: 'landscape',
                 tableHtml: tableClone.outerHTML
             });
         }
+    }
+
+    btnInvReportPdf?.addEventListener('click', function () {
+        closeInvReportExportMenu();
+        printCurrentInvReport();
+    });
+
+    function escapeInventoryXml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, function (character) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[character];
+        });
+    }
+
+    function createInventoryStoredZip(files) {
+        const encoder = new TextEncoder();
+        const crcTable = new Uint32Array(256);
+        for (let index = 0; index < 256; index++) {
+            let crc = index;
+            for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (0xEDB88320 ^ (crc >>> 1)) : (crc >>> 1);
+            crcTable[index] = crc >>> 0;
+        }
+        const crc32 = function (bytes) {
+            let crc = 0xFFFFFFFF;
+            for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xFF] ^ (crc >>> 8);
+            return (crc ^ 0xFFFFFFFF) >>> 0;
+        };
+        const set16 = (view, offset, value) => view.setUint16(offset, value, true);
+        const set32 = (view, offset, value) => view.setUint32(offset, value >>> 0, true);
+        const join = function (chunks) {
+            const output = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+            let offset = 0;
+            chunks.forEach(function (chunk) { output.set(chunk, offset); offset += chunk.length; });
+            return output;
+        };
+        const localParts = [];
+        const centralParts = [];
+        let localOffset = 0;
+        files.forEach(function (file) {
+            const name = encoder.encode(file.name);
+            const data = encoder.encode(file.content);
+            const checksum = crc32(data);
+            const local = new Uint8Array(30);
+            const localView = new DataView(local.buffer);
+            set32(localView, 0, 0x04034B50); set16(localView, 4, 20); set16(localView, 12, 0x21);
+            set32(localView, 14, checksum); set32(localView, 18, data.length); set32(localView, 22, data.length);
+            set16(localView, 26, name.length);
+            localParts.push(local, name, data);
+            const central = new Uint8Array(46);
+            const centralView = new DataView(central.buffer);
+            set32(centralView, 0, 0x02014B50); set16(centralView, 4, 20); set16(centralView, 6, 20);
+            set16(centralView, 14, 0x21); set32(centralView, 16, checksum);
+            set32(centralView, 20, data.length); set32(centralView, 24, data.length);
+            set16(centralView, 28, name.length); set32(centralView, 42, localOffset);
+            centralParts.push(central, name);
+            localOffset += local.length + name.length + data.length;
+        });
+        const centralDirectory = join(centralParts);
+        const end = new Uint8Array(22);
+        const endView = new DataView(end.buffer);
+        set32(endView, 0, 0x06054B50); set16(endView, 8, files.length); set16(endView, 10, files.length);
+        set32(endView, 12, centralDirectory.length); set32(endView, 16, localOffset);
+        return join(localParts.concat([centralDirectory, end]));
+    }
+
+    function exportCurrentInvReportExcel() {
+        if (!requireCurrentInvReport()) return;
+        const headers = ['Item Code', 'Product Name', 'Category', 'Unit', 'On-Hand Stock', 'Minimum Stock Level', 'Last Unit Cost', 'Status'];
+        const xmlTextCell = (reference, value, style) => '<c r="' + reference + '" t="inlineStr"' + (style ? ' s="' + style + '"' : '') + '><is><t xml:space="preserve">' + escapeInventoryXml(value) + '</t></is></c>';
+        const xmlNumberCell = (reference, value, style) => {
+            const number = Number(value);
+            return Number.isFinite(number) ? '<c r="' + reference + '"' + (style ? ' s="' + style + '"' : '') + '><v>' + number + '</v></c>' : xmlTextCell(reference, '');
+        };
+        const columnName = number => String.fromCharCode(64 + number);
+        let sheetRows = '<row r="1">' + xmlTextCell('A1', 'KATUNGGAN COVE RESORT - INVENTORY STOCK SHEET & COUNT REPORT', 1) + '</row>';
+        sheetRows += '<row r="2">' + xmlTextCell('A2', 'Generated: ' + new Date().toLocaleDateString('en-PH')) + '</row>';
+        sheetRows += '<row r="3">' + xmlTextCell('A3', 'Category: ' + (generatedInvFilters.category || 'All Categories')) + xmlTextCell('B3', 'Status: ' + (generatedInvFilters.status || 'All Statuses')) + '</row>';
+        sheetRows += '<row r="5">' + headers.map((header, index) => xmlTextCell(columnName(index + 1) + '5', header, 1)).join('') + '</row>';
+        invRows.forEach(function (row, index) {
+            const rowNumber = index + 6;
+            const values = [
+                xmlTextCell('A' + rowNumber, row.item_code || ''),
+                xmlTextCell('B' + rowNumber, row.name || ''),
+                xmlTextCell('C' + rowNumber, row.category || ''),
+                xmlTextCell('D' + rowNumber, row.unit || ''),
+                xmlNumberCell('E' + rowNumber, row.current_stock, 2),
+                xmlNumberCell('F' + rowNumber, row.reorder_level, 2),
+                row.last_purchased_cost === null || row.last_purchased_cost === undefined || row.last_purchased_cost === '' ? xmlTextCell('G' + rowNumber, '') : xmlNumberCell('G' + rowNumber, row.last_purchased_cost, 3),
+                xmlTextCell('H' + rowNumber, row.stock_status || '')
+            ].join('');
+            sheetRows += '<row r="' + rowNumber + '">' + values + '</row>';
+        });
+        const lastRow = Math.max(5, invRows.length + 5);
+        const worksheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="5" topLeftCell="A6" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+            '<cols><col min="1" max="1" width="18" customWidth="1"/><col min="2" max="2" width="32" customWidth="1"/><col min="3" max="4" width="16" customWidth="1"/><col min="5" max="7" width="18" customWidth="1"/><col min="8" max="8" width="18" customWidth="1"/></cols>' +
+            '<sheetData>' + sheetRows + '</sheetData><autoFilter ref="A5:H' + lastRow + '"/><pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="portrait" paperSize="9" fitToWidth="1" fitToHeight="0"/></worksheet>';
+        const files = [
+            { name: '[Content_Types].xml', content: '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
+            { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+            { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory Report" sheetId="1" r:id="rId1"/></sheets></workbook>' },
+            { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;&#8369;&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.###"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/worksheets/sheet1.xml', content: worksheet }
+        ];
+        const safeFilters = ((generatedInvFilters.category || 'All_Categories') + '_' + (generatedInvFilters.status || 'All_Statuses')).replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const date = new Date().toISOString().slice(0, 10);
+        const url = URL.createObjectURL(new Blob([createInventoryStoredZip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'Katunggan_Inventory_Stock_Sheet_' + safeFilters + '_' + date + '.xlsx';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    }
+
+    btnInvReportExcel?.addEventListener('click', function () {
+        closeInvReportExportMenu();
+        exportCurrentInvReportExcel();
+    });
+
+    btnInvReportExportMenu?.addEventListener('click', function () {
+        if (btnInvReportExportMenu.disabled || !invReportExportMenu) return;
+        invReportExportMenu.hidden = !invReportExportMenu.hidden;
+        btnInvReportExportMenu.setAttribute('aria-expanded', invReportExportMenu.hidden ? 'false' : 'true');
+        if (!invReportExportMenu.hidden) invReportExportMenu.querySelector('button:not(:disabled)')?.focus();
+    });
+
+    document.addEventListener('click', function (event) {
+        if (!(event.target instanceof Element) || !event.target.closest('.inventory-report-export-wrap')) closeInvReportExportMenu();
+    });
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && invReportExportMenu && !invReportExportMenu.hidden) {
+            closeInvReportExportMenu();
+            btnInvReportExportMenu?.focus();
+            return;
+        }
+        if (!invReportExportMenu || invReportExportMenu.hidden || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        const menuItems = Array.from(invReportExportMenu.querySelectorAll('button:not(:disabled)'));
+        if (!menuItems.length) return;
+        event.preventDefault();
+        const currentIndex = menuItems.indexOf(document.activeElement);
+        const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? menuItems.length - 1 : event.key === 'ArrowDown' ? (currentIndex + 1 + menuItems.length) % menuItems.length : (currentIndex - 1 + menuItems.length) % menuItems.length;
+        menuItems[nextIndex]?.focus();
     });
 });
