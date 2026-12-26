@@ -1429,16 +1429,6 @@ body.purchases-page .summary-card .summary-note {
     display: none;
 }
 
-.rcv-payment-account-note {
-    grid-column: 1 / -1;
-    padding: 9px 11px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: #f8fafc;
-    color: #334155;
-    font-size: 12px;
-}
-
 .rcv-group-field {
     min-width: 0;
 }
@@ -1570,7 +1560,19 @@ body.purchases-page .summary-card .summary-note {
     min-width: 0;
 }
 
+.rcv-item-heading-content {
+    display: grid;
+    grid-template-columns: 15px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 7px;
+}
+
 .rcv-item-content > input[type="checkbox"] {
+    display: block;
+    align-self: center;
+}
+
+.rcv-item-heading-content > input[type="checkbox"] {
     display: block;
     align-self: center;
 }

@@ -709,8 +709,7 @@ function pi_is_pending_receivable(array $poi): bool
  * Rules:
  * - PO status must be Pending or Partially Received (not cancelled, closed,
  *   received, over-received, rejected or pending excess approval).
- * - Received quantity = GREATEST(saved PO item quantity_received, SUM of valid
- *   receipt lines from stock receipts that are not Rejected/Cancelled).
+ * - Received quantity is the sum of accepted quantities on valid receipt lines.
  * - Qty to buy = Qty ordered - received - item cancelled; only > 0 is printed.
  * - Lines without an ordered quantity are still printed, with qty_to_buy = null
  *   (blank cell); a blank quantity is never treated as zero or fully received.
@@ -727,21 +726,20 @@ function pi_pending_purchase_items(PDO $pdo): array
             poi.inventory_item_id,
             ii.name AS item_name,
             poi.quantity_ordered,
-            poi.quantity_received,
             poi.quantity_cancelled,
-            CASE WHEN COALESCE(rcv.receipt_line_count, 0) > 0
-                THEN GREATEST(COALESCE(rcv.received_qty, 0), COALESCE(rcv.accepted_qty, 0))
-                ELSE COALESCE(poi.quantity_received, 0)
-            END AS effective_received
+            COALESCE(rcv.accepted_qty, 0) AS effective_received
         FROM purchase_orders po
         JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
         JOIN inventory_items ii ON ii.id = poi.inventory_item_id
         LEFT JOIN (
             SELECT
                 sri.purchase_order_item_id,
-                SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN COALESCE(sri.quantity_received, 0) ELSE 0 END) AS received_qty,
-                SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN COALESCE(sri.quantity_accepted, 0) ELSE 0 END) AS accepted_qty,
-                COUNT(*) AS receipt_line_count
+                SUM(CASE
+                    WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                        AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+                    THEN COALESCE(sri.quantity_accepted, 0)
+                    ELSE 0
+                END) AS accepted_qty
             FROM stock_receipt_items sri
             JOIN stock_receipts sr ON sr.id = sri.receipt_id
             WHERE 1=1
@@ -852,8 +850,8 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             'receipt_date' => trim((string)($input['receipt_date'] ?? '')),
             'remarks' => trim((string)($input['remarks'] ?? '')),
             'payment_choice' => trim((string)($input['payment_choice'] ?? '')),
-            'amount_paid_raw' => trim((string)($input['amount_paid'] ?? '0')),
-            'payment_method' => '',
+            'amount_paid_raw' => trim((string)($input['amount_paid'] ?? '')),
+            'payment_method' => trim((string)($input['payment_method'] ?? '')),
             'payment_reference' => trim((string)($input['payment_reference'] ?? '')),
             'payment_account_id' => filter_var($input['payment_account_id'] ?? null, FILTER_VALIDATE_INT) ?: null,
             'items' => [],
@@ -882,17 +880,6 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
-            if ($poi['quantity_ordered'] !== null) {
-                $remainingQuantity = max(
-                    0.0,
-                    (float)$poi['quantity_ordered']
-                        - (float)($poi['quantity_received'] ?? 0)
-                        - (float)($poi['quantity_cancelled'] ?? 0)
-                );
-                if ($quantity > $remainingQuantity + 0.0001) {
-                    throw new RuntimeException("Received quantity for '{$poi['item_name']}' cannot exceed its remaining ordered quantity of " . number_format($remainingQuantity, 3, '.', '') . '.');
-                }
-            }
 
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
@@ -913,21 +900,31 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
         }
 
         if ($group['items'] === []) continue;
-        $paymentChoiceMethods = [
+        $legacyPaymentChoiceMethods = [
             'paid_cash' => 'Cash',
             'paid_security_bank' => 'Security Bank',
             'paid_maya' => 'Maya',
             'paid_other' => 'Other',
-            'unpaid' => 'Unpaid',
         ];
-        if (!isset($paymentChoiceMethods[$group['payment_choice']])) {
-            throw new RuntimeException('Answer whether this purchase has already been paid for each receipt group.');
-        }
-        $group['payment_method'] = $paymentChoiceMethods[$group['payment_choice']];
         if ($group['payment_choice'] === 'unpaid') {
+            $group['payment_method'] = 'Unpaid';
             $group['amount_paid_raw'] = '0';
             $group['payment_reference'] = '';
             $group['payment_account_id'] = null;
+        } elseif ($group['payment_choice'] === 'paid') {
+            if (!in_array($group['payment_method'], ['Cash', 'Card', 'Online'], true)) {
+                throw new RuntimeException('Choose Cash, Card, or Online as the payment method.');
+            }
+        } elseif (isset($legacyPaymentChoiceMethods[$group['payment_choice']])) {
+            $group['payment_method'] = $legacyPaymentChoiceMethods[$group['payment_choice']];
+        } else {
+            throw new RuntimeException('Answer whether this purchase has already been paid for each receipt group.');
+        }
+        if ($group['payment_choice'] === 'paid_cash') {
+            $group['payment_reference'] = '';
+        }
+        if ($group['payment_choice'] !== 'unpaid' && $group['amount_paid_raw'] === '') {
+            throw new RuntimeException('Enter the amount already paid, or choose Unpaid.');
         }
         if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $group['amount_paid_raw']) !== 1 || !is_finite((float)$group['amount_paid_raw'])) {
             throw new RuntimeException('Amount Paid must be a non-negative amount with up to two decimal places.');
@@ -1295,6 +1292,42 @@ function gd_generate_deposit_number(PDO $pdo): string
 }
 
 /**
+ * Calculate an order status from its ordered, cancelled, and accepted quantities.
+ */
+function pi_calculate_po_receiving_status(array $items): string
+{
+    if ($items === []) {
+        return 'Pending';
+    }
+
+    $allFulfilled = true;
+    $hasReceived = false;
+
+    foreach ($items as $item) {
+        $received = (float)($item['quantity_received'] ?? 0);
+        $cancelled = (float)($item['quantity_cancelled'] ?? 0);
+        $hasReceived = $hasReceived || $received > 0.0001;
+
+        if (!array_key_exists('quantity_ordered', $item) || $item['quantity_ordered'] === null) {
+            if ($received <= 0.0001 && $cancelled <= 0.0001) {
+                $allFulfilled = false;
+            }
+            continue;
+        }
+
+        $remaining = max(0.0, (float)$item['quantity_ordered'] - $received - $cancelled);
+        if ($remaining > 0.0001) {
+            $allFulfilled = false;
+        }
+    }
+
+    if ($allFulfilled) {
+        return 'Fully Received';
+    }
+    return $hasReceived ? 'Partially Received' : 'Pending';
+}
+
+/**
  * Re-calculate and update Purchase Order status based on received items
  * Rules:
  * - 'Pending': zero items have been received across all items
@@ -1316,59 +1349,38 @@ function pi_update_po_status(PDO $pdo, int $poId): string
 
     // 2. Inspect all PO items for receiving fulfillment
     $stmt = $pdo->prepare("
-        SELECT id, quantity_ordered, quantity_received, quantity_cancelled
+        SELECT id, quantity_ordered, quantity_cancelled
         FROM purchase_order_items
         WHERE purchase_order_id = ?
     ");
     $stmt->execute([$poId]);
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    if (empty($items)) {
-        $newStatus = 'Pending';
-        $update = $pdo->prepare("UPDATE purchase_orders SET status = ?, updated_at = NOW() WHERE id = ?");
-        $update->execute([$newStatus, $poId]);
-        return $newStatus;
-    }
-
     $chkSri = $pdo->prepare("
-        SELECT
-            COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_received ELSE 0 END), 0) AS quantity_received,
-            COALESCE(SUM(CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN sri.quantity_accepted ELSE 0 END), 0) AS quantity_accepted,
-            COUNT(sri.id) AS receipt_line_count
+        SELECT COALESCE(SUM(CASE
+            WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+            THEN COALESCE(sri.quantity_accepted, 0)
+            ELSE 0
+        END), 0) AS quantity_received
         FROM stock_receipt_items sri
         JOIN stock_receipts sr ON sr.id = sri.receipt_id
         WHERE sri.purchase_order_item_id = ?
     ");
 
-    $allFulfilled = true;
-    $hasReceived = false;
-
+    $statusItems = [];
     foreach ($items as $it) {
         $chkSri->execute([(int)$it['id']]);
         $receiptTotals = $chkSri->fetch(PDO::FETCH_ASSOC) ?: [];
-        $received = (int)($receiptTotals['receipt_line_count'] ?? 0) > 0
-            ? max((float)($receiptTotals['quantity_received'] ?? 0), (float)($receiptTotals['quantity_accepted'] ?? 0))
-            : (float)$it['quantity_received'];
-        $hasReceived = $hasReceived || $received > 0.0001;
-
-        $cancelled = (float) ($it['quantity_cancelled'] ?? 0);
-
-        $ordered = $it['quantity_ordered'] !== null ? (float)$it['quantity_ordered'] : null;
-        if ($ordered === null) {
-            if ($received <= 0.0001 && $cancelled <= 0.0001) $allFulfilled = false;
-            continue;
-        }
-        $remaining = max(0.0, $ordered - $received - $cancelled);
-        if ($remaining > 0.0001) $allFulfilled = false;
+        $received = (float)($receiptTotals['quantity_received'] ?? 0);
+        $statusItems[] = [
+            'quantity_ordered' => $it['quantity_ordered'],
+            'quantity_cancelled' => $it['quantity_cancelled'],
+            'quantity_received' => $received,
+        ];
     }
 
-    if ($allFulfilled) {
-        $newStatus = 'Fully Received';
-    } elseif ($hasReceived) {
-        $newStatus = 'Partially Received';
-    } else {
-        $newStatus = 'Pending';
-    }
+    $newStatus = pi_calculate_po_receiving_status($statusItems);
 
     $update = $pdo->prepare("UPDATE purchase_orders SET status = ?, updated_at = NOW() WHERE id = ?");
     $update->execute([$newStatus, $poId]);

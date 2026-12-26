@@ -128,6 +128,19 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    function validatePaidAmount(input, maximum) {
+        const value = input.value.trim();
+        let message = '';
+        if (value !== '' && !/^\d{1,12}(?:\.\d{1,2})?$/.test(value)) {
+            message = 'Enter a valid amount with up to two decimal places.';
+        } else if (value !== '' && Number(value) <= 0) {
+            message = 'Amount Paid must be greater than zero.';
+        } else if (value !== '' && maximum !== null && Number(value) > maximum + 0.009) {
+            message = 'Amount Paid cannot exceed the available balance.';
+        }
+        input.setCustomValidity(message);
+    }
+
     function formatDisplayDate(value) {
         const text = String(value || '');
         const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(.*)$/);
@@ -665,14 +678,9 @@ document.addEventListener('DOMContentLoaded', function () {
         const amountPaid = group.querySelector('.rcv-group-amount-paid');
         if (amountPaid) {
             const paymentChoice = group.querySelector('.rcv-payment-choice')?.value || '';
-            const isPaid = paymentChoice !== '' && paymentChoice !== 'unpaid';
+            const isPaid = paymentChoice === 'paid';
             amountPaid.required = isPaid;
-            amountPaid.max = total.toFixed(2);
-            amountPaid.setCustomValidity(
-                amountPaid.value !== '' && Number(amountPaid.value) > total + 0.009
-                    ? 'Amount Paid cannot exceed the receipt group total.'
-                    : ''
-            );
+            validatePaidAmount(amountPaid, total);
         }
         group.querySelector('.rcv-group-total').textContent = formatMoney(total);
         group.querySelector('.rcv-group-count').textContent = count + (count === 1 ? ' item selected' : ' items selected');
@@ -810,11 +818,8 @@ document.addEventListener('DOMContentLoaded', function () {
         paymentChoice.dataset.groupRequired = 'true';
         paymentChoice.className = 'rcv-payment-choice';
         [
-            ['', 'Choose payment status'],
-            ['paid_cash', 'Paid — Cash'],
-            ['paid_security_bank', 'Paid — Security Bank'],
-            ['paid_maya', 'Paid — Maya'],
-            ['paid_other', 'Paid — Other Payment Method'],
+            ['', 'Choose a payment status'],
+            ['paid', 'Paid'],
             ['unpaid', 'Unpaid']
         ].forEach(function (optionData) {
             const option = document.createElement('option');
@@ -822,63 +827,48 @@ document.addEventListener('DOMContentLoaded', function () {
             option.textContent = optionData[1];
             paymentChoice.appendChild(option);
         });
-        const paymentMethod = field('hidden', key + '_payment_method', groupMeta('payment_method'), '');
-        const amountPaid = field('number', key + '_amount_paid', groupMeta('amount_paid'), '');
+        const paymentMethod = document.createElement('select');
+        paymentMethod.id = key + '_payment_method';
+        paymentMethod.name = groupMeta('payment_method');
+        paymentMethod.required = false;
+        paymentMethod.dataset.groupRequired = 'true';
+        ['Cash', 'Card', 'Online'].forEach(function (method) {
+            paymentMethod.add(new Option(method, method));
+        });
+        paymentMethod.value = 'Cash';
+        const paymentMethodField = addField('Payment Method *', paymentMethod);
+        paymentMethodField.hidden = true;
+        const amountPaid = field('text', key + '_amount_paid', groupMeta('amount_paid'), '');
         amountPaid.className = 'rcv-group-amount-paid';
-        amountPaid.step = '0.01';
-        amountPaid.min = '0';
+        amountPaid.inputMode = 'decimal';
+        amountPaid.pattern = '\\d{1,12}(?:\\.\\d{1,2})?';
+        amountPaid.maxLength = 15;
+        amountPaid.placeholder = 'Enter amount paid';
+        amountPaid.autocomplete = 'off';
         amountPaid.required = false;
         amountPaid.dataset.groupRequired = 'true';
-        const paymentReference = field('text', key + '_payment_reference', groupMeta('payment_reference'), '');
-        paymentReference.maxLength = 100;
-        paymentReference.placeholder = 'Transaction reference or payment description';
-        paymentReference.dataset.groupRequired = 'true';
-        const paymentAccount = document.createElement('select');
-        paymentAccount.id = key + '_payment_account_id';
-        paymentAccount.name = groupMeta('payment_account_id');
-        paymentAccount.required = false;
-        paymentAccount.dataset.groupRequired = 'true';
-        const accountPlaceholder = new Option('Choose the account that was actually used', '');
-        paymentAccount.appendChild(accountPlaceholder);
-        (window.purchaseOtherPaymentAccounts || []).forEach(function (account) {
-            paymentAccount.add(new Option(account.account_code + ' · ' + account.account_name, String(account.id)));
+        amountPaid.addEventListener('input', function () {
+            const selectedRows = Array.from(group.querySelectorAll('.rcv-item-select:checked'));
+            const totalCost = selectedRows.reduce(function (sum, checkbox) {
+                return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
+            }, 0);
+            validatePaidAmount(amountPaid, totalCost);
         });
         const paymentDetails = document.createElement('div');
         paymentDetails.className = 'rcv-payment-details';
         paymentDetails.hidden = true;
-        const mappedPaymentAccount = document.createElement('div');
-        mappedPaymentAccount.className = 'rcv-payment-account-note';
         const amountField = addField('Amount Already Paid (₱)', amountPaid);
-        const referenceField = addField('Payment Reference / Description', paymentReference);
-        const otherAccountField = addField('Payment Account *', paymentAccount);
-        paymentDetails.append(amountField, mappedPaymentAccount, referenceField, otherAccountField);
-        otherAccountField.hidden = true;
-        referenceField.hidden = true;
+        paymentDetails.append(amountField);
+        let previousPaymentStatus = '';
         paymentChoice.addEventListener('change', function () {
-            const choice = paymentChoice.value;
-            const paymentConfig = {
-                paid_cash: { method: 'Cash', account: 'Cash on Hand', reference: false, otherAccount: false },
-                paid_security_bank: { method: 'Security Bank', account: 'Cash in Bank – Security Bank', reference: true, otherAccount: false },
-                paid_maya: { method: 'Maya', account: 'Cash in Bank – Maya', reference: true, otherAccount: false },
-                paid_other: { method: 'Other', account: '', reference: true, otherAccount: true },
-                unpaid: { method: 'Unpaid', account: '', reference: false, otherAccount: false }
-            }[choice];
-            paymentDetails.hidden = !paymentConfig || choice === 'unpaid';
-            amountPaid.required = Boolean(paymentConfig && choice !== 'unpaid');
-            paymentMethod.value = paymentConfig ? paymentConfig.method : '';
-            mappedPaymentAccount.hidden = !paymentConfig || !paymentConfig.account;
-            mappedPaymentAccount.textContent = paymentConfig && paymentConfig.account
-                ? 'Payment Account: ' + paymentConfig.account
-                : '';
-            referenceField.hidden = !paymentConfig || !paymentConfig.reference;
-            paymentReference.required = Boolean(paymentConfig && paymentConfig.reference);
-            otherAccountField.hidden = !paymentConfig || !paymentConfig.otherAccount;
-            paymentAccount.required = Boolean(paymentConfig && paymentConfig.otherAccount);
-            if (!paymentConfig || choice === 'unpaid') {
-                amountPaid.value = '0.00';
-                paymentReference.value = '';
-                paymentAccount.value = '';
-            }
+            const status = paymentChoice.value;
+            const isPaid = status === 'paid';
+            if (status !== 'paid' && previousPaymentStatus === 'paid') amountPaid.value = '';
+            previousPaymentStatus = status;
+            paymentMethodField.hidden = !isPaid;
+            paymentMethod.required = isPaid;
+            paymentDetails.hidden = !isPaid;
+            amountPaid.required = isPaid;
             updateReceiptGroupSummary(group);
         });
         const remarks = document.createElement('textarea');
@@ -895,8 +885,8 @@ document.addEventListener('DOMContentLoaded', function () {
             addField('Invoice Date (optional)', invoiceDate),
             addField('Receipt / Invoice Scan (optional; max 5MB)', invoiceFile, 'rcv-group-field rcv-group-upload'),
             addField('Receipt Date & Time *', receiptDate),
-            addField('Has this purchase already been paid? *', paymentChoice),
-            paymentMethod,
+            addField('Has this purchase already been paid?', paymentChoice),
+            paymentMethodField,
             paymentDetails,
             addField('Remarks (optional)', remarks, 'rcv-group-field rcv-group-remarks')
         );
@@ -928,7 +918,12 @@ document.addEventListener('DOMContentLoaded', function () {
         selectAll.type = 'checkbox';
         selectAll.className = 'rcv-select-all';
         selectAll.setAttribute('aria-label', 'Select all available items in this receipt group');
-        itemColumnHeading.append(selectAll, document.createTextNode(' Item'));
+        const itemHeadingContent = document.createElement('span');
+        itemHeadingContent.className = 'rcv-item-heading-content';
+        const itemHeadingLabel = document.createElement('span');
+        itemHeadingLabel.textContent = 'Item';
+        itemHeadingContent.append(selectAll, itemHeadingLabel);
+        itemColumnHeading.appendChild(itemHeadingContent);
         const headings = ['Status', 'Qty Ordered', 'Qty Received', 'Total Cost (₱)'];
         headingRow.appendChild(itemColumnHeading);
         headings.forEach(function (text) {
@@ -976,9 +971,6 @@ document.addEventListener('DOMContentLoaded', function () {
             quantityInput.className = 'rcv-group-quantity';
             quantityInput.step = '0.001';
             quantityInput.min = '0.001';
-            if (item.remaining_qty !== null && item.remaining_qty !== undefined) {
-                quantityInput.max = String(item.remaining_qty);
-            }
             quantityInput.disabled = true;
             quantityInput.setAttribute('aria-label', 'Quantity received for ' + (item.item_name || 'item'));
             const costInput = field('number', key + '_cost_' + itemId, '', '');
@@ -1098,21 +1090,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 paymentChoice.focus();
                 return;
             }
-            if (paymentChoice.value !== 'unpaid' && (!amountPaid.value || !amountPaid.checkValidity())) {
+            if (paymentChoice.value === 'paid') {
+                const totalCost = Array.from(selectedItems).reduce(function (sum, checkbox) {
+                    return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
+                }, 0);
+                validatePaidAmount(amountPaid, totalCost);
+            }
+            if (paymentChoice.value === 'paid' && (!amountPaid.value || !amountPaid.checkValidity())) {
                 alert('Enter an Amount Paid that does not exceed this receipt group total.');
                 amountPaid.focus();
                 amountPaid.reportValidity();
-                return;
-            }
-            if (paymentChoice.value === 'paid_other' && !activeGroup.querySelector('[name$="[payment_account_id]"]').value) {
-                alert('Choose the account actually used for the other payment method.');
-                activeGroup.querySelector('[name$="[payment_account_id]"]').focus();
-                return;
-            }
-            if (['paid_security_bank', 'paid_maya', 'paid_other'].includes(paymentChoice.value)
-                && !activeGroup.querySelector('[name$="[payment_reference]"]').value.trim()) {
-                alert('Enter the payment reference or description before adding another group.');
-                activeGroup.querySelector('[name$="[payment_reference]"]').focus();
                 return;
             }
             activeGroup.dataset.completed = 'true';
@@ -1209,22 +1196,25 @@ document.addEventListener('DOMContentLoaded', function () {
             if (selected.length === 0) return false;
             const amountPaid = group.querySelector('.rcv-group-amount-paid');
             const paymentChoice = group.querySelector('.rcv-payment-choice');
-            const paymentReference = group.querySelector('[name$="[payment_reference]"]');
-            const paymentAccount = group.querySelector('[name$="[payment_account_id]"]');
             const totalCost = Array.from(selected).reduce(function (sum, checkbox) {
                 return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
             }, 0);
+            validatePaidAmount(amountPaid, totalCost);
             return !group.querySelector('[name$="[supplier_name]"]').value.trim()
                 || !group.querySelector('[name$="[receipt_date]"]').value
                 || !paymentChoice.value
-                || (paymentChoice.value !== 'unpaid' && (!amountPaid.value || Number(amountPaid.value) <= 0 || Number(amountPaid.value) > totalCost + 0.009))
-                || (['paid_security_bank', 'paid_maya', 'paid_other'].includes(paymentChoice.value) && !paymentReference.value.trim())
-                || (paymentChoice.value === 'paid_other' && !paymentAccount.value);
+                || (paymentChoice.value === 'paid' && (!amountPaid.value || !amountPaid.checkValidity()));
         });
         if (invalidGroup) {
             event.preventDefault();
             alert('Choose the payment status and complete the payment details shown for each receipt group that contains items.');
-            invalidGroup.querySelector('.rcv-payment-choice')?.focus();
+            const amountPaid = invalidGroup.querySelector('.rcv-group-amount-paid');
+            if (invalidGroup.querySelector('.rcv-payment-choice')?.value === 'paid' && !amountPaid.checkValidity()) {
+                amountPaid.focus();
+                amountPaid.reportValidity();
+            } else {
+                invalidGroup.querySelector('.rcv-payment-choice')?.focus();
+            }
             return;
         }
         receiptSubmitButton.disabled = true;
@@ -1268,6 +1258,69 @@ document.addEventListener('DOMContentLoaded', function () {
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
     const poDetailsCancelButton = document.getElementById('poDetailsCancelBtn');
+    const supplierPaymentModal = document.getElementById('supplierPaymentModal');
+    const supplierPaymentForm = document.getElementById('supplierPaymentForm');
+    const supplierPaymentReceiptId = document.getElementById('supplierPaymentReceiptId');
+    const supplierPaymentKey = document.getElementById('supplierPaymentKey');
+    const supplierPaymentMethod = document.getElementById('supplierPaymentMethod');
+    const supplierPaymentDetails = document.getElementById('supplierPaymentDetails');
+    const supplierPaymentBalance = document.getElementById('supplierPaymentBalance');
+    const supplierPaymentAmount = document.getElementById('supplierPaymentAmount');
+    const supplierPaymentReference = document.getElementById('supplierPaymentExternalReference');
+    const supplierPaymentReferenceField = document.getElementById('supplierPaymentReferenceField');
+    const supplierPaymentReferenceLabel = supplierPaymentReferenceField?.querySelector('label');
+    let previousSupplierPaymentMethod = '';
+
+    supplierPaymentMethod?.addEventListener('change', function () {
+        const paymentConfig = {
+            Cash: { reference: false, referenceLabel: '' },
+            Card: { reference: true, referenceLabel: 'Payment Reference (optional)' },
+            Online: { reference: true, referenceLabel: 'Payment Reference (optional)' },
+            'Security Bank': { reference: true, referenceLabel: 'Security Bank Payment Reference *', referenceRequired: true },
+            Maya: { reference: true, referenceLabel: 'Maya Payment Reference Number *', referenceRequired: true }
+        }[supplierPaymentMethod.value];
+        if (supplierPaymentMethod.value !== previousSupplierPaymentMethod) supplierPaymentReference.value = '';
+        previousSupplierPaymentMethod = supplierPaymentMethod.value;
+        supplierPaymentDetails.hidden = !paymentConfig;
+        supplierPaymentAmount.required = Boolean(paymentConfig);
+        supplierPaymentReferenceField.hidden = !paymentConfig || !paymentConfig.reference;
+        supplierPaymentReference.required = Boolean(paymentConfig && paymentConfig.referenceRequired);
+        supplierPaymentReferenceLabel.textContent = paymentConfig ? paymentConfig.referenceLabel : 'Payment Reference';
+        supplierPaymentReference.placeholder = paymentConfig && paymentConfig.referenceRequired
+            ? (supplierPaymentMethod.value === 'Maya' ? 'Enter the Maya transaction reference number' : 'Enter the Security Bank payment reference')
+            : 'Optional payment reference';
+    });
+    supplierPaymentAmount?.addEventListener('input', function () {
+        const maximum = Number(supplierPaymentAmount.dataset.maxAmount || 0);
+        validatePaidAmount(supplierPaymentAmount, maximum);
+    });
+    supplierPaymentForm?.addEventListener('submit', function (event) {
+        const maximum = Number(supplierPaymentAmount.dataset.maxAmount || 0);
+        validatePaidAmount(supplierPaymentAmount, maximum);
+        if (!supplierPaymentAmount.checkValidity()) {
+            event.preventDefault();
+            supplierPaymentAmount.reportValidity();
+        }
+    });
+
+    poDetailsBody?.addEventListener('click', function (event) {
+        const button = event.target.closest('.record-supplier-payment-btn');
+        if (!button || !supplierPaymentForm) return;
+        supplierPaymentForm.reset();
+        previousSupplierPaymentMethod = '';
+        supplierPaymentMethod.value = 'Cash';
+        supplierPaymentReceiptId.value = button.dataset.receiptId || '';
+        supplierPaymentKey.value = Array.from(window.crypto.getRandomValues(new Uint8Array(32)))
+            .map(function (value) { return value.toString(16).padStart(2, '0'); })
+            .join('');
+        const balance = Number(button.dataset.balance || 0);
+        supplierPaymentBalance.textContent = formatMoney(balance);
+        supplierPaymentAmount.dataset.maxAmount = String(balance);
+        supplierPaymentAmount.setCustomValidity('');
+        supplierPaymentModal.querySelector('[data-payment-receipt-reference]').textContent = button.dataset.receiptReference || '—';
+        supplierPaymentMethod.dispatchEvent(new Event('change'));
+        openModal(supplierPaymentModal);
+    });
 
     poDetailsCancelButton?.addEventListener('click', function () {
         closeModal(poDetailsModal);
@@ -1312,6 +1365,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     const items = data.items || [];
                     const receipts = data.receipts || [];
                     const canViewFinancials = data.can_view_financials === true;
+                    const canRecordSupplierPayments = data.can_record_supplier_payments === true;
                     const canApproveExcess = data.can_approve_excess === true;
                     const csrfToken = data.csrf_token || (document.querySelector('input[name="_csrf"]')?.value || '');
 
@@ -1331,7 +1385,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     html += '<div><span class="label">PO Number</span><strong>' + escapeHtml(po.po_number) + '</strong></div>';
                     html += '<div><span class="label">Date Created</span><strong>' + escapeHtml(formatDisplayDate(po.created_at || po.order_date)) + '</strong></div>';
                     html += '<div><span class="label">Original Supplier</span><strong>' + escapeHtml(po.display_supplier || '—') + '</strong></div>';
-                    html += '<div><span class="label">Requested By</span><strong>Not separately recorded</strong></div>';
                     html += '<div><span class="label">Encoded By / Created By</span><strong>' + escapeHtml(po.created_by || '—') + '</strong></div>';
                     if (canViewFinancials) {
                         html += '<div><span class="label">Total Cost</span><strong>' + (po.grand_total_display || '—') + '</strong></div>';
@@ -1425,10 +1478,13 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '<div><span class="label">Receipt Total</span><strong>' + (canViewFinancials && r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : (canViewFinancials ? '—' : 'Restricted')) + '</strong></div>';
                             html += '<div><span class="label">Payment</span>';
                             const receiptTotal = parseFloat(r.total_receipt_cost || 0);
-                            let amountPaid = parseFloat(r.amount_paid || 0);
-                            if (amountPaid <= 0.009 && r.payment_status === 'Paid') {
-                                amountPaid = receiptTotal;
+                            let initialAmountPaid = parseFloat(r.amount_paid || 0);
+                            if (initialAmountPaid <= 0.009 && r.payment_status === 'Paid') {
+                                initialAmountPaid = receiptTotal;
                             }
+                            const amountPaid = canViewFinancials && r.total_paid !== null && r.total_paid !== undefined
+                                ? parseFloat(r.total_paid || 0)
+                                : initialAmountPaid;
                             if (amountPaid >= receiptTotal - 0.009 && receiptTotal > 0) {
                                 html += '<span class="status-pill status-fully-received">Paid</span>';
                             } else if (amountPaid > 0.009) {
@@ -1437,9 +1493,24 @@ document.addEventListener('DOMContentLoaded', function () {
                                 html += '<span class="status-pill status-pending-approval">Unpaid</span>';
                             }
                             if (amountPaid > 0.009 && canViewFinancials) {
-                                html += '<div class="description-sub">' + formatMoney(amountPaid) + ' via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
+                                html += '<div class="description-sub">Total paid: ' + formatMoney(amountPaid) + '</div>';
+                            }
+                            if (initialAmountPaid > 0.009 && canViewFinancials) {
+                                html += '<div class="description-sub">At receiving: ' + formatMoney(initialAmountPaid) + ' via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
                                 if (r.payment_account_name) html += '<div class="description-sub">Account: ' + escapeHtml(r.payment_account_name) + '</div>';
                                 if (r.payment_reference) html += '<div class="description-sub">Reference: ' + escapeHtml(r.payment_reference) + '</div>';
+                            }
+                            (r.supplier_payments || []).forEach(function (payment) {
+                                html += '<div class="description-sub">Supplier payment ' + escapeHtml(payment.payment_reference || '') + ': '
+                                    + formatMoney(parseFloat(payment.amount || 0)) + ' via ' + escapeHtml(payment.payment_method || '') + ' · '
+                                    + escapeHtml(formatDisplayDate(payment.payment_date || ''));
+                                if (payment.remarks) html += ' · ' + escapeHtml(payment.remarks);
+                                html += '</div>';
+                            });
+                            if (canRecordSupplierPayments && parseFloat(r.payable_remaining || 0) > 0.009) {
+                                html += '<button type="button" class="btn btn-primary btn-sm record-supplier-payment-btn"'
+                                    + ' data-receipt-id="' + Number(r.id) + '" data-receipt-reference="' + escapeHtml(r.receipt_reference || '') + '"'
+                                    + ' data-balance="' + escapeHtml(String(r.payable_remaining)) + '">Record Supplier Payment</button>';
                             }
                             html += '</div></div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';
