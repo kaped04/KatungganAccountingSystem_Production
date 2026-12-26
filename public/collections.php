@@ -1290,14 +1290,19 @@ if (
                 break 2;
             }
 
+            if ($itemAmtStr === '') {
+                $errorMessage = 'Please input amount.';
+                break 2;
+            }
+
             if (
                 !is_numeric($itemAmtStr) ||
                 !is_finite((float)$itemAmtStr) ||
-                (float)$itemAmtStr <= 0 ||
+                (float)$itemAmtStr < 0 ||
                 preg_match('/^\d+(?:\.\d{1,2})?$/', $itemAmtStr) !== 1 ||
                 (float)$itemAmtStr > 9999999999.99
             ) {
-                $errorMessage = "Category amounts in Receipt {$controlNumber} must be positive numbers with up to 2 decimal places.";
+                $errorMessage = "Category amounts in Receipt {$controlNumber} must be non-negative numbers with up to 2 decimal places.";
                 break 2;
             }
 
@@ -1364,8 +1369,8 @@ if (
         }
 
         $receiptTotal = round($receiptTotal, 2);
-        if ($receiptTotal <= 0 || $receiptTotal > 9999999999.99) {
-            $errorMessage = "Receipt {$controlNumber} total must be greater than zero.";
+        if ($receiptTotal < 0 || $receiptTotal > 9999999999.99) {
+            $errorMessage = "Receipt {$controlNumber} total must be non-negative.";
             break;
         }
 
@@ -3453,10 +3458,7 @@ if ($isRevenueChartsPartial) {
 
             <div class="modal-body">
                 <div class="paper-control-error" id="paperControlError" role="alert" style="display: none; background: #fee2e2; border: 1.5px solid #ef4444; color: #991b1b; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; font-weight: 500;"></div>
-                <section class="receipt-info-section" aria-labelledby="receiptInfoTitle">
-                    <div class="receipt-section-heading">
-                        <h3 id="receiptInfoTitle">Receipt Information</h3>
-                    </div>
+                <section class="receipt-info-section" aria-label="Receipt information">
                 <div class="paper-report-meta">
                     <div class="form-field">
                         <label for="business_date">Date</label>
@@ -3480,7 +3482,7 @@ if ($isRevenueChartsPartial) {
                         <?php endif; ?>
                     </div>
                     <div class="form-field control-number-field">
-                        <label for="control_number_input">Control Number <span class="control-mode-pill" id="controlModePill">Individual Receipt</span></label>
+                        <label for="control_number_input">Control Number</label>
                         <input type="text"
                                id="control_number_input"
                                name="control_number_input"
@@ -3510,39 +3512,23 @@ if ($isRevenueChartsPartial) {
                         $isBalanced = ($recSubtotal > 0 && abs($recSubtotal - $payTotal) < 0.009);
                         ?>
                         <div class="receipt-card" data-receipt-index="<?= $recIndex ?>" data-control-number="<?= escapeHtml($ctrl) ?>">
-                            <div class="receipt-card-header">
-                                <div class="receipt-card-title">
-                                    <span class="receipt-badge">Receipt</span>
-                                    <strong class="receipt-number"><?= $ctrl !== '' ? '#' . escapeHtml($ctrl) : 'New Receipt' ?></strong>
-                                    <input type="hidden" class="receipt-ctrl-hidden" name="receipts[<?= $recIndex ?>][control_number]" value="<?= escapeHtml($ctrl) ?>">
-                                </div>
-                                <div class="receipt-card-meta">
-                                    <div class="receipt-subtotal-wrap">
-                                        <span class="receipt-subtotal-label">Receipt Total:</span>
-                                        <strong class="receipt-subtotal-amount">₱<?= number_format($recSubtotal, 2) ?></strong>
-                                    </div>
-                                    <div class="receipt-subtotal-wrap">
-                                        <span class="receipt-subtotal-label">Total Paid:</span>
-                                        <strong class="receipt-total-paid">₱<?= number_format($payTotal, 2) ?></strong>
-                                    </div>
-                                    <div class="receipt-subtotal-wrap">
-                                        <span class="receipt-subtotal-label">Balance Due:</span>
-                                        <strong class="receipt-balance-due">₱<?= number_format(max(0, $recSubtotal - $payTotal), 2) ?></strong>
-                                    </div>
-                                    <span class="receipt-balance-pill <?= $isBalanced ? 'badge-balanced' : 'badge-unbalanced' ?>">
-                                        <?= $isBalanced ? 'Paid' : ($payTotal > 0 ? 'Partially Paid' : 'Unpaid') ?>
-                                    </span>
-                                </div>
-                            </div>
                             <div class="receipt-card-body">
                                 <div class="receipt-items-container">
                                     <div class="receipt-section-heading receipt-section-heading-inline">
                                         <h3>Revenue Breakdown</h3>
                                         <span>Enter one or more categories for this receipt</span>
                                     </div>
+                                    <div class="bulk-payment-control">
+                                        <label for="bulkPaymentMethod<?= $recIndex ?>">Apply Payment Method to All</label>
+                                        <select class="bulk-payment-method" id="bulkPaymentMethod<?= $recIndex ?>" aria-label="Payment method to apply to all revenue categories">
+                                            <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Bank Transfer">Bank Transfer</option><option value="Mixed Payment">Mixed Payment</option>
+                                        </select>
+                                        <button type="button" class="btn btn-secondary btn-sm btn-apply-payment-method">Apply</button>
+                                    </div>
                                     <div class="receipt-items-header">
                                         <span>Revenue Category</span>
                                         <span style="text-align: right;">Amount (₱)</span>
+                                        <span>Payment Method</span>
                                         <span></span>
                                     </div>
                                     <div class="receipt-items-list" data-items-for="<?= $recIndex ?>">
@@ -3575,10 +3561,16 @@ if ($isRevenueChartsPartial) {
                                                                class="category-amount-input"
                                                                name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][amount]"
                                                                value="<?= escapeHtml($item['amount']) ?>"
-                                                               placeholder="0.00"
+                                                               placeholder="-"
                                                                required>
+                                                        <small class="amount-validation-note" hidden>Please input amount.</small>
                                                     </div>
-                                                    <div class="category-payment-allocation" aria-label="Payment allocation for this category">
+                                                </div>
+                                                <div class="category-payment-control">
+                                                    <select class="category-payment-method" aria-label="Payment method for this revenue category">
+                                                        <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Bank Transfer">Bank Transfer</option>
+                                                    </select>
+                                                    <div class="category-payment-allocation" aria-label="Payment allocation for this category" hidden>
                                                         <label>Cash <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Cash" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Cash]" value="<?= escapeHtml(number_format((float)($item['payments']['Cash'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
                                                         <label>Card <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Card" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Card]" value="<?= escapeHtml(number_format((float)($item['payments']['Card'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
                                                         <label>Online <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Online" name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][payments][Online]" value="<?= escapeHtml(number_format((float)($item['payments']['Online'] ?? 0), 2, '.', '')) ?>" placeholder="0.00"></label>
@@ -3598,38 +3590,16 @@ if ($isRevenueChartsPartial) {
                                     </div>
                                 </div>
 
-                                <div class="receipt-payment-section">
-                                    <div class="receipt-payment-header">
-                                        <span class="receipt-payment-title"><?= $ctrl !== '' ? 'Payment Breakdown &middot; Receipt #' . escapeHtml($ctrl) : 'Payment Breakdown' ?></span>
-                                        <span class="receipt-payment-reconciliation" data-reconcile-for="<?= $recIndex ?>"></span>
-                                    </div>
-                                    <div class="receipt-payment-grid">
-                                        <div class="payment-field">
-                                            <label>Cash Total (₱)</label>
-                                            <input type="text" class="receipt-payment-input" data-pay-type="cash" name="receipts[<?= $recIndex ?>][cash_amount]" value="0.00" readonly>
-                                        </div>
-                                        <div class="payment-field">
-                                            <label>Card Total (₱)</label>
-                                            <input type="text" class="receipt-payment-input" data-pay-type="card" name="receipts[<?= $recIndex ?>][card_amount]" value="0.00" readonly>
-                                        </div>
-                                        <div class="payment-field">
-                                            <label>Online Total (₱)</label>
-                                            <input type="text" class="receipt-payment-input" data-pay-type="online" name="receipts[<?= $recIndex ?>][online_amount]" value="0.00" readonly>
-                                        </div>
-                                        <div class="payment-field">
-                                            <label>Bank Transfer Total (₱)</label>
-                                            <input type="text" class="receipt-payment-input" data-pay-type="bank-transfer" name="receipts[<?= $recIndex ?>][bank_transfer_amount]" value="0.00" readonly>
-                                        </div>
-                                        <div class="payment-field">
-                                            <label>Remarks</label>
-                                            <input type="text"
-                                                   class="receipt-remarks-input"
-                                                   name="receipts[<?= $recIndex ?>][remarks]"
-                                                   maxlength="1000"
-                                                   value="<?= escapeHtml($receipt['remarks'] ?? '') ?>"
-                                                   placeholder="Remarks (optional)">
-                                        </div>
-                                    </div>
+                                <input type="hidden" class="receipt-ctrl-hidden" name="receipts[<?= $recIndex ?>][control_number]" value="<?= escapeHtml($ctrl) ?>">
+                                <div hidden>
+                                    <input type="text" class="receipt-payment-input" data-pay-type="cash" name="receipts[<?= $recIndex ?>][cash_amount]" value="0.00" readonly>
+                                    <input type="text" class="receipt-payment-input" data-pay-type="card" name="receipts[<?= $recIndex ?>][card_amount]" value="0.00" readonly>
+                                    <input type="text" class="receipt-payment-input" data-pay-type="online" name="receipts[<?= $recIndex ?>][online_amount]" value="0.00" readonly>
+                                    <input type="text" class="receipt-payment-input" data-pay-type="bank-transfer" name="receipts[<?= $recIndex ?>][bank_transfer_amount]" value="0.00" readonly>
+                                </div>
+                                <div class="receipt-remarks-section">
+                                    <label for="receiptRemarks<?= $recIndex ?>">Remarks</label>
+                                    <input type="text" id="receiptRemarks<?= $recIndex ?>" class="receipt-remarks-input" name="receipts[<?= $recIndex ?>][remarks]" maxlength="1000" value="<?= escapeHtml($receipt['remarks'] ?? '') ?>" placeholder="Remarks (optional)">
                                 </div>
                             </div>
                         </div>
@@ -3687,10 +3657,16 @@ if ($isRevenueChartsPartial) {
                                        class="category-amount-input"
                                        name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][amount]"
                                        value=""
-                                       placeholder="0.00"
+                                       placeholder="-"
                                        required>
+                                <small class="amount-validation-note" hidden>Please input amount.</small>
                             </div>
-                            <div class="category-payment-allocation" aria-label="Payment allocation for this category">
+                        </div>
+                        <div class="category-payment-control">
+                            <select class="category-payment-method" aria-label="Payment method for this revenue category">
+                                <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Bank Transfer">Bank Transfer</option>
+                            </select>
+                            <div class="category-payment-allocation" aria-label="Payment allocation for this category" hidden>
                                 <label>Cash <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Cash" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Cash]" value="0.00" placeholder="0.00"></label>
                                 <label>Card <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Card" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Card]" value="0.00" placeholder="0.00"></label>
                                 <label>Online <input type="text" inputmode="decimal" data-money-input class="category-payment-input" data-category-payment="Online" name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][payments][Online]" value="0.00" placeholder="0.00"></label>
@@ -3706,33 +3682,19 @@ if ($isRevenueChartsPartial) {
                 <!-- Template for Dynamic Receipt Card -->
                 <template id="receiptCardTemplate">
                     <div class="receipt-card" data-receipt-index="__REC_INDEX__" data-control-number="__CTRL_NUM__">
-                        <div class="receipt-card-header">
-                            <div class="receipt-card-title">
-                                <span class="receipt-badge">Receipt</span>
-                                <strong class="receipt-number">#__CTRL_NUM__</strong>
-                                <input type="hidden" class="receipt-ctrl-hidden" name="receipts[__REC_INDEX__][control_number]" value="__CTRL_NUM__">
-                            </div>
-                            <div class="receipt-card-meta">
-                                <div class="receipt-subtotal-wrap">
-                                    <span class="receipt-subtotal-label">Receipt Total:</span>
-                                    <strong class="receipt-subtotal-amount">₱0.00</strong>
-                                </div>
-                                <div class="receipt-subtotal-wrap">
-                                    <span class="receipt-subtotal-label">Total Paid:</span>
-                                    <strong class="receipt-total-paid">₱0.00</strong>
-                                </div>
-                                <div class="receipt-subtotal-wrap">
-                                    <span class="receipt-subtotal-label">Balance Due:</span>
-                                    <strong class="receipt-balance-due">₱0.00</strong>
-                                </div>
-                                <span class="receipt-balance-pill badge-unbalanced">Unpaid</span>
-                            </div>
-                        </div>
                         <div class="receipt-card-body">
                             <div class="receipt-items-container">
+                                <div class="bulk-payment-control">
+                                    <label>Apply Payment Method to All</label>
+                                    <select class="bulk-payment-method" aria-label="Payment method to apply to all revenue categories">
+                                        <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Bank Transfer">Bank Transfer</option><option value="Mixed Payment">Mixed Payment</option>
+                                    </select>
+                                    <button type="button" class="btn btn-secondary btn-sm btn-apply-payment-method">Apply</button>
+                                </div>
                                 <div class="receipt-items-header">
                                     <span>Revenue Category</span>
                                     <span style="text-align: right;">Amount (₱)</span>
+                                    <span>Payment Method</span>
                                     <span></span>
                                 </div>
                                 <div class="receipt-items-list" data-items-for="__REC_INDEX__">
@@ -3745,58 +3707,16 @@ if ($isRevenueChartsPartial) {
                                 </div>
                             </div>
 
-                            <div class="receipt-payment-section">
-                                <div class="receipt-payment-header">
-                                    <span class="receipt-payment-title">Payment Breakdown &middot; Receipt #__CTRL_NUM__</span>
-                                    <span class="receipt-payment-reconciliation" data-reconcile-for="__REC_INDEX__"></span>
-                                </div>
-                                <div class="receipt-payment-grid">
-                                    <div class="payment-field">
-                                        <label>Cash (₱)</label>
-                                        <div class="currency-input-prefix">
-                                            <span aria-hidden="true">₱</span>
-                                            <input type="text" inputmode="decimal" data-money-input
-                                                   class="receipt-payment-input"
-                                                   data-pay-type="cash"
-                                                   name="receipts[__REC_INDEX__][cash_amount]"
-                                                   value="0.00"
-                                                   placeholder="0.00">
-                                        </div>
-                                    </div>
-                                    <div class="payment-field">
-                                        <label>Card (₱)</label>
-                                        <div class="currency-input-prefix">
-                                            <span aria-hidden="true">₱</span>
-                                            <input type="text" inputmode="decimal" data-money-input
-                                                   class="receipt-payment-input"
-                                                   data-pay-type="card"
-                                                   name="receipts[__REC_INDEX__][card_amount]"
-                                                   value="0.00"
-                                                   placeholder="0.00">
-                                        </div>
-                                    </div>
-                                    <div class="payment-field">
-                                        <label>Online (₱)</label>
-                                        <div class="currency-input-prefix">
-                                            <span aria-hidden="true">₱</span>
-                                            <input type="text" inputmode="decimal" data-money-input
-                                                   class="receipt-payment-input"
-                                                   data-pay-type="online"
-                                                   name="receipts[__REC_INDEX__][online_amount]"
-                                                   value="0.00"
-                                                   placeholder="0.00">
-                                        </div>
-                                    </div>
-                                    <div class="payment-field">
-                                        <label>Remarks</label>
-                                        <input type="text"
-                                               class="receipt-remarks-input"
-                                               name="receipts[__REC_INDEX__][remarks]"
-                                               maxlength="1000"
-                                               value=""
-                                               placeholder="Remarks (optional)">
-                                    </div>
-                                </div>
+                            <input type="hidden" class="receipt-ctrl-hidden" name="receipts[__REC_INDEX__][control_number]" value="__CTRL_NUM__">
+                            <div hidden>
+                                <input type="text" class="receipt-payment-input" data-pay-type="cash" name="receipts[__REC_INDEX__][cash_amount]" value="0.00" readonly>
+                                <input type="text" class="receipt-payment-input" data-pay-type="card" name="receipts[__REC_INDEX__][card_amount]" value="0.00" readonly>
+                                <input type="text" class="receipt-payment-input" data-pay-type="online" name="receipts[__REC_INDEX__][online_amount]" value="0.00" readonly>
+                                <input type="text" class="receipt-payment-input" data-pay-type="bank-transfer" name="receipts[__REC_INDEX__][bank_transfer_amount]" value="0.00" readonly>
+                            </div>
+                            <div class="receipt-remarks-section">
+                                <label>Remarks</label>
+                                <input type="text" class="receipt-remarks-input" name="receipts[__REC_INDEX__][remarks]" maxlength="1000" value="" placeholder="Remarks (optional)">
                             </div>
                         </div>
                     </div>

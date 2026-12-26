@@ -1236,6 +1236,10 @@
             overflow: hidden;
         }
 
+        #addCollectionModal .modal-header.paper-report-heading {
+            padding: 12px 18px;
+        }
+
         #addCollectionModal form {
             display: flex;
             max-height: inherit;
@@ -1246,12 +1250,14 @@
             flex: 1 1 auto;
             min-height: 0;
             overflow-y: auto;
-            padding: 12px 16px;
+            padding: 10px 14px;
         }
 
         #addCollectionModal .receipt-info-section {
-            margin-bottom: 8px;
-            padding: 10px 12px;
+            margin: 0 0 6px;
+            padding: 0;
+            background: transparent;
+            border: 0;
         }
 
         #addCollectionModal .paper-report-meta {
@@ -1259,7 +1265,11 @@
         }
 
         #addCollectionModal .receipt-cards-container {
-            margin-top: 8px;
+            margin-top: 4px;
+        }
+
+        #addCollectionModal .modal-footer.paper-modal-footer {
+            padding: 10px 18px;
         }
 
         .paper-modal-footer {
@@ -1784,9 +1794,9 @@
             }
 
             .receipt-item-row {
-                grid-template-columns: minmax(0, 1fr) minmax(90px, 110px) 32px;
-                gap: 7px;
-                align-items: start;
+                grid-template-columns: minmax(105px, 1fr) minmax(78px, 96px) minmax(125px, 145px) 28px;
+                gap: 6px;
+                align-items: center;
             }
 
             .receipt-payment-grid {
@@ -2303,7 +2313,7 @@
 
         .receipt-items-header {
             display: grid;
-            grid-template-columns: minmax(180px, 1fr) 160px 40px;
+            grid-template-columns: minmax(180px, 1fr) 142px 150px 34px;
             gap: 12px;
             padding-bottom: 8px;
             border-bottom: 1px solid #f1f5f9;
@@ -2321,11 +2331,19 @@
             gap: 10px;
         }
 
+        #addCollectionModal .receipt-items-list:has(> .receipt-item-row:nth-child(4)) {
+            max-height: 176px;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-gutter: stable;
+            padding-right: 5px;
+        }
+
         .receipt-item-row {
             display: grid;
-            grid-template-columns: minmax(180px, 1fr) 160px 40px;
-            gap: 12px;
-            align-items: start;
+            grid-template-columns: minmax(180px, 1fr) 142px 150px 34px;
+            gap: 10px;
+            align-items: center;
         }
 
         .category-select-wrap select {
@@ -2380,6 +2398,23 @@
             box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.1);
         }
 
+        .currency-input-prefix.amount-input-invalid {
+            border-color: #ef4444;
+            box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.1);
+        }
+
+        .amount-validation-note {
+            display: block;
+            margin-top: 4px;
+            color: #b91c1c;
+            font-size: 11px;
+            line-height: 1.3;
+        }
+
+        .amount-validation-note[hidden] {
+            display: none;
+        }
+
         .currency-input-prefix span {
             color: #64748b;
             font-weight: 600;
@@ -2407,18 +2442,17 @@
         }
 
         #addCollectionModal .paper-report-meta {
-            max-width: 900px;
-            margin: 0 auto;
+            max-width: none;
+            margin: 0;
             width: 100%;
-            grid-template-columns: repeat(3, minmax(0, 240px));
-            justify-content: center;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            justify-content: stretch;
             justify-items: stretch;
-            gap: 16px;
+            gap: 18px;
         }
 
-        #addCollectionModal .receipt-info-section > .receipt-section-heading {
-            justify-content: center;
-            text-align: center;
+        #addCollectionModal .receipt-info-section {
+            padding: 14px 18px;
         }
 
         .category-payment-allocation {
@@ -2426,6 +2460,90 @@
             grid-template-columns: repeat(4, minmax(76px, 1fr));
             gap: 6px;
             margin-top: 6px;
+        }
+
+        .bulk-payment-control {
+            display: flex;
+            align-items: center;
+            flex-wrap: nowrap;
+            gap: 10px;
+            margin: 10px 0;
+            padding: 0;
+            border: 0;
+            background: transparent;
+        }
+
+        .bulk-payment-control label,
+        .category-payment-control label {
+            color: #475569;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .bulk-payment-method,
+        .category-payment-method {
+            min-height: 34px;
+            padding: 5px 28px 5px 9px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            background-color: #fff;
+            color: #0f172a;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .bulk-payment-control .bulk-payment-method {
+            width: min(240px, 42%);
+        }
+
+        .bulk-payment-control .btn-apply-payment-method {
+            margin-left: auto;
+        }
+
+        .category-payment-control {
+            display: block;
+            min-width: 0;
+        }
+
+        .category-payment-method {
+            width: 100%;
+            min-width: 0;
+            height: 32px;
+            min-height: 32px;
+            padding: 3px 22px 3px 8px;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            font-size: 11.5px;
+            line-height: 1.2;
+            font-weight: 600;
+            letter-spacing: 0;
+            box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+        }
+
+        .category-payment-method:focus {
+            border-color: var(--primary);
+            outline: 2px solid rgba(8, 48, 107, 0.12);
+            outline-offset: 1px;
+        }
+
+        .category-payment-allocation[hidden] {
+            display: none;
+        }
+
+        @media (max-width: 700px) {
+            .bulk-payment-control { align-items: center; }
+            .bulk-payment-control label { width: 100%; }
+            .bulk-payment-control { flex-wrap: wrap; }
+            .bulk-payment-control .bulk-payment-method { width: auto; flex: 1; }
+            .category-payment-allocation { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+
+        @media (min-width: 621px) and (max-width: 900px) {
+            .receipt-items-header,
+            .receipt-item-row {
+                grid-template-columns: minmax(125px, 1fr) 116px 138px 30px;
+                gap: 8px;
+            }
         }
 
         .category-payment-allocation label {
@@ -2439,8 +2557,8 @@
 
         @media (max-width: 700px) {
             #addCollectionModal .paper-report-meta {
-                max-width: 420px;
-                grid-template-columns: minmax(0, 1fr);
+                max-width: none;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 10px;
             }
         }
@@ -2515,36 +2633,6 @@
             background: #eff6ff;
             border-color: var(--primary);
             color: #0c4a6e;
-        }
-
-        .receipt-payment-section {
-            background: #f8fafc;
-            border: 1.5px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 14px 16px;
-        }
-
-        .receipt-payment-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 10px;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        .receipt-payment-title {
-            font-size: 12px;
-            font-weight: 700;
-            color: #475569;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-        }
-
-        .receipt-payment-reconciliation {
-            font-size: 12px;
-            font-weight: 600;
-            text-align: right;
         }
 
         body.collections-page .collections-view-tabs {
@@ -3201,15 +3289,20 @@
         .batch-summary-bar {
             display: flex;
             align-items: center;
-            justify-content: space-between;
+            justify-content: space-around;
             flex-wrap: wrap;
-            gap: 12px;
-            background: #0f172a;
-            color: #ffffff;
-            padding: 14px 20px;
-            border-radius: 10px;
-            margin-top: 18px;
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+            gap: 10px 18px;
+            background: #f8fafc;
+            color: #334155;
+            padding: 11px 16px;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            margin-top: 14px;
+            box-shadow: none;
+        }
+
+        .batch-summary-bar[hidden] {
+            display: none;
         }
 
         .batch-summary-stat {
@@ -3221,7 +3314,7 @@
         .batch-summary-stat .stat-label {
             font-size: 11px;
             font-weight: 600;
-            color: #94a3b8;
+            color: #64748b;
             text-transform: uppercase;
             letter-spacing: 0.5px;
         }
@@ -3229,14 +3322,28 @@
         .batch-summary-stat .stat-value {
             font-size: 15px;
             font-weight: 700;
-            color: #f8fafc;
+            color: #334155;
             font-variant-numeric: tabular-nums;
         }
 
         .batch-summary-stat.highlight-total .stat-value {
-            font-size: 18px;
-            font-weight: 800;
-            color: #38bdf8;
+            font-size: 15px;
+            font-weight: 700;
+            color: #0f172a;
+        }
+
+        .receipt-remarks-section {
+            display: grid;
+            grid-template-columns: 70px minmax(0, 1fr);
+            align-items: center;
+            gap: 10px;
+            margin-top: 12px;
+        }
+
+        .receipt-remarks-section > label {
+            color: #475569;
+            font-size: 11.5px;
+            font-weight: 600;
         }
 
         .batch-tag {
@@ -3332,8 +3439,9 @@
             }
 
             .receipt-item-row {
-                grid-template-columns: minmax(0, 1fr) minmax(90px, 110px) 32px;
-                gap: 7px;
+                grid-template-columns: minmax(105px, 1fr) minmax(78px, 96px) minmax(125px, 145px) 28px;
+                gap: 6px;
+                align-items: center;
             }
 
             .receipt-payment-grid {
@@ -3499,5 +3607,40 @@
                 margin-left: -12px;
                 padding-right: 12px;
                 padding-left: 12px;
+            }
+        }
+
+        @media (max-width: 460px) {
+            #addCollectionModal .paper-report-meta {
+                grid-template-columns: minmax(0, 1fr);
+            }
+
+            #addCollectionModal .receipt-items-list:has(> .receipt-item-row:nth-child(4)) {
+                max-height: 220px;
+            }
+
+            #addCollectionModal .receipt-item-row {
+                grid-template-columns: minmax(0, 1fr) minmax(74px, 90px) 30px;
+                column-gap: 6px;
+                row-gap: 7px;
+                align-items: start;
+            }
+
+            #addCollectionModal .category-payment-control {
+                grid-column: 1 / 3;
+                grid-row: 2;
+            }
+
+            #addCollectionModal .category-payment-method {
+                max-width: 160px;
+            }
+
+            #addCollectionModal .category-payment-allocation {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            #addCollectionModal .category-actions-wrap {
+                grid-column: 3;
+                grid-row: 1;
             }
         }

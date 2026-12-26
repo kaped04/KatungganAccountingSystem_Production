@@ -12,7 +12,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Single Control Number elements
     const controlNumberInput = document.getElementById('control_number_input');
-    const controlModePill = document.getElementById('controlModePill');
     const paperControlError = document.getElementById('paperControlError');
 
     // Cards Container & Templates
@@ -338,7 +337,158 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    function createCategoryRow(recIndex, itemIndex, itemData) {
+    const categoryPaymentMethods = ['Cash', 'Card', 'Online', 'Bank Transfer'];
+
+    function setSingleCategoryPayment(row, method) {
+        const amount = parseAmount(row.querySelector('.category-amount-input')?.value);
+        categoryPaymentMethods.forEach(function (candidate) {
+            const input = row.querySelector('[data-category-payment="' + candidate + '"]');
+            if (input) input.value = candidate === method && amount > 0 ? amount.toFixed(2) : '0.00';
+        });
+    }
+
+    function bindCategoryPaymentControls(row, defaultMethod) {
+        if (!row || row.dataset.paymentControlsBound === 'true') return;
+        row.dataset.paymentControlsBound = 'true';
+        const select = row.querySelector('.category-payment-method');
+        const allocation = row.querySelector('.category-payment-allocation');
+        const amountInput = row.querySelector('.category-amount-input');
+        if (!select) return;
+
+        function syncAmountValidationError(showEmptyHint) {
+            if (!amountInput) return;
+            const isEmpty = amountInput.value.trim() === '';
+            const shouldShowError = isEmpty && (showEmptyHint || amountInput.dataset.amountTouched === 'true');
+            const hint = row.querySelector('.amount-validation-note');
+            const amountWrap = amountInput.closest('.currency-input-prefix');
+            if (hint) hint.hidden = !shouldShowError;
+            amountWrap?.classList.toggle('amount-input-invalid', shouldShowError);
+            if (shouldShowError) amountInput.setAttribute('aria-invalid', 'true');
+            else amountInput.removeAttribute('aria-invalid');
+        }
+
+        syncAmountValidationError(false);
+        amountInput?.addEventListener('input', function () {
+            syncAmountValidationError(false);
+        });
+        amountInput?.addEventListener('blur', function () {
+            amountInput.dataset.amountTouched = 'true';
+            syncAmountValidationError(true);
+        });
+        amountInput?.addEventListener('invalid', function (event) {
+            event.preventDefault();
+            amountInput.dataset.amountTouched = 'true';
+            syncAmountValidationError(true);
+        });
+
+        const nonzero = categoryPaymentMethods.filter(function (method) {
+            return parseAmount(row.querySelector('[data-category-payment="' + method + '"]')?.value) > 0;
+        });
+        if (nonzero.length > 1) {
+            row.dataset.mixedPaymentAllocation = 'true';
+            select.value = nonzero[0];
+        } else if (nonzero.length === 1) {
+            row.dataset.mixedPaymentAllocation = 'false';
+            select.value = nonzero[0];
+        } else {
+            row.dataset.mixedPaymentAllocation = 'false';
+            select.value = categoryPaymentMethods.includes(defaultMethod) ? defaultMethod : 'Cash';
+            setSingleCategoryPayment(row, select.value);
+        }
+
+        function syncMode(resetSingle) {
+            const mixed = row.dataset.mixedPaymentAllocation === 'true';
+            if (allocation) allocation.hidden = true;
+            if (!mixed && resetSingle) setSingleCategoryPayment(row, select.value);
+            const card = row.closest('.receipt-card');
+            if (card) {
+                card.dataset.userEditedPayment = 'true';
+                updateReceiptCard(card);
+            }
+            updateBatchTotals();
+            updateSaveReportButton();
+        }
+
+        select.addEventListener('change', function () {
+            row.dataset.mixedPaymentAllocation = 'false';
+            syncMode(true);
+        });
+
+        categoryPaymentMethods.forEach(function (method) {
+            const input = row.querySelector('[data-category-payment="' + method + '"]');
+            if (input) setupAmountInput(input, function () {
+                const card = row.closest('.receipt-card');
+                if (card) {
+                    card.dataset.userEditedPayment = 'true';
+                    updateReceiptCard(card);
+                }
+                updateBatchTotals();
+                updateSaveReportButton();
+            });
+        });
+
+        if (amountInput) {
+            amountInput.addEventListener('input', function () {
+                const isExplicitZero = amountInput.value.trim() !== '' && parseAmount(amountInput.value) === 0;
+                if (row.dataset.mixedPaymentAllocation !== 'true' || isExplicitZero) setSingleCategoryPayment(row, select.value);
+            });
+            amountInput.addEventListener('blur', function () {
+                const isExplicitZero = amountInput.value.trim() !== '' && parseAmount(amountInput.value) === 0;
+                if (row.dataset.mixedPaymentAllocation !== 'true' || isExplicitZero) setSingleCategoryPayment(row, select.value);
+            });
+        }
+        syncMode(false);
+    }
+
+    function syncBulkCategoryControls(card, applySelectedMethod) {
+        const select = card?.querySelector('.bulk-payment-method');
+        if (!select) return;
+        const mixedMode = select.value === 'Mixed Payment';
+        card.querySelectorAll('.receipt-item-row').forEach(function (row) {
+            const methodSelect = row.querySelector('.category-payment-method');
+            if (!methodSelect) return;
+            methodSelect.disabled = !mixedMode;
+            if (!mixedMode && applySelectedMethod) {
+                methodSelect.value = select.value;
+                row.dataset.mixedPaymentAllocation = 'false';
+                setSingleCategoryPayment(row, select.value);
+            }
+        });
+        if (applySelectedMethod) {
+            card.dataset.userEditedPayment = 'true';
+            updateReceiptCard(card);
+            updateBatchTotals();
+            updateSaveReportButton();
+        }
+    }
+
+    function inferBulkMethodFromRows(card) {
+        const rows = Array.from(card.querySelectorAll('.receipt-item-row'));
+        if (rows.length === 0) return 'Cash';
+        const methods = new Set();
+        for (const row of rows) {
+            if (row.dataset.mixedPaymentAllocation === 'true') return 'Mixed Payment';
+            const method = row.querySelector('.category-payment-method')?.value;
+            if (!method) return 'Mixed Payment';
+            methods.add(method);
+        }
+        return methods.size === 1 ? Array.from(methods)[0] : 'Mixed Payment';
+    }
+
+    function bindBulkPaymentControl(card) {
+        const select = card?.querySelector('.bulk-payment-method');
+        const applyButton = card?.querySelector('.btn-apply-payment-method');
+        if (!select || !applyButton || applyButton.dataset.bound === 'true') return;
+        applyButton.dataset.bound = 'true';
+        function applySelectedMethod() {
+            syncBulkCategoryControls(card, select.value !== 'Mixed Payment');
+        }
+        select.addEventListener('change', applySelectedMethod);
+        applyButton.addEventListener('click', applySelectedMethod);
+        syncBulkCategoryControls(card, false);
+    }
+
+    function createCategoryRow(recIndex, itemIndex, itemData, defaultPaymentMethod) {
         itemData = itemData || {};
         if (!receiptCategoryRowTemplate) return null;
         const clone = receiptCategoryRowTemplate.content.firstElementChild.cloneNode(true);
@@ -361,17 +511,6 @@ document.addEventListener('DOMContentLoaded', function () {
             if (paymentInput && itemData.payments && itemData.payments[method] !== undefined) {
                 paymentInput.value = parseFloat(itemData.payments[method] || 0).toFixed(2);
             }
-            if (paymentInput) {
-                setupAmountInput(paymentInput, function () {
-                    const card = clone.closest('.receipt-card');
-                    if (card) {
-                        card.dataset.userEditedPayment = 'true';
-                        updateReceiptCard(card);
-                        updateBatchTotals();
-                        updateSaveReportButton();
-                    }
-                });
-            }
         });
 
         if (itemData.category && catSelect) {
@@ -381,6 +520,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const parsedAmt = parseFloat(itemData.amount);
             amountInput.value = (parsedAmt > 0) ? parsedAmt.toFixed(2) : '';
         }
+        bindCategoryPaymentControls(clone, itemData.payment_method || defaultPaymentMethod || 'Cash');
 
         function syncOthersState() {
             const isOthers = catSelect?.value === 'Others';
@@ -413,6 +553,9 @@ document.addEventListener('DOMContentLoaded', function () {
         setupAmountInput(amountInput, function () {
             const card = clone.closest('.receipt-card');
             if (card) {
+                const method = clone.querySelector('.category-payment-method')?.value;
+                const explicitZero = !!amountInput && amountInput.value.trim() !== '' && parseAmount(amountInput.value) === 0;
+                if (method && (clone.dataset.mixedPaymentAllocation !== 'true' || explicitZero)) setSingleCategoryPayment(clone, method);
                 updateReceiptCard(card);
             }
             updateBatchTotals();
@@ -474,6 +617,8 @@ document.addEventListener('DOMContentLoaded', function () {
             if (cardInput) cardInput.name = 'receipts[' + recIdx + '][card_amount]';
             const onlineInput = card.querySelector('[data-pay-type="online"]');
             if (onlineInput) onlineInput.name = 'receipts[' + recIdx + '][online_amount]';
+            const bankTransferInput = card.querySelector('[data-pay-type="bank-transfer"]');
+            if (bankTransferInput) bankTransferInput.name = 'receipts[' + recIdx + '][bank_transfer_amount]';
             const remarksInput = card.querySelector('.receipt-remarks-input');
             if (remarksInput) remarksInput.name = 'receipts[' + recIdx + '][remarks]';
             reindexCardItems(card);
@@ -490,7 +635,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         // Header
         const numLabel = cardClone.querySelector('.receipt-number');
-        if (numLabel) numLabel.textContent = controlNumber ? ('#' + controlNumber) : '';
+        if (numLabel) numLabel.textContent = controlNumber ? ('#' + controlNumber) : 'number not entered';
         const ctrlHidden = cardClone.querySelector('.receipt-ctrl-hidden');
         if (ctrlHidden) {
             ctrlHidden.name = 'receipts[' + recIndex + '][control_number]';
@@ -504,9 +649,10 @@ document.addEventListener('DOMContentLoaded', function () {
             addCatBtn.addEventListener('click', function () {
                 const itemsList = cardClone.querySelector('.receipt-items-list');
                 const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
-                const newRow = createCategoryRow(recIndex, nextItemIdx);
+                const newRow = createCategoryRow(recIndex, nextItemIdx, null, cardClone.querySelector('.bulk-payment-method')?.value || 'Cash');
                 if (newRow) {
                     itemsList.appendChild(newRow);
+                    syncBulkCategoryControls(cardClone, cardClone.querySelector('.bulk-payment-method')?.value !== 'Mixed Payment');
                     newRow.querySelector('.category-select')?.focus();
                     updateReceiptCard(cardClone);
                     updateBatchTotals();
@@ -514,6 +660,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             });
         }
+        bindBulkPaymentControl(cardClone);
 
         // Populate items
         const itemsList = cardClone.querySelector('.receipt-items-list');
@@ -521,25 +668,26 @@ document.addEventListener('DOMContentLoaded', function () {
             itemsList.dataset.itemsFor = String(recIndex);
             if (initialItems.length > 0) {
                 initialItems.forEach(function (it, idx) {
-                    const row = createCategoryRow(recIndex, idx, it);
+                    const row = createCategoryRow(recIndex, idx, it, cardClone.querySelector('.bulk-payment-method')?.value || 'Cash');
                     if (row) itemsList.appendChild(row);
                 });
             } else {
                 // Add 1 default empty item row
-                const row = createCategoryRow(recIndex, 0);
+                const row = createCategoryRow(recIndex, 0, null, cardClone.querySelector('.bulk-payment-method')?.value || 'Cash');
                 if (row) itemsList.appendChild(row);
             }
         }
-
-        // Payment fields
-        const payHeaderTitle = cardClone.querySelector('.receipt-payment-title');
-        if (payHeaderTitle) {
-            payHeaderTitle.textContent = controlNumber ? ('Payment Breakdown \u00B7 Receipt #' + controlNumber) : 'Payment Breakdown';
+        const bulkSelect = cardClone.querySelector('.bulk-payment-method');
+        if (bulkSelect) {
+            bulkSelect.value = inferBulkMethodFromRows(cardClone);
+            syncBulkCategoryControls(cardClone, false);
         }
 
+        // Hidden totals remain form values used by validation and the collection summary.
         const cashInput = cardClone.querySelector('[data-pay-type="cash"]');
         const cardInput = cardClone.querySelector('[data-pay-type="card"]');
         const onlineInput = cardClone.querySelector('[data-pay-type="online"]');
+        const bankTransferInput = cardClone.querySelector('[data-pay-type="bank-transfer"]');
         const remarksInput = cardClone.querySelector('.receipt-remarks-input');
 
         if (cashInput) {
@@ -572,6 +720,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 updateSaveReportButton();
             });
         }
+        if (bankTransferInput) bankTransferInput.name = 'receipts[' + recIndex + '][bank_transfer_amount]';
         if (remarksInput) {
             remarksInput.name = 'receipts[' + recIndex + '][remarks]';
             if (paymentData.remarks) remarksInput.value = paymentData.remarks;
@@ -672,11 +821,15 @@ document.addEventListener('DOMContentLoaded', function () {
             controlNumberInput.classList.remove('input-error');
             delete controlNumberInput.dataset.serverDuplicate;
             delete controlNumberInput.dataset.serverDuplicateMessage;
-            receiptCardsContainer.hidden = true;
-            if (controlModePill) {
-                controlModePill.textContent = 'Individual Receipt';
-                controlModePill.className = 'control-mode-pill';
-            }
+            const existingCards = Array.from(receiptCardsContainer.querySelectorAll('.receipt-card'));
+            receiptCardsContainer.hidden = existingCards.length === 0;
+            existingCards.forEach(function (card) {
+                card.dataset.controlNumber = '';
+                const hiddenControl = card.querySelector('.receipt-ctrl-hidden');
+                if (hiddenControl) hiddenControl.value = '';
+                const numberLabel = card.querySelector('.receipt-number');
+                if (numberLabel) numberLabel.textContent = 'number not entered';
+            });
             updateBatchTotals();
             updateSaveReportButton();
             return;
@@ -705,18 +858,21 @@ document.addEventListener('DOMContentLoaded', function () {
         controlNumberInput.classList.remove('input-error');
         receiptCardsContainer.hidden = false;
 
-        if (controlModePill) {
-            controlModePill.textContent = 'Individual Receipt';
-            controlModePill.className = 'control-mode-pill pill-single';
-        }
 
         const existingCards = Array.from(receiptCardsContainer.querySelectorAll('.receipt-card'));
         const controlNumber = parsed.numbers[0];
         let receiptCard = existingCards.find(function (card) {
             return card.dataset.controlNumber === controlNumber;
         });
+        if (!receiptCard && existingCards.length === 1) receiptCard = existingCards[0];
         if (!receiptCard) {
             receiptCard = createReceiptCard(0, controlNumber);
+        } else {
+            receiptCard.dataset.controlNumber = controlNumber;
+            const hiddenControl = receiptCard.querySelector('.receipt-ctrl-hidden');
+            if (hiddenControl) hiddenControl.value = controlNumber;
+            const numberLabel = receiptCard.querySelector('.receipt-number');
+            if (numberLabel) numberLabel.textContent = '#' + controlNumber;
         }
         receiptCardsContainer.replaceChildren();
         if (receiptCard) receiptCardsContainer.appendChild(receiptCard);
@@ -747,13 +903,26 @@ document.addEventListener('DOMContentLoaded', function () {
         if (cards.length !== 1) invalid = true;
 
         for (const card of cards) {
+            const itemRows = card.querySelectorAll('.receipt-item-row');
+            for (const row of itemRows) {
+                const amountInput = row.querySelector('.category-amount-input');
+                const isEmpty = !amountInput || amountInput.value.trim() === '';
+                const hasCategory = !!row.querySelector('.category-select')?.value;
+                const shouldShowError = isEmpty && (hasCategory || amountInput?.dataset.amountTouched === 'true');
+                const hint = row.querySelector('.amount-validation-note');
+                const amountWrap = amountInput?.closest('.currency-input-prefix');
+                if (hint) hint.hidden = !shouldShowError;
+                amountWrap?.classList.toggle('amount-input-invalid', shouldShowError);
+                if (shouldShowError) amountInput?.setAttribute('aria-invalid', 'true');
+                else amountInput?.removeAttribute('aria-invalid');
+            }
+
             const subtotal = calculateCardSubtotal(card);
 
-            if (subtotal <= 0) {
+            if (subtotal < 0) {
                 invalid = true;
                 break;
             }
-            const itemRows = card.querySelectorAll('.receipt-item-row');
             if (itemRows.length === 0) {
                 invalid = true;
                 break;
@@ -761,7 +930,9 @@ document.addEventListener('DOMContentLoaded', function () {
             for (const row of itemRows) {
                 const cat = row.querySelector('.category-select')?.value || '';
                 const amt = parseAmount(row.querySelector('.category-amount-input')?.value);
-                if (!cat || amt <= 0) {
+                const amountInput = row.querySelector('.category-amount-input');
+                const amountIsEmpty = !amountInput || amountInput.value.trim() === '';
+                if (!cat || amountIsEmpty || amt < 0) {
                     invalid = true;
                     break;
                 }
@@ -841,9 +1012,13 @@ document.addEventListener('DOMContentLoaded', function () {
                     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     return;
                 }
-                if (amt <= 0) {
+                if (!row.querySelector('.category-amount-input')?.value.trim()) {
                     event.preventDefault();
-                    showValidationToast('Enter an amount for category ' + cat + ' in Receipt #' + ctrlNum + '.');
+                    const amountInput = row.querySelector('.category-amount-input');
+                    if (amountInput) {
+                        amountInput.dataset.amountTouched = 'true';
+                        amountInput.dispatchEvent(new Event('blur'));
+                    }
                     row.querySelector('.category-amount-input')?.focus();
                     card.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     return;
@@ -896,17 +1071,14 @@ document.addEventListener('DOMContentLoaded', function () {
             delete controlNumberInput.dataset.serverDuplicate;
             delete controlNumberInput.dataset.serverDuplicateMessage;
         }
-        if (controlModePill) {
-            controlModePill.textContent = 'Individual Receipt';
-            controlModePill.className = 'control-mode-pill';
-        }
         if (paperControlError) {
             paperControlError.textContent = '';
             paperControlError.style.display = 'none';
         }
         if (receiptCardsContainer) {
-            receiptCardsContainer.replaceChildren();
-            receiptCardsContainer.hidden = true;
+            const initialCard = createReceiptCard(0, '');
+            receiptCardsContainer.replaceChildren(...(initialCard ? [initialCard] : []));
+            receiptCardsContainer.hidden = !initialCard;
         }
         updateBatchTotals();
         updateSaveReportButton();
@@ -919,13 +1091,15 @@ document.addEventListener('DOMContentLoaded', function () {
         receiptCardsContainer.hidden = cards.length === 0;
         if (cards.length > 0) {
             cards.forEach(function (card, recIdx) {
+                bindBulkPaymentControl(card);
                 const addCatBtn = card.querySelector('.btn-add-category');
                 addCatBtn?.addEventListener('click', function () {
                     const itemsList = card.querySelector('.receipt-items-list');
                     const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
-                    const newRow = createCategoryRow(recIdx, nextItemIdx);
+                    const newRow = createCategoryRow(recIdx, nextItemIdx, null, card.querySelector('.bulk-payment-method')?.value || 'Cash');
                     if (newRow) {
                         itemsList.appendChild(newRow);
+                        syncBulkCategoryControls(card, card.querySelector('.bulk-payment-method')?.value !== 'Mixed Payment');
                         newRow.querySelector('.category-select')?.focus();
                         updateReceiptCard(card);
                         updateBatchTotals();
@@ -934,6 +1108,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
 
                 card.querySelectorAll('.receipt-item-row').forEach(function (row) {
+                    bindCategoryPaymentControls(row, card.querySelector('.bulk-payment-method')?.value || 'Cash');
                     const catSelect = row.querySelector('.category-select');
                     const othersWrap = row.querySelector('.others-extra-wrap');
                     const otherDesc = row.querySelector('.item-other-description');
@@ -958,11 +1133,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     });
 
                     setupAmountInput(amountInput, function () {
-                        if (!card.dataset.userEditedPayment || card.dataset.userEditedPayment !== 'true') {
-                            const newSub = calculateCardSubtotal(card);
-                            const cashInp = card.querySelector('[data-pay-type="cash"]');
-                            if (cashInp) cashInp.value = newSub > 0 ? newSub.toFixed(2) : '0.00';
-                        }
+                        const method = row.querySelector('.category-payment-method')?.value;
+                        const explicitZero = !!amountInput && amountInput.value.trim() !== '' && parseAmount(amountInput.value) === 0;
+                        if (method && (row.dataset.mixedPaymentAllocation !== 'true' || explicitZero)) setSingleCategoryPayment(row, method);
                         updateReceiptCard(card);
                         updateBatchTotals();
                         updateSaveReportButton();
@@ -996,6 +1169,10 @@ document.addEventListener('DOMContentLoaded', function () {
                         updateSaveReportButton();
                     });
                 });
+
+                const bulkSelect = card.querySelector('.bulk-payment-method');
+                if (bulkSelect) bulkSelect.value = inferBulkMethodFromRows(card);
+                syncBulkCategoryControls(card, false);
 
                 updateReceiptCard(card);
             });
