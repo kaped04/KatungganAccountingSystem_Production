@@ -118,7 +118,9 @@ function settings_error_log_preview(): array
 
 $action = (string)($_POST['action'] ?? '');
 $isProfilePhotoAction = in_array($action, ['upload_profile_photo', 'remove_profile_photo'], true);
-$isSelfAccountAction = $isProfilePhotoAction || ($action === 'change_personal_password');
+$isProfileInfoAction = ($action === 'update_profile_info');
+$isPasswordChangeAction = in_array($action, ['verify_current_password', 'cancel_password_change_verification', 'change_personal_password'], true);
+$isSelfAccountAction = $isProfilePhotoAction || $isProfileInfoAction || $isPasswordChangeAction;
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup') {
     header('Content-Type: application/json; charset=UTF-8');
@@ -150,17 +152,196 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
-    pi_verify_csrf();
     $accountId = (int)$authUser['id'];
 
-    if ($action === 'change_personal_password') {
-        $curPass = (string)($_POST['current_password'] ?? '');
+    if ($isProfileInfoAction) {
+        header('Content-Type: application/json; charset=UTF-8');
+        $submittedCsrf = (string)($_POST['_csrf'] ?? '');
+        if ($submittedCsrf === '' || !hash_equals(pi_csrf_token(), $submittedCsrf)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Security check failed. Please reload the page and try again.']);
+            exit;
+        }
+
+        $newFullName = trim((string)($_POST['full_name'] ?? ''));
+        $newUsername = trim((string)($_POST['username'] ?? ''));
+
+        try {
+            if ($newFullName === '') {
+                throw new RuntimeException('Full name cannot be empty.');
+            }
+            if (mb_strlen($newFullName, 'UTF-8') > 160) {
+                throw new RuntimeException('Full name must not exceed 160 characters.');
+            }
+            if (preg_match('/[\x00-\x1F\x7F]/', $newFullName)) {
+                throw new RuntimeException('Full name contains invalid characters.');
+            }
+            if ($newUsername === '') {
+                throw new RuntimeException('Username cannot be empty.');
+            }
+            if (!preg_match('/^[A-Za-z0-9_.-]{3,80}$/', $newUsername)) {
+                throw new RuntimeException('Username must be 3–80 characters and contain only letters, digits, dots, dashes, or underscores.');
+            }
+
+            // Preserve Manager security-PIN username binding for Tin.
+            if (auth_is_tin_manager($authUser) && strcasecmp($newUsername, 'tin') !== 0) {
+                throw new RuntimeException('Tin’s Manager username is linked to security PIN controls and cannot be changed here.');
+            }
+
+            $dupStmt = $pdo->prepare('SELECT id FROM app_users WHERE LOWER(username) = LOWER(?) AND id <> ? LIMIT 1');
+            $dupStmt->execute([$newUsername, $accountId]);
+            if ($dupStmt->fetchColumn() !== false) {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => 'That username is already taken. Please choose a different username.']);
+                exit;
+            }
+
+            $currentStmt = $pdo->prepare('SELECT full_name, username FROM app_users WHERE id = ? AND status = \'Active\' LIMIT 1');
+            $currentStmt->execute([$accountId]);
+            $currentRow = $currentStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$currentRow) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'error' => 'Account not found. Please sign in again.']);
+                exit;
+            }
+
+            $oldFullName = (string)$currentRow['full_name'];
+            $oldUsername = (string)$currentRow['username'];
+
+            // Update ONLY full_name and username for the currently authenticated user.
+            $updateStmt = $pdo->prepare('UPDATE app_users SET full_name = ?, username = ? WHERE id = ?');
+            $updateStmt->execute([$newFullName, $newUsername, $accountId]);
+
+            $_SESSION['user_name'] = $newFullName;
+            $_SESSION['auth_username'] = $newUsername;
+
+            if ($oldFullName !== $newFullName || $oldUsername !== $newUsername) {
+                pi_audit($pdo, 'User Updated Profile Information', 'app_users', $accountId, [
+                    'old_full_name' => $oldFullName,
+                    'new_full_name' => $newFullName,
+                    'old_username' => $oldUsername,
+                    'new_username' => $newUsername,
+                ], $newFullName . ' [' . $authUser['role'] . ']');
+            }
+
+            echo json_encode([
+                'success' => true,
+                'message' => 'Your profile information has been updated successfully.',
+                'full_name' => $newFullName,
+                'username' => $newUsername,
+                'initials' => profile_photo_initials($newFullName),
+            ]);
+            exit;
+        } catch (PDOException $error) {
+            if ((string)$error->getCode() === '23000') {
+                http_response_code(409);
+                echo json_encode(['success' => false, 'error' => 'That username is already taken. Please choose a different username.']);
+                exit;
+            }
+            error_log('Profile information update failed: ' . $error->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'error' => 'We could not update your profile information. Please try again.']);
+            exit;
+        } catch (RuntimeException $error) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => $error->getMessage()]);
+            exit;
+        }
+    }
+
+    if ($isPasswordChangeAction) {
+        header('Content-Type: application/json; charset=UTF-8');
+        $submittedCsrf = (string)($_POST['_csrf'] ?? '');
+        if ($submittedCsrf === '' || !hash_equals(pi_csrf_token(), $submittedCsrf)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Security check failed. Please reload the page and try again.']);
+            exit;
+        }
+
+        if ($action === 'cancel_password_change_verification') {
+            unset($_SESSION['pwd_change_verified']);
+            echo json_encode(['success' => true]);
+            exit;
+        }
+
+        if ($action === 'verify_current_password') {
+            $curPass = (string)($_POST['current_password'] ?? '');
+            try {
+                if ($curPass === '') {
+                    throw new RuntimeException('Please enter your current password.');
+                }
+
+                $uStmt = $pdo->prepare('SELECT id, password_hash FROM app_users WHERE id = ? AND status = \'Active\' LIMIT 1');
+                $uStmt->execute([$accountId]);
+                $userRow = $uStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$userRow) {
+                    unset($_SESSION['pwd_change_verified']);
+                    http_response_code(404);
+                    echo json_encode(['success' => false, 'error' => 'Account not found. Please sign in again.']);
+                    exit;
+                }
+
+                if (!password_verify($curPass, (string)$userRow['password_hash'])) {
+                    unset($_SESSION['pwd_change_verified']);
+                    usleep(150000);
+                    http_response_code(400);
+                    echo json_encode(['success' => false, 'error' => 'Incorrect current password. Please try again.']);
+                    exit;
+                }
+
+                $verificationToken = bin2hex(random_bytes(32));
+                $_SESSION['pwd_change_verified'] = [
+                    'user_id' => $accountId,
+                    'token_hash' => hash('sha256', $verificationToken),
+                    'pwd_token' => substr(hash('sha256', (string)$userRow['password_hash']), 0, 16),
+                    'expires_at' => time() + 300,
+                ];
+
+                echo json_encode([
+                    'success' => true,
+                    'verification_token' => $verificationToken,
+                    'expires_in' => 300,
+                ]);
+                exit;
+            } catch (RuntimeException $error) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'error' => $error->getMessage()]);
+                exit;
+            } catch (Throwable $error) {
+                error_log('Current password verification failed: ' . $error->getMessage());
+                http_response_code(500);
+                echo json_encode(['success' => false, 'error' => 'Unable to verify your current password right now. Please try again.']);
+                exit;
+            }
+        }
+
+        // Action: change_personal_password (Step 2 - strictly requires valid Step 1 server verification)
+        $submittedToken = (string)($_POST['verification_token'] ?? '');
+        $verification = $_SESSION['pwd_change_verified'] ?? null;
+        $hasValidVerification = is_array($verification)
+            && (int)($verification['user_id'] ?? 0) === $accountId
+            && (int)($verification['expires_at'] ?? 0) >= time()
+            && $submittedToken !== ''
+            && is_string($verification['token_hash'] ?? null)
+            && hash_equals($verification['token_hash'], hash('sha256', $submittedToken));
+
+        if (!$hasValidVerification) {
+            unset($_SESSION['pwd_change_verified']);
+            http_response_code(403);
+            echo json_encode([
+                'success' => false,
+                'restart_step1' => true,
+                'error' => 'Your identity verification is missing or has expired. Please verify your current password again.',
+            ]);
+            exit;
+        }
+
         $newPass = (string)($_POST['new_password'] ?? '');
         $cfmPass = (string)($_POST['confirm_password'] ?? '');
 
         try {
-            if ($curPass === '' || $newPass === '' || $cfmPass === '') {
-                throw new RuntimeException('All password fields are required.');
+            if ($newPass === '' || $cfmPass === '') {
+                throw new RuntimeException('Please enter and confirm your new password.');
             }
             if (strlen($newPass) < 8) {
                 throw new RuntimeException('New password must contain at least 8 characters.');
@@ -169,15 +350,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
                 throw new RuntimeException('New password and confirmation password do not match.');
             }
 
-            $uStmt = $pdo->prepare('SELECT id, username, password_hash FROM app_users WHERE id = ? LIMIT 1');
+            $uStmt = $pdo->prepare('SELECT id, username, password_hash FROM app_users WHERE id = ? AND status = \'Active\' LIMIT 1');
             $uStmt->execute([$accountId]);
             $userRow = $uStmt->fetch(PDO::FETCH_ASSOC);
             if (!$userRow) {
-                throw new RuntimeException('Account not found. Please log in again.');
+                unset($_SESSION['pwd_change_verified']);
+                http_response_code(404);
+                echo json_encode(['success' => false, 'restart_step1' => true, 'error' => 'Account not found. Please sign in again.']);
+                exit;
             }
 
-            if (!password_verify($curPass, (string)$userRow['password_hash'])) {
-                throw new RuntimeException('Current password is incorrect. Please try again.');
+            $currentPwdToken = substr(hash('sha256', (string)$userRow['password_hash']), 0, 16);
+            if (!is_string($verification['pwd_token'] ?? null) || !hash_equals($verification['pwd_token'], $currentPwdToken)) {
+                unset($_SESSION['pwd_change_verified']);
+                http_response_code(403);
+                echo json_encode([
+                    'success' => false,
+                    'restart_step1' => true,
+                    'error' => 'Your account password changed in another session. Please verify your current password again.',
+                ]);
+                exit;
             }
 
             if (password_verify($newPass, (string)$userRow['password_hash'])) {
@@ -188,23 +380,37 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
             $updStmt = $pdo->prepare('UPDATE app_users SET password_hash = ?, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL WHERE id = ?');
             $updStmt->execute([$newHash, $accountId]);
 
+            // Single-use verification state: invalidate immediately after update
+            unset($_SESSION['pwd_change_verified']);
+
             // Keep current session valid with new hash token
             $_SESSION['auth_pwd_token'] = substr(hash('sha256', $newHash), 0, 16);
             $_SESSION['must_change_password'] = false;
 
             pi_audit($pdo, 'User Changed Personal Password', 'app_users', $accountId, [
-                'username' => $userRow['username']
+                'username' => $userRow['username'],
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
-            $_SESSION['change_password_notice'] = 'Your password has been changed successfully.';
-            header('Location: settings.php#profile-password');
+            echo json_encode([
+                'success' => true,
+                'message' => 'Your password has been changed successfully.',
+            ]);
+            exit;
+        } catch (RuntimeException $error) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => $error->getMessage()]);
             exit;
         } catch (Throwable $error) {
-            $changePasswordError = $error instanceof PDOException
-                ? 'We could not update your password. Please try again.'
-                : $error->getMessage();
+            error_log('Personal password update failed: ' . $error->getMessage());
+            http_response_code(500);
+            echo json_encode(['success' => false, 'error' => 'We could not update your password. Please try again.']);
+            exit;
         }
-    } else {
+    }
+
+    pi_verify_csrf();
+
+    if ($isProfilePhotoAction) {
         $oldPhoto = null;
         try {
             $photoQuery = $pdo->prepare('SELECT profile_photo_path FROM app_users WHERE id = ? LIMIT 1');
