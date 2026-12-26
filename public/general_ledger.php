@@ -191,7 +191,7 @@ try {
             $role = trim((string)($_POST['account_role'] ?? ''));
             $accountId = filter_var($_POST['account_id'] ?? '', FILTER_VALIDATE_INT) ?: 0;
             $allowedPaymentMaps = [
-                'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],
+                'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET'],
                 'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
             ];
             $existingMap = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
@@ -447,7 +447,7 @@ if ($canManageMappings) {
     $mappingRows = array_values(array_filter($allMappingRows, static fn($r) => in_array($r['module_name'], ['Collections','Expenses'], true)));
     $configuredMapKeys = [];
     foreach ($allMappingRows as $mr) $configuredMapKeys[$mr['module_name'].'|'.$mr['transaction_category'].'|'.$mr['account_role']] = $mr;
-    foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET','Bank Transfer'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
+    foreach (['Collections Payment'=>['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET'],'Expenses Payment'=>['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY']] as $module => $methods) {
         foreach ($methods as $method => $role) {
             $key = $module . '|' . $method . '|' . $role;
             $paymentMappings[] = $configuredMapKeys[$key] ?? [

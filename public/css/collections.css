@@ -1666,27 +1666,26 @@
         }
 
         .shift-detail-modal .shift-transaction-table th:nth-child(1) { width: 10%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(2) { width: 18%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(2) { width: 20%; }
         .shift-detail-modal .shift-transaction-table th:nth-child(3),
-        .shift-detail-modal .shift-transaction-table th:nth-child(4),
-        .shift-detail-modal .shift-transaction-table th:nth-child(5) { width: 6%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(6) { width: 8%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(7) { width: 8%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(8) { width: 17%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(4) { width: 8%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(5),
+        .shift-detail-modal .shift-transaction-table th:nth-child(6) { width: 9%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(7) { width: 18%; }
+        .shift-detail-modal .shift-transaction-table th:nth-child(8) { width: 8%; }
         .shift-detail-modal .shift-transaction-table th:nth-child(9) { width: 10%; }
-        .shift-detail-modal .shift-transaction-table th:nth-child(10) { width: 11%; }
 
         .shift-detail-modal .shift-transaction-table .cat-breakdown-tags {
             grid-template-columns: minmax(0, 1fr);
         }
 
-        .shift-detail-modal .shift-transaction-table td:nth-child(8) > div {
+        .shift-detail-modal .shift-transaction-table td:nth-child(7) > div {
             flex-wrap: wrap;
             align-items: flex-start !important;
             justify-content: flex-start !important;
         }
 
-        .shift-detail-modal .shift-transaction-table td:nth-child(8) > div > span {
+        .shift-detail-modal .shift-transaction-table td:nth-child(7) > div > span {
             flex: 1 1 100%;
         }
 

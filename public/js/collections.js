@@ -1792,28 +1792,28 @@ document.addEventListener('DOMContentLoaded', function () {
                 return cell.innerText.trim().replace(/\s+/g, ' ');
             });
             if (row.hasAttribute('data-unlinked-row')) {
-                // [Date, Ctrl, Description, Cash, Card, Online, Bank Transfer, Total, Remarks, Status]
+                // [Date, Ctrl, Description, Cash, Card, Online, Total, Remarks, Status]
                 return [
                     formatReportDate(row.dataset.date || cells[0] || ''),
                     cells[1] || '',
                     cells[2] || '',
                     formatReportCurrency(cells[3]),
                     formatReportCurrency(cells[4]),
-                    formatReportCurrency((Number(String(cells[5]).replace(/[^0-9.-]+/g, '')) || 0) + (Number(String(cells[6]).replace(/[^0-9.-]+/g, '')) || 0)),
-                    formatReportCurrency(cells[7]),
-                    cells[8] || '',
+                    formatReportCurrency(cells[5]),
+                    formatReportCurrency(cells[6]),
+                    cells[7] || '',
                 ];
             }
-            // [Ctrl, Description, Cash, Card, Online, Bank Transfer, Total, Remarks, Status]
+            // [Ctrl, Description, Cash, Card, Online, Total, Remarks, Status]
             return [
                 formatReportDate(row.dataset.date || ''),
                 cells[0] || '',
                 cells[1] || '',
                 formatReportCurrency(cells[2]),
                 formatReportCurrency(cells[3]),
-                formatReportCurrency((Number(String(cells[4]).replace(/[^0-9.-]+/g, '')) || 0) + (Number(String(cells[5]).replace(/[^0-9.-]+/g, '')) || 0)),
-                formatReportCurrency(cells[6]),
-                cells[7] || ''
+                formatReportCurrency(cells[4]),
+                formatReportCurrency(cells[5]),
+                cells[6] || ''
             ];
         });
         hasGeneratedReport = true;

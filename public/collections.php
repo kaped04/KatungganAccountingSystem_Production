@@ -190,10 +190,9 @@ $standardCategories = [
 $paymentColumns = [
     'cash_amount' => 'Cash',
     'card_amount' => 'Card',
-    'online_amount' => 'Online',
-    'bank_transfer_amount' => 'Bank Transfer'
+    'online_amount' => 'Online'
 ];
-$entryPaymentColumns = array_filter($paymentColumns, static function ($label) { return $label !== 'Bank Transfer'; });
+$entryPaymentColumns = $paymentColumns;
 
 function escapeHtml($value)
 {
@@ -1329,28 +1328,12 @@ if (
                     $itemPayments[$paymentMethod] = $paymentAmount;
                     $itemPaymentTotal = round($itemPaymentTotal + $paymentAmount, 2);
                 }
-                $legacyTransferRaw = trim((string)($paymentInput['Bank Transfer'] ?? '0'));
-                if ($legacyTransferRaw === '') $legacyTransferRaw = '0';
-                if (
-                    !is_numeric($legacyTransferRaw) ||
-                    !is_finite((float)$legacyTransferRaw) ||
-                    (float)$legacyTransferRaw < 0 ||
-                    preg_match('/^\d+(?:\.\d{1,2})?$/', $legacyTransferRaw) !== 1 ||
-                    (float)$legacyTransferRaw > 9999999999.99
-                ) {
-                    $errorMessage = "Payment allocations for {$cat} in Receipt {$controlNumber} must be non-negative with up to 2 decimal places.";
-                    break 2;
-                }
-                $legacyTransferAmount = round((float)$legacyTransferRaw, 2);
-                $itemPayments['Online'] = round($itemPayments['Online'] + $legacyTransferAmount, 2);
-                $itemPaymentTotal = round($itemPaymentTotal + $legacyTransferAmount, 2);
             } else {
                 // Compatibility for legacy callers: accept one category only and derive its allocation from the old receipt-level fields.
                 $legacyCash = round((float)($recData['cash_amount'] ?? 0), 2);
                 $legacyCard = round((float)($recData['card_amount'] ?? 0), 2);
                 $legacyOnline = round((float)($recData['online_amount'] ?? 0), 2);
-                $legacyBank = round((float)($recData['bank_transfer_amount'] ?? 0), 2);
-                $legacyPaymentTotal = round($legacyCash + $legacyCard + $legacyOnline + $legacyBank, 2);
+                $legacyPaymentTotal = round($legacyCash + $legacyCard + $legacyOnline, 2);
                 if (count($items) !== 1 || abs($legacyPaymentTotal - $itemAmt) > 0.009) {
                     $errorMessage = "Receipt {$controlNumber}: add payment allocations to every revenue category.";
                     break 2;
@@ -1358,7 +1341,7 @@ if (
                 $itemPayments = [
                     'Cash' => $legacyCash,
                     'Card' => $legacyCard,
-                    'Online' => round($legacyOnline + $legacyBank, 2),
+                    'Online' => $legacyOnline,
                 ];
                 $itemPaymentTotal = round(array_sum($itemPayments), 2);
             }
@@ -1426,7 +1409,6 @@ if (
             'cash_amount' => $cash,
             'card_amount' => $card,
             'online_amount' => $online,
-            'bank_transfer_amount' => 0.00,
             'payment_method' => $pm,
             'remarks' => $remarks !== '' ? $remarks : null,
         ];
@@ -1535,12 +1517,12 @@ if (
                 INSERT INTO collections (
                     daily_sales_report_id, transaction_date, department, control_number, batch_reference,
                     revenue_category, other_revenue_description, amount,
-                    cash_amount, card_amount, online_amount, bank_transfer_amount,
+                    cash_amount, card_amount, online_amount,
                     payment_method, remarks, entered_by, status
                 ) VALUES (
                     :report_id, :transaction_date, :department, :control_number, :batch_reference,
                     :revenue_category, :other_description, :amount,
-                    :cash_amount, :card_amount, :online_amount, :bank_transfer_amount,
+                    :cash_amount, :card_amount, :online_amount,
                     :payment_method, :remarks, :entered_by, 'Posted'
                 )
             ");
@@ -1557,7 +1539,6 @@ if (
                     cash_amount = :cash_amount,
                     card_amount = :card_amount,
                     online_amount = :online_amount,
-                    bank_transfer_amount = :bank_transfer_amount,
                     payment_method = :payment_method,
                     remarks = :remarks,
                     entered_by = :entered_by
@@ -1586,7 +1567,7 @@ if (
             $hasBalanceDue = false;
 
             foreach ($normalizedReceipts as $rec) {
-                if (round($rec['total'] - $rec['cash_amount'] - $rec['card_amount'] - $rec['online_amount'] - $rec['bank_transfer_amount'], 2) > 0) {
+                if (round($rec['total'] - $rec['cash_amount'] - $rec['card_amount'] - $rec['online_amount'], 2) > 0) {
                     $hasBalanceDue = true;
                 }
                 $ctrl = $rec['control_number'];
@@ -1618,7 +1599,6 @@ if (
                     ':cash_amount' => number_format($rec['cash_amount'], 2, '.', ''),
                     ':card_amount' => number_format($rec['card_amount'], 2, '.', ''),
                     ':online_amount' => number_format($rec['online_amount'], 2, '.', ''),
-                    ':bank_transfer_amount' => number_format($rec['bank_transfer_amount'], 2, '.', ''),
                     ':payment_method' => $rec['payment_method'],
                     ':remarks' => $rec['remarks'],
                     ':entered_by' => mb_substr($authUser['name'], 0, 50),
@@ -1677,7 +1657,7 @@ if (
                         $chkDep = $pdo->prepare('SELECT id FROM guest_deposits WHERE collection_id = ? OR deposit_number = ? LIMIT 1');
                         $chkDep->execute([$targetColId, $ctrl]);
                         $existDepId = $chkDep->fetchColumn();
-                        $pm = $rec['payment_method'] === 'Card' ? 'Card' : ($rec['payment_method'] === 'Online' ? 'GCash' : 'Cash');
+                        $pm = $rec['payment_method'] === 'Card' ? 'Card' : ($rec['payment_method'] === 'Online' ? 'Online' : 'Cash');
 
                         if ($existDepId) {
                             $pdo->prepare("
@@ -1883,12 +1863,12 @@ if (
                 "INSERT INTO collections (
                     daily_sales_report_id, transaction_date, department, control_number,
                     revenue_category, room_transaction_type, other_revenue_description, amount,
-                    cash_amount, card_amount, online_amount, bank_transfer_amount,
+                    cash_amount, card_amount, online_amount,
                     payment_method, remarks, entered_by
                 ) VALUES (
                     :report_id, :transaction_date, :department, :control_number,
                     :revenue_category, :room_transaction_type, :other_description, :amount,
-                    :cash_amount, :card_amount, :online_amount, :bank_transfer_amount,
+                    :cash_amount, :card_amount, :online_amount,
                     'Multiple', :remarks, :entered_by
                 )"
             );
@@ -1904,7 +1884,6 @@ if (
                 ':cash_amount' => number_format($amounts['cash_amount'], 2, '.', ''),
                 ':card_amount' => number_format($amounts['card_amount'], 2, '.', ''),
                 ':online_amount' => number_format($amounts['online_amount'], 2, '.', ''),
-                ':bank_transfer_amount' => number_format($amounts['bank_transfer_amount'], 2, '.', ''),
                 ':remarks' => $remarks !== '' ? $remarks : null,
                 ':entered_by' => mb_substr($authUser['name'], 0, 50)
             ]);
@@ -1915,8 +1894,7 @@ if (
             if ($revenueCategory === 'Guest Deposit') {
                 $pm = 'Cash';
                 if ((float)$amounts['card_amount'] > 0) $pm = 'Card';
-                elseif ((float)$amounts['online_amount'] > 0) $pm = 'GCash';
-                elseif ((float)$amounts['bank_transfer_amount'] > 0) $pm = 'Bank Transfer';
+                elseif ((float)$amounts['online_amount'] > 0) $pm = 'Online';
 
                 $gName = trim((string)($_POST['guest_name'] ?? 'Resort Guest')) ?: 'Resort Guest';
                 $bRef = trim((string)($_POST['booking_reference'] ?? '')) ?: null;
@@ -1982,7 +1960,7 @@ if (
     $totalAmount = 0.00;
 
     foreach ($paymentColumns as $column => $label) {
-        $rawAmount = $column === 'bank_transfer_amount' ? '0' : trim((string) ($_POST[$column] ?? '0'));
+        $rawAmount = trim((string)($_POST[$column] ?? '0'));
 
         if ($rawAmount === '') {
             $rawAmount = '0';
@@ -2127,7 +2105,6 @@ if (
                     cash_amount,
                     card_amount,
                     online_amount,
-                    bank_transfer_amount,
                     payment_method,
                     remarks,
                     entered_by
@@ -2142,7 +2119,6 @@ if (
                     :cash_amount,
                     :card_amount,
                     :online_amount,
-                    :bank_transfer_amount,
                     'Multiple',
                     :remarks,
                     :entered_by
@@ -2160,7 +2136,6 @@ if (
                 ':cash_amount' => number_format($amounts['cash_amount'], 2, '.', ''),
                 ':card_amount' => number_format($amounts['card_amount'], 2, '.', ''),
                 ':online_amount' => number_format($amounts['online_amount'], 2, '.', ''),
-                ':bank_transfer_amount' => number_format($amounts['bank_transfer_amount'], 2, '.', ''),
                 ':remarks' => $remarks !== '' ? $remarks : null,
                 ':entered_by' => mb_substr($authUser['name'], 0, 50)
             ]);
@@ -2302,7 +2277,6 @@ try {
             c.cash_amount,
             c.card_amount,
             c.online_amount,
-            c.bank_transfer_amount,
             c.remarks,
             c.status,
             r.business_date AS report_business_date,
@@ -2335,8 +2309,7 @@ try {
         $paymentTotal =
             (float) $collection['cash_amount'] +
             (float) $collection['card_amount'] +
-            (float) $collection['online_amount'] +
-            (float) $collection['bank_transfer_amount'];
+            (float) $collection['online_amount'];
 
         /*
          * Support old records whose payment breakdown columns are all zero.
@@ -2345,8 +2318,7 @@ try {
             $legacyPaymentColumn = [
                 'Cash' => 'cash_amount',
                 'Card' => 'card_amount',
-                'Online' => 'online_amount',
-                'Bank Transfer' => 'bank_transfer_amount'
+                'Online' => 'online_amount'
             ][$collection['payment_method']] ?? null;
 
             if ($legacyPaymentColumn !== null) {
@@ -2432,8 +2404,7 @@ foreach ($shiftReports as $report) {
         'amount' => 0.00,
         'cash_amount' => 0.00,
         'card_amount' => 0.00,
-        'online_amount' => 0.00,
-        'bank_transfer_amount' => 0.00
+        'online_amount' => 0.00
     ];
 
     foreach ($transactionsByReport[$reportIdForTotals] ?? [] as $transaction) {
@@ -2514,7 +2485,6 @@ $registerSummary = [
     'cash_total' => 0.0,
     'card_total' => 0.0,
     'online_total' => 0.0,
-    'bank_transfer_total' => 0.0,
     'paid_total' => 0.0,
     'balance_total' => 0.0,
 ];
@@ -2522,7 +2492,7 @@ $revenueDepartmentTotals = [];
 $revenueCategoryTotals = [];
 
 $registerRevenueExpr = 'COALESCE((SELECT SUM(cri.amount) FROM collection_revenue_items cri WHERE cri.collection_id = c.id), c.amount)';
-$registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0) + COALESCE(c.bank_transfer_amount, 0))';
+$registerPaidExpr = '(COALESCE(c.cash_amount, 0) + COALESCE(c.card_amount, 0) + COALESCE(c.online_amount, 0))';
 $registerBalanceExpr = "({$registerRevenueExpr} - {$registerPaidExpr})";
 $registerPaymentStatusExpr = "CASE WHEN {$registerPaidExpr} = 0 AND {$registerRevenueExpr} > 0 THEN 'Unpaid' WHEN {$registerPaidExpr} > 0 AND {$registerPaidExpr} < {$registerRevenueExpr} THEN 'Partially Paid' ELSE 'Paid' END";
 $registerWhere = ["c.transaction_date = :register_date", "c.status = 'Posted'"];
@@ -2613,7 +2583,6 @@ try {
                 COALESCE(SUM(COALESCE(c.cash_amount, 0)), 0) AS cash_total,
                 COALESCE(SUM(COALESCE(c.card_amount, 0)), 0) AS card_total,
                 COALESCE(SUM(COALESCE(c.online_amount, 0)), 0) AS online_total,
-                COALESCE(SUM(COALESCE(c.bank_transfer_amount, 0)), 0) AS bank_transfer_total,
                 COALESCE(SUM({$registerPaidExpr}), 0) AS paid_total,
                 COALESCE(SUM({$registerBalanceExpr}), 0) AS balance_total
          {$registerFromSql}
@@ -2700,11 +2669,6 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             foreach ($postedReceipt['items'] as $item) {
                 if (!is_array($item)) continue;
                 $postedPayments = is_array($item['payments'] ?? null) ? $item['payments'] : [];
-                $postedPayments['Online'] = round(
-                    (float)($postedPayments['Online'] ?? 0) + (float)($postedPayments['Bank Transfer'] ?? 0),
-                    2
-                );
-                unset($postedPayments['Bank Transfer']);
                 $items[] = [
                     'category' => trim((string)($item['category'] ?? '')),
                     'other_revenue_description' => trim((string)($item['other_revenue_description'] ?? '')),
@@ -2721,8 +2685,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             'items' => $items,
             'cash_amount' => trim((string)($postedReceipt['cash_amount'] ?? '')),
             'card_amount' => trim((string)($postedReceipt['card_amount'] ?? '')),
-            'online_amount' => (string)round((float)($postedReceipt['online_amount'] ?? 0) + (float)($postedReceipt['bank_transfer_amount'] ?? 0), 2),
-            'bank_transfer_amount' => '0',
+            'online_amount' => trim((string)($postedReceipt['online_amount'] ?? '')),
             'remarks' => trim((string)($postedReceipt['remarks'] ?? '')),
         ];
     }
@@ -2736,11 +2699,6 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
         if (!empty($allRevenueItems[(int)$transaction['id']])) {
             foreach ($allRevenueItems[(int)$transaction['id']] as $ri) {
                 $categoryPayments = $ri['payments'] ?? [];
-                $categoryPayments['Online'] = round(
-                    (float)($categoryPayments['Online'] ?? 0) + (float)($categoryPayments['Bank Transfer'] ?? 0),
-                    2
-                );
-                unset($categoryPayments['Bank Transfer']);
                 $items[] = [
                     'category' => $ri['category'],
                     'other_revenue_description' => $ri['other_description'] ?? '',
@@ -2757,7 +2715,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
                 'payments' => [
                     'Cash' => (float)$transaction['cash_amount'],
                     'Card' => (float)$transaction['card_amount'],
-                    'Online' => round((float)$transaction['online_amount'] + (float)$transaction['bank_transfer_amount'], 2),
+                    'Online' => (float)$transaction['online_amount'],
                 ],
             ];
         }
@@ -2767,8 +2725,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             'items' => $items,
             'cash_amount' => formatAmount($transaction['cash_amount']),
             'card_amount' => formatAmount($transaction['card_amount']),
-            'online_amount' => formatAmount((float)$transaction['online_amount'] + (float)$transaction['bank_transfer_amount']),
-            'bank_transfer_amount' => formatAmount(0),
+            'online_amount' => formatAmount($transaction['online_amount']),
             'remarks' => $transaction['remarks'] ?? '',
         ];
     }
@@ -2811,7 +2768,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261226_report02">
+    <link rel="stylesheet" href="css/collections.css?v=20261226_report04">
 </head>
 <body class="collections-page">
 
@@ -2898,7 +2855,6 @@ if ($isRevenueChartsPartial) {
                             <th class="numeric">Cash</th>
                             <th class="numeric">Card</th>
                             <th class="numeric">Online</th>
-                            <th class="numeric">Bank Transfer</th>
                             <th>Transactions</th>
                         </tr>
                     </thead>
@@ -2946,7 +2902,6 @@ if ($isRevenueChartsPartial) {
                                     <td class="numeric"><?= formatAmount($totals['cash_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['card_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['online_amount']) ?></td>
-                                    <td class="numeric"><?= formatAmount($totals['bank_transfer_amount']) ?></td>
                                     <td>
                                         <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn"
                                             data-open-shift-modal="<?= $id ?>"
@@ -3029,10 +2984,6 @@ if ($isRevenueChartsPartial) {
                                     <div class="metric-label" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Online</div>
                                     <div class="metric-value" style="font-size: 21px; font-weight: 700; color: #1e293b; margin-top: 4px;"><?= formatAmount($totals['online_amount']) ?></div>
                                 </div>
-                                <div class="shift-metric-card" style="padding: 12px 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;">
-                                    <div class="metric-label" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Bank Transfer</div>
-                                    <div class="metric-value" style="font-size: 21px; font-weight: 700; color: #1e293b; margin-top: 4px;"><?= formatAmount($totals['bank_transfer_amount']) ?></div>
-                                </div>
                             </div>
 
                             <div style="margin: 0 0 10px;">
@@ -3050,7 +3001,6 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric">Cash</th>
                                                 <th class="numeric">Card</th>
                                                 <th class="numeric">Online</th>
-                                                <th class="numeric">Bank Transfer</th>
                                                 <th class="numeric">Total</th>
                                                 <th>Remarks</th>
                                                 <th>Status</th>
@@ -3106,7 +3056,6 @@ if ($isRevenueChartsPartial) {
                                                     <td class="numeric"><?= formatAmount($transaction['cash_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['card_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['online_amount']) ?></td>
-                                                    <td class="numeric"><?= formatAmount($transaction['bank_transfer_amount']) ?></td>
                                                     <td class="numeric"><?= formatAmount($transaction['amount']) ?></td>
                                                     <td>
                                                         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
@@ -3236,7 +3185,7 @@ if ($isRevenueChartsPartial) {
                             <tr>
                                 <th>Date</th><th>Control Number</th><th>Category</th>
                                 <th class="numeric">Cash</th><th class="numeric">Card</th>
-                                <th class="numeric">Online</th><th class="numeric">Bank Transfer</th>
+                                <th class="numeric">Online</th>
                                 <th class="numeric">Total</th><th>Remarks</th><th>Status</th>
                             </tr>
                         </thead>
@@ -3273,7 +3222,6 @@ if ($isRevenueChartsPartial) {
                                     <td class="numeric"><?= formatAmount($transaction['cash_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['card_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['online_amount']) ?></td>
-                                    <td class="numeric"><?= formatAmount($transaction['bank_transfer_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($transaction['amount']) ?></td>
                                     <td><?= escapeHtml($transaction['remarks'] ?: '—') ?></td>
                                     <td><?= escapeHtml($transaction['status']) ?></td>
@@ -3376,7 +3324,6 @@ if ($isRevenueChartsPartial) {
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
-                    <div class="register-summary-card"><span>Bank Transfer Received</span><strong><?= formatAmount($registerSummary['bank_transfer_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
                     <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
                 </div>
@@ -4125,6 +4072,6 @@ if ($isRevenueChartsPartial) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261226_report02"></script>
-<script src="js/collections.js?v=20261226_report03" defer></script>
+<script src="js/collections.js?v=20261226_report04" defer></script>
 </body>
 </html>

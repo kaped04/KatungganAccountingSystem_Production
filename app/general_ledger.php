@@ -142,6 +142,7 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
         $defaultCodes = [
             'Collections Payment|Cash|ASSET' => '1000',
             'Collections Payment|Card|ASSET' => '1020',
+            'Collections Payment|Online|ASSET' => '1030',
             'Collections|Guest Deposit|LIABILITY' => '2020',
             'Expenses Payment|Cash|ASSET' => '1000',
             'Expenses Payment|Bank Transfer|ASSET' => '1010',
@@ -190,13 +191,11 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
             'Guest Deposits Payment|Card|ASSET' => '1020',
             'Guest Deposits Payment|Online|ASSET' => '1030',
             'Guest Deposits Payment|GCash|ASSET' => '1030',
-            'Guest Deposits Payment|Bank Transfer|ASSET' => '1010',
             'Guest Deposits Payment|Check|ASSET' => '1010',
             'Guest Deposits Payment|Other|ASSET' => '1000',
         ];
         $defaultAccountNames = [
             'Collections Payment|Online|ASSET' => 'Cash in Bank – Maya',
-            'Collections Payment|Bank Transfer|ASSET' => 'Cash in Bank – Security Bank',
             'Purchases Payment|Security Bank|ASSET' => 'Cash in Bank – Security Bank',
             'Purchases Payment|Maya|ASSET' => 'Cash in Bank – Maya',
             'Expenses Payment|Maya|ASSET' => 'Cash in Bank – Maya',
@@ -408,7 +407,6 @@ function gl_source_lines(PDO $pdo, array $entry): array
             'Cash' => round((float)$source['cash_amount'], 2),
             'Card' => round((float)$source['card_amount'], 2),
             'Online' => round((float)$source['online_amount'], 2),
-            'Bank Transfer' => round((float)$source['bank_transfer_amount'], 2),
         ];
         $paymentTotal = round(array_sum($payments), 2);
         // Support the legacy single-method representation without changing the source row.
