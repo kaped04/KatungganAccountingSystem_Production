@@ -97,6 +97,7 @@ document.addEventListener('DOMContentLoaded', function () {
             mobileSidebarQuery.addListener(handleBreakpointChange);
         }
     }
+    document.body.classList.remove('sidebar-state-initializing');
 
     const toggle = document.getElementById('sharedNotificationsToggle');
     const panel = document.getElementById('sharedNotificationsPanel');

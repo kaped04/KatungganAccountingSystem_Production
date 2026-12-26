@@ -114,6 +114,21 @@ $menuItems = [
 ];
 ?>
 
+<script>
+(function () {
+    var userId = <?= (int)($sidebarUser['id'] ?? 0) ?>;
+    document.body.classList.add('sidebar-state-initializing');
+    if (userId <= 0) return;
+    try {
+        if (window.localStorage.getItem('katunggan-sidebar-collapsed-' + userId) === 'true') {
+            document.body.classList.add('sidebar-collapsed');
+        }
+    } catch (error) {
+        // The sidebar can still initialize in its default expanded state when storage is unavailable.
+    }
+})();
+</script>
+
 <aside class="sidebar" id="appSidebar" aria-label="Primary navigation">
     <div class="sidebar-brand">
         <div class="sidebar-brand-copy">

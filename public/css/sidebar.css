@@ -857,6 +857,11 @@
     min-width: 0;
 }
 
+body.sidebar-state-initializing .sidebar,
+body.sidebar-state-initializing .main-content {
+    transition: none !important;
+}
+
 .main-content .table-wrap,
 .main-content .table-responsive,
 .main-content .settings-table-wrap,
