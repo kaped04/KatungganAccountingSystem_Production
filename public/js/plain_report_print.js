@@ -228,6 +228,25 @@
         white-space: nowrap !important;
         font-size: 6.8pt !important;
     }
+    table.collections-revenue-report-print td:nth-child(3) {
+        overflow-wrap: normal !important;
+        word-break: normal !important;
+    }
+    table.collections-revenue-report-print th:nth-child(1) { width: 10% !important; }
+    table.collections-revenue-report-print th:nth-child(2) { width: 12% !important; }
+    table.collections-revenue-report-print th:nth-child(3) { width: 29% !important; }
+    table.collections-revenue-report-print th:nth-child(4),
+    table.collections-revenue-report-print th:nth-child(5) { width: 9% !important; }
+    table.collections-revenue-report-print th:nth-child(6),
+    table.collections-revenue-report-print th:nth-child(7) { width: 10% !important; }
+    table.collections-revenue-report-print th:nth-child(8) { width: 11% !important; }
+    table.collections-revenue-report-print .report-description-item {
+        display: inline-block !important;
+        max-width: 100% !important;
+        margin-right: 3px !important;
+        white-space: nowrap !important;
+        word-break: keep-all !important;
+    }
     body.portrait .print-meta-grid {
         font-size: 7.5pt;
     }
