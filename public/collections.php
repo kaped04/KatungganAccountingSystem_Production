@@ -44,10 +44,6 @@ function parseControlNumberInput(string $input): array
         return ['is_range' => false, 'numbers' => [], 'error' => 'Enter only one control number for one receipt.'];
     }
 
-    if (preg_match('/^[0-9]+-[0-9]+$/D', $trimmed)) {
-        return ['is_range' => true, 'numbers' => [], 'error' => 'Receipt ranges are not accepted. Enter one receipt control number.'];
-    }
-
     if (strlen($trimmed) > 50) {
         return ['is_range' => false, 'numbers' => [], 'error' => 'Control number cannot exceed 50 characters.'];
     }
@@ -2768,7 +2764,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261226_report04">
+    <link rel="stylesheet" href="css/collections.css?v=20261226_report05">
 </head>
 <body class="collections-page">
 
@@ -4072,6 +4068,6 @@ if ($isRevenueChartsPartial) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261226_report02"></script>
-<script src="js/collections.js?v=20261226_report04" defer></script>
+<script src="js/collections.js?v=20261226_report05" defer></script>
 </body>
 </html>

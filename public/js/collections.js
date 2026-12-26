@@ -170,16 +170,6 @@ document.addEventListener('DOMContentLoaded', function () {
             };
         }
 
-        if (/^[0-9]+-[0-9]+$/.test(trimmed)) {
-            return {
-                isValid: false,
-                numbers: [],
-                isRange: true,
-                count: 0,
-                error: 'Receipt ranges are not accepted. Enter one receipt control number.'
-            };
-        }
-
         if (trimmed.length > 50) {
             return {
                 isValid: false,
