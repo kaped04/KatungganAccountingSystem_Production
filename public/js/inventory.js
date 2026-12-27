@@ -958,6 +958,20 @@ document.addEventListener('DOMContentLoaded', function () {
         return `${month}-${day}-${year}, ${hours}:${minutes} ${ampm}`;
     }
 
+    // Toggle custom department for Stock Out
+    const outDepartment = document.getElementById('outDepartment');
+    const outCustomDeptWrap = document.getElementById('outCustomDeptWrap');
+    const outCustomDept = document.getElementById('outCustomDept');
+    outDepartment?.addEventListener('change', function () {
+        if (this.value === 'Others') {
+            if (outCustomDeptWrap) outCustomDeptWrap.style.display = 'block';
+            if (outCustomDept) outCustomDept.required = true;
+        } else {
+            if (outCustomDeptWrap) outCustomDeptWrap.style.display = 'none';
+            if (outCustomDept) { outCustomDept.required = false; outCustomDept.value = ''; }
+        }
+    });
+
     // Make inventory item name and table rows clickable to open Price & Movement History
     function openItemHistory(itemId) {
         if (!itemId || !itemHistoryModal) return;

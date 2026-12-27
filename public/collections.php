@@ -7,6 +7,10 @@ require_once __DIR__ . '/../app/general_ledger.php';
 require_once __DIR__ . '/../app/notifications.php';
 require_once __DIR__ . '/../app/revenue_categories.php';
 
+$philippineTimezone = new DateTimeZone('Asia/Manila');
+$philippineNow = new DateTimeImmutable('now', $philippineTimezone);
+$philippineToday = $philippineNow->format('Y-m-d');
+
 $authUser = auth_require_login($pdo);
 $isBusinessAdmin = auth_is_designated_business_admin($pdo, $authUser);
 $isManager = auth_user_is_manager($authUser);
@@ -1702,33 +1706,7 @@ if (
             $pdo->beginTransaction();
 
             if ($currentReport === null) {
-                // Check if the current user already has an Open report for this date and shift to append to
-                $existingOpenReport = $pdo->prepare(
-                    "SELECT id FROM daily_sales_reports
-                     WHERE business_date = :business_date
-                       AND shift = :shift
-                       AND (created_by_user_id = :created_by_user_id
-                            OR prepared_by = :prepared_by_username
-                            OR prepared_by = :prepared_by_name)
-                       AND status = 'Open'
-                     LIMIT 1 FOR UPDATE"
-                );
-                $existingOpenReport->execute([
-                    ':business_date' => $businessDate,
-                    ':shift' => $shift,
-                    ':created_by_user_id' => (int)$authUser['id'],
-                    ':prepared_by_username' => $authUser['username'],
-                    ':prepared_by_name' => $authUser['name'],
-                ]);
-                $openReportId = $existingOpenReport->fetchColumn();
-
-                if ($openReportId) {
-                    $savedReportId = (int)$openReportId;
-                    if ($isBusinessAdmin) {
-                        $pdo->prepare("UPDATE daily_sales_reports SET status='Checked', checked_by=?, cash_received_by=?, cash_received_at=NOW() WHERE id=? AND status='Open'")
-                            ->execute(['Administrator (' . $authUser['name'] . ')', $authUser['name'], $savedReportId]);
-                    }
-                } elseif ($isBusinessAdmin) {
+                if ($isBusinessAdmin) {
                     $createReport = $pdo->prepare(
                         'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, checked_by, cash_received_by, cash_received_at, remarks, status)
                          VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, :checked_by, :cash_received_by, NOW(), NULL, :status)'
@@ -2046,7 +2024,7 @@ if (
 
 /*
 |--------------------------------------------------------------------------
-| SAVE SHIFT WITH FIRST TRANSACTION OR ADD TO AN OPEN REPORT
+| CREATE A DISTINCT SHIFT WITH ITS FIRST TRANSACTION
 |--------------------------------------------------------------------------
 */
 
@@ -2134,56 +2112,33 @@ if (
         try {
             $pdo->beginTransaction();
 
-            $existingOpenReport = $pdo->prepare(
-                "SELECT id FROM daily_sales_reports
-                 WHERE business_date = :business_date
-                   AND shift = :shift
-                   AND (created_by_user_id = :created_by_user_id
-                        OR prepared_by = :prepared_by_username
-                        OR prepared_by = :prepared_by_name)
-                   AND status = 'Open'
-                 LIMIT 1 FOR UPDATE"
-            );
-            $existingOpenReport->execute([
-                ':business_date' => $businessDate,
-                ':shift' => $shift,
-                ':created_by_user_id' => (int)$authUser['id'],
-                ':prepared_by_username' => $authUser['username'],
-                ':prepared_by_name' => $authUser['name'],
-            ]);
-            $existingReportId = $existingOpenReport->fetchColumn();
-
-            if ($existingReportId) {
-                $newReportId = (int)$existingReportId;
+            if ($isBusinessAdmin) {
+                $createReport = $pdo->prepare(
+                    'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, checked_by, cash_received_by, cash_received_at, remarks, status)
+                     VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, :checked_by, :cash_received_by, NOW(), NULL, :status)'
+                );
+                $createReport->execute([
+                    ':business_date' => $businessDate,
+                    ':shift' => $shift,
+                    ':prepared_by' => $authUser['username'],
+                    ':created_by_user_id' => (int)$authUser['id'],
+                    ':checked_by' => 'Administrator (' . $authUser['name'] . ')',
+                    ':cash_received_by' => $authUser['name'],
+                    ':status' => 'Checked'
+                ]);
             } else {
-                if ($isBusinessAdmin) {
-                    $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, checked_by, cash_received_by, cash_received_at, remarks, status)
-                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, :checked_by, :cash_received_by, NOW(), NULL, :status)'
-                    );
-                    $createReport->execute([
-                        ':business_date' => $businessDate,
-                        ':shift' => $shift,
-                        ':prepared_by' => $authUser['username'],
-                        ':created_by_user_id' => (int)$authUser['id'],
-                        ':checked_by' => 'Administrator (' . $authUser['name'] . ')',
-                        ':cash_received_by' => $authUser['name'],
-                        ':status' => 'Checked'
-                    ]);
-                } else {
-                    $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, remarks, status)
-                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, NULL, \'Open\')'
-                    );
-                    $createReport->execute([
-                        ':business_date' => $businessDate,
-                        ':shift' => $shift,
-                        ':prepared_by' => $authUser['username'],
-                        ':created_by_user_id' => (int)$authUser['id'],
-                    ]);
-                }
-                $newReportId = (int) $pdo->lastInsertId();
+                $createReport = $pdo->prepare(
+                    'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, remarks, status)
+                     VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, NULL, \'Open\')'
+                );
+                $createReport->execute([
+                    ':business_date' => $businessDate,
+                    ':shift' => $shift,
+                    ':prepared_by' => $authUser['username'],
+                    ':created_by_user_id' => (int)$authUser['id'],
+                ]);
             }
+            $newReportId = (int) $pdo->lastInsertId();
 
             $duplicateControl = $pdo->prepare(
                 'SELECT COUNT(*) FROM collections
@@ -2866,9 +2821,9 @@ foreach ($shiftReports as $report) {
     }
 }
 
-$defaultDate = $currentReport['business_date'] ?? date('Y-m-d');
+$defaultDate = $currentReport['business_date'] ?? $philippineToday;
 $selectedReportId = $reportId !== null ? (int) $reportId : 0;
-$registerDate = trim((string)($_GET['register_date'] ?? date('Y-m-d')));
+$registerDate = trim((string)($_GET['register_date'] ?? $philippineToday));
 $revenueChartRange = trim((string)($_GET['revenue_chart_range'] ?? 'this_month'));
 $revenueChartStart = trim((string)($_GET['revenue_chart_start'] ?? ''));
 $revenueChartEnd = trim((string)($_GET['revenue_chart_end'] ?? ''));
@@ -2881,7 +2836,7 @@ $activeCollectionView = $canViewCollections && (
 ) ? 'daily-register' : 'shift-reports';
 $registerError = '';
 $revenueChartError = '';
-$today = new DateTimeImmutable('today');
+$today = $philippineNow->setTime(0, 0);
 if (!in_array($revenueChartRange, ['today', 'this_week', 'this_month', 'custom_range'], true)) {
     $revenueChartError = 'Select a valid revenue chart date range.';
     $revenueChartRange = 'this_month';
@@ -2915,7 +2870,7 @@ $revenueChartCustomDatesValid = $revenueChartRange === 'custom_range'
     && $revenueChartEnd >= $revenueChartStart;
 if (!validDateValue($registerDate)) {
     $registerError = 'Select a valid date to view the Daily Collection Register.';
-    $registerDate = date('Y-m-d');
+    $registerDate = $philippineToday;
 }
 $revenueChartPeriod = trim((string)($_GET['revenue_chart_period'] ?? 'monthly'));
 if (!in_array($revenueChartPeriod, ['daily', 'monthly'], true)) {
@@ -3231,7 +3186,7 @@ if ($isRevenueChartsPartial) {
             <div class="filters report-list-filters">
                 <div class="filter-field">
                     <label for="reportDateFilter">Date</label>
-                    <input type="date" id="reportDateFilter">
+                    <input type="date" id="reportDateFilter" value="<?= escapeHtml($philippineToday) ?>">
                 </div>
                 <div class="filter-field">
                     <label for="reportShiftFilter">Shift</label>
@@ -3332,20 +3287,20 @@ if ($isRevenueChartsPartial) {
                     </tbody>
                 </table>
             </div>
-            <div class="pagination-bar" id="shiftPaginationBar" data-pagination-bar>
+            <div class="pagination-bar" id="shiftPaginationBar" data-pagination-bar="">
                 <div class="pagination-info" id="reportCount">
                     Showing <strong><?= count($shiftReports) > 0 ? '1' : '0' ?></strong><?= count($shiftReports) > 0 ? '&ndash;<strong>' . min(25, count($shiftReports)) . '</strong>' : '' ?> of <strong><?= number_format(count($shiftReports)) ?></strong> shift reports
                 </div>
                 <nav class="pagination-controls" id="reportPagination" aria-label="Shift report navigation"></nav>
-                <div class="pagination-size-form">
+                <form method="GET" action="collections.php" class="pagination-size-form">
                     <label for="shiftPerPageSelect">Rows per page:</label>
-                    <select id="shiftPerPageSelect" aria-label="Rows per page">
+                    <select id="shiftPerPageSelect" name="per_page" aria-label="Rows per page">
                         <option value="10">10</option>
                         <option value="25" selected>25</option>
                         <option value="50">50</option>
                         <option value="100">100</option>
                     </select>
-                </div>
+                </form>
             </div>
         </section>
 
@@ -3375,34 +3330,37 @@ if ($isRevenueChartsPartial) {
                 <div class="modal shift-detail-modal" id="shiftModal_<?= $id ?>" role="dialog" aria-modal="true" aria-labelledby="shiftModalTitle_<?= $id ?>" aria-hidden="true">
                     <div class="modal-dialog modal-wide">
                         <div class="modal-header">
-                            <div>
+                            <div class="shift-detail-heading">
                                 <h2 id="shiftModalTitle_<?= $id ?>" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 18px; font-weight: 700; color: var(--primary); margin: 0;"><?= pi_date($report['business_date']) ?> · <?= escapeHtml($report['shift']) ?> Shift Details</h2>
                             </div>
-                            <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+                            <div class="shift-detail-header-actions">
+                                <?php if ($displayReportStatus === 'Checked'): ?>
+                                    <span class="status-pill status-report-checked">Checked</span>
+                                <?php endif; ?>
+                                <button type="button" class="modal-close" data-close-modal aria-label="Close">×</button>
+                            </div>
                         </div>
                         <div class="modal-body">
-                            <?php if (!empty($report['remarks'])): ?>
-                                <div style="margin-bottom: 14px; padding: 10px 14px; background: #fffbeb; border: 1px solid #fef08a; border-radius: 8px; color: #92400e; font-size: 13px;">
-                                    <strong>Notes / Return Remarks:</strong>
-                                    <div style="white-space: pre-line; margin-top: 4px;"><?= escapeHtml($report['remarks']) ?></div>
+                            <?php if ($report['status'] === 'Returned for Correction' && trim((string)($report['remarks'] ?? '')) !== ''): ?>
+                                <div class="shift-return-note" role="note">
+                                    <strong>Return remarks</strong>
+                                    <div><?= escapeHtml($report['remarks']) ?></div>
                                 </div>
                             <?php endif; ?>
-                            <div style="margin-bottom: 14px; font-size: 12px; color: var(--muted);">
-                                Prepared by <?= escapeHtml((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? 'Unknown')) ?>
+                            <div class="shift-detail-meta" aria-label="Shift report activity">
+                                <span><strong>Prepared by</strong> <?= escapeHtml((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? 'Unknown')) ?></span>
                                 <?php if ($submittedByName !== ''): ?>
-                                    · Submitted by <?= escapeHtml($submittedByName) ?>
+                                    <span><strong>Submitted by</strong> <?= escapeHtml($submittedByName) ?></span>
                                 <?php endif; ?>
                                 <?php if (!empty($report['submitted_at'])): ?>
-                                    · Submitted <?= escapeHtml((string)$report['submitted_at']) ?>
+                                    <span><strong>Submitted</strong> <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['submitted_at'])) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime((string)$report['submitted_at']))) ?></time></span>
                                 <?php else: ?>
-                                    · Submission time not recorded
+                                    <span><strong>Submitted</strong> Time not recorded</span>
+                                <?php endif; ?>
+                                <?php if ($displayReportStatus === 'Checked' && !empty($report['verified_at'])): ?>
+                                    <span><strong>Verified</strong> <?= escapeHtml((string)($report['verified_by_name'] ?? $report['checked_by'] ?? 'Manager')) ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['verified_at'])) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime((string)$report['verified_at']))) ?></time></span>
                                 <?php endif; ?>
                             </div>
-                            <?php if ($report['status'] === 'Checked' && !empty($report['verified_at'])): ?>
-                                <div style="margin-bottom: 14px; font-size: 12px; color: var(--muted);">
-                                    Verified by <?= escapeHtml((string)($report['verified_by_name'] ?? $report['checked_by'] ?? 'Manager')) ?> on <?= escapeHtml((string)$report['verified_at']) ?>
-                                </div>
-                            <?php endif; ?>
 
                             <div class="shift-metrics-grid">
                                 <div class="shift-metric-card card-primary" style="padding: 12px 14px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 8px;">
@@ -3524,7 +3482,9 @@ if ($isRevenueChartsPartial) {
                             <?php endif; ?>
 
                             <!-- Verification and Action Bar (Below Transactions) -->
+                            <?php if ($displayReportStatus !== 'Checked' || ($report['status'] === 'Checked' && $isManager && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check') && empty($report['cash_received_at']))): ?>
                             <div class="shift-footer-actions">
+                                <?php if ($report['status'] === 'Returned for Correction' || in_array($report['status'], ['Submitted for Review', 'Submitted'], true)): ?>
                                 <div class="shift-footer-status">
                                     <?php if ($report['status'] === 'Returned for Correction'): ?>
                                         <span class="status-pill status-report-open" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Open</span>
@@ -3537,10 +3497,8 @@ if ($isRevenueChartsPartial) {
                                             <span style="font-size: 12px; color: var(--muted);">Cash receipt not recorded</span>
                                         <?php endif; ?>
                                     <?php endif; ?>
-                                    <?php if ($report['status'] === 'Checked'): ?>
-                                        <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Checked</span>
-                                    <?php endif; ?>
                                 </div>
+                                <?php endif; ?>
                                 <div class="shift-footer-controls">
                                     <?php if ($report['status'] === 'Open'): ?>
                                         <?php if (
@@ -3559,7 +3517,7 @@ if ($isRevenueChartsPartial) {
                                             && $isReportOwner
                                             && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')
                                         ): ?>
-                                            <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml(($wasReturnedToStaff ? 'Resubmit' : 'Submit') . ' this ' . (string)$report['shift'] . ' Shift Summary with ' . formatAmount($totals['cash_amount']) . ' cash for Manager review?') ?>">
+                                            <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml(($wasReturnedToStaff ? 'Resubmit' : 'Submit') . ' this ' . (string)$report['shift'] . ' Shift Summary with ' . formatAmount($totals['amount']) . ' total collected (' . formatAmount($totals['cash_amount']) . ' cash, ' . formatAmount($totals['card_amount']) . ' card, ' . formatAmount($totals['online_amount']) . ' online) for Manager review?') ?>">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                                 <input type="hidden" name="action" value="submit_shift">
                                                 <input type="hidden" name="report_id" value="<?= $id ?>">
@@ -3615,6 +3573,7 @@ if ($isRevenueChartsPartial) {
                                         $report['status'] === 'Checked'
                                         && $isManager
                                         && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
+                                        && empty($report['cash_received_at'])
                                     ): ?>
                                         <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml('Record receipt of ' . formatAmount($totals['cash_amount']) . ' cash for this previously reviewed shift?') ?>">
                                             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
@@ -3625,6 +3584,7 @@ if ($isRevenueChartsPartial) {
                                     <?php endif; ?>
                                 </div>
                             </div>
+                            <?php endif; ?>
                         </div>
                     </div>
                 </div>
@@ -4528,8 +4488,8 @@ if ($isRevenueChartsPartial) {
 
 <?php if ($actionSuccessModal): ?>
 <div class="modal show feedback-modal" id="feedbackSuccessModal" role="dialog" aria-modal="true"
-    data-auto-dismiss-ms="500" data-dismiss-fade-ms="500">
-    <div class="modal-dialog" style="max-width: 440px; text-align: center; padding: 28px 24px; border-radius: 14px; background: #fff; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1);">
+    data-auto-dismiss-ms="3000" data-dismiss-fade-ms="600">
+    <div class="modal-dialog" style="max-width: 520px; text-align: center; padding: 32px 28px; border-radius: 14px; background: #fff; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1);">
         <div style="width: 58px; height: 58px; border-radius: 50%; background: <?= $actionSuccessModal['bg'] ?>; color: <?= $actionSuccessModal['color'] ?>; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 28px; font-weight: 700;">
             <?= $actionSuccessModal['icon'] ?>
         </div>
@@ -4555,6 +4515,6 @@ if ($isRevenueChartsPartial) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261226_standard01"></script>
-<script src="js/collections.js?v=20261226_report10" defer></script>
+<script src="js/collections.js?v=<?= filemtime(__DIR__ . '/js/collections.js') ?>" defer></script>
 </body>
 </html>
