@@ -121,15 +121,14 @@ if ($isPaymentReferenceCheckRequest) {
         $referenceType = trim((string)($_GET['reference_type'] ?? ''));
         if ($referenceType === 'check') {
             $bankName = trim((string)($_GET['bank_name'] ?? ''));
-            $bankAccount = trim((string)($_GET['bank_account_number'] ?? ''));
             $checkNumber = trim((string)($_GET['check_number'] ?? ''));
-            if ($bankName === '' || strlen($bankName) > 80 || $bankAccount === '' || strlen($bankAccount) > 80 || $checkNumber === '' || strlen($checkNumber) > 80) {
+            if ($bankName === '' || strlen($bankName) > 80 || $checkNumber === '' || strlen($checkNumber) > 80) {
                 http_response_code(400);
-                echo json_encode(['error' => 'Enter the bank, bank account number, and check number.']);
+                echo json_encode(['error' => 'Enter the bank and check number.']);
                 exit;
             }
-            $duplicate = $pdo->prepare('SELECT 1 FROM expenses WHERE bank_name=? AND bank_account_number=? AND check_number=? LIMIT 1');
-            $duplicate->execute([$bankName, $bankAccount, $checkNumber]);
+            $duplicate = $pdo->prepare('SELECT 1 FROM expenses WHERE bank_name=? AND check_number=? LIMIT 1');
+            $duplicate->execute([$bankName, $checkNumber]);
         } elseif ($referenceType === 'maya') {
             $paymentReference = trim((string)($_GET['payment_reference_number'] ?? ''));
             if ($paymentReference === '' || strlen($paymentReference) > 100) {
@@ -183,7 +182,7 @@ try {
             $bankChoice = trim((string)($_POST['bank_name'] ?? ''));
             $otherBankName = trim((string)($_POST['other_bank_name'] ?? ''));
             $bankName = '';
-            $bankAccount = trim((string)($_POST['bank_account_number'] ?? ''));
+            $bankAccount = '';
             $checkNumber = trim((string)($_POST['check_number'] ?? ''));
             $voucherReferenceNonce = trim((string)($_POST['voucher_reference_nonce'] ?? ''));
             $description = trim((string)($_POST['description'] ?? ''));
@@ -221,13 +220,13 @@ try {
                     $checkNumber = '';
                 } else {
                     $method = 'Check';
-                    if ($bankAccount === '' || $checkNumber === '') {
-                        throw new RuntimeException('Check payments require a bank account number and check number.');
+                    if ($checkNumber === '') {
+                        throw new RuntimeException('Check payments require a check number.');
                     }
-                    $duplicateCheck = $pdo->prepare('SELECT id FROM expenses WHERE bank_name=? AND bank_account_number=? AND check_number=? LIMIT 1');
-                    $duplicateCheck->execute([$bankName, $bankAccount, $checkNumber]);
+                    $duplicateCheck = $pdo->prepare('SELECT id FROM expenses WHERE bank_name=? AND check_number=? LIMIT 1');
+                    $duplicateCheck->execute([$bankName, $checkNumber]);
                     if ($duplicateCheck->fetchColumn() !== false) {
-                        throw new RuntimeException('This check number was already used for this bank account.');
+                        throw new RuntimeException('This check number was already used for this bank.');
                     }
                 }
             }
@@ -566,7 +565,7 @@ try {
 }
 $allCategories=array_merge($opexCategories,$cosCategories);
 ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=20261124_01"></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
 <div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
 <div class="print-header" style="display: none;">
     <div class="print-brand">
@@ -594,7 +593,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
     <div class="table-wrap">
         <table class="data-table">
-            <thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
+            <thead><tr><th>Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
             <tbody>
             <?php if (!$expenses): ?>
                 <tr><td colspan="11" class="empty-state">No records match these filters.</td></tr>
@@ -658,16 +657,15 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <label id="referenceNumberLabel" style="display:none;">Reference Number<input name="reference_number" id="referenceNumber" maxlength="100" placeholder="Generated automatically" readonly><small id="voucherReferenceMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label id="bankNameLabel" style="display:none;"><span class="expense-required-label">Bank Name<span style="color:#b91c1c;"> *</span></span><select name="bank_name" id="bankName"><option value="">Choose bank</option><option value="Security Bank">Security Bank</option><option value="Maya">Maya</option><option value="Others">Others</option></select></label>
 <label id="otherBankNameLabel" style="display:none;"><span class="expense-required-label">Bank or Financial Institution Name<span style="color:#b91c1c;"> *</span></span><input name="other_bank_name" id="otherBankName" maxlength="80" placeholder="Enter bank or institution name"></label>
-<label id="bankAccountLabel" style="display:none;"><span class="expense-required-label">Bank Account Number<span style="color:#b91c1c;"> *</span></span><input name="bank_account_number" id="bankAccountNumber" maxlength="80" placeholder="Enter bank account number"></label>
 <label id="checkNumberLabel" style="display:none;"><span class="expense-required-label">Check Number<span style="color:#b91c1c;"> *</span></span><input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
 </div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
-<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal>&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" required autocomplete="current-password" placeholder="Enter Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-danger">Confirm Void</button></div></form></div></div><?php endif ?>
+<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" required autocomplete="current-password" placeholder="Enter Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
 <div class="modal" id="expenseReportsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
             <div><h2>Expenses &amp; COS Reports</h2><p>Export or print based on the currently selected date range and table filters.</p></div>
-            <button type="button" class="modal-close" data-close-modal>&times;</button>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
         <div class="modal-body">
             <div class="report-summary">
@@ -695,7 +693,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
             </div>
             <div class="table-wrap expenses-report-preview">
                 <table class="data-table">
-                    <thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment / Status</th><th class="numeric">Amount</th></tr></thead>
+                    <thead><tr><th>Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment / Status</th><th class="numeric">Amount</th></tr></thead>
                     <tbody>
                     <?php if(!$reportExpenses): ?>
                         <tr><td colspan="8" class="empty-state">No records to preview.</td></tr>
@@ -721,7 +719,6 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                 </table>
             </div>
         </div>
-        <div class="modal-footer"><button class="btn btn-secondary" data-close-modal type="button">Close</button></div>
     </div>
 </div>
 <script>window.expenseCategories=<?=json_encode($categories,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT)?>;</script><script src="js/plain_report_print.js?v=20261227_standard01"></script><script src="js/report_export_menu.js?v=<?= filemtime(__DIR__ . '/js/report_export_menu.js') ?>" defer></script><script src="js/expenses.js?v=<?= filemtime(__DIR__ . '/js/expenses.js') ?>" defer></script></body></html>

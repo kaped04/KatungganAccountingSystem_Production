@@ -9,6 +9,7 @@ input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
+
 input[type="number"] {
   appearance: textfield;
   -moz-appearance: textfield;
@@ -923,13 +924,60 @@ body.purchases-page .modal-footer .btn,
   overflow-wrap: anywhere !important;
 }
 
+#poTable th.col-submitted-by,
+#poTable td.col-submitted-by {
+  text-align: center !important;
+  vertical-align: middle !important;
+}
+
 #poTable .status-pill {
-  font-size: 11px !important;
-  padding: 3px 9px !important;
-  font-weight: 600 !important;
-  border-radius: 12px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 4px 9px !important;
+  border: 1px solid transparent !important;
+  border-radius: 20px !important;
+  font-family: inherit !important;
+  font-size: 10px !important;
+  font-weight: 500 !important;
+  line-height: 1.3 !important;
+  text-align: center !important;
   white-space: normal !important;
-  display: inline-block !important;
+  vertical-align: middle !important;
+}
+
+/* Match the Collections status palette while keeping purchase status labels. */
+#poTable .status-pill.status-draft,
+#poTable .status-pill.status-closed {
+  color: #475467 !important;
+  background: #f0f2f5 !important;
+  border-color: transparent !important;
+}
+
+#poTable .status-pill.status-pending-approval,
+#poTable .status-pill.status-partially-received {
+  color: #854d0e !important;
+  background: #fefce8 !important;
+  border-color: #fde68a !important;
+}
+
+#poTable .status-pill.status-approved,
+#poTable .status-pill.status-ordered {
+  color: var(--primary) !important;
+  background: var(--primary-light) !important;
+  border-color: #dbe7f5 !important;
+}
+
+#poTable .status-pill.status-fully-received {
+  color: var(--success) !important;
+  background: var(--success-bg) !important;
+  border-color: #c8efd7 !important;
+}
+
+#poTable .status-pill.status-rejected {
+  color: var(--danger) !important;
+  background: var(--danger-bg) !important;
+  border-color: #ffd4cf !important;
 }
 
 /* Actions Column: Guaranteed Single Horizontal Row */
@@ -942,7 +990,8 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable td.col-actions {
-  text-align: right !important;
+  text-align: center !important;
+  vertical-align: middle !important;
 }
 
 #poTable .table-actions,
@@ -951,10 +1000,11 @@ body.purchases-page .modal-footer .btn,
   flex-direction: row !important;
   flex-wrap: nowrap !important;
   align-items: center !important;
-  justify-content: flex-end !important;
+  justify-content: center !important;
   gap: 5px !important;
   white-space: nowrap !important;
-  min-width: 0 !important;
+  width: 100% !important;
+  min-width: 100% !important;
   min-height: 30px !important;
 }
 
@@ -2325,4 +2375,229 @@ body.purchases-page .summary-card .summary-note {
       white-space: normal;
     }
   }
+}
+
+/* Create PO line items follow the compact Collections entry-row styling. */
+#createPoModal #poItemsTable {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+#createPoModal #poItemsTable thead th {
+  text-align: left;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  padding: 10px !important;
+  background: #f8fafc !important;
+}
+
+#createPoModal #poItemsTable thead th:nth-child(1) { width: 48% !important; }
+#createPoModal #poItemsTable thead th:nth-child(2) { width: 18% !important; }
+#createPoModal #poItemsTable thead th:nth-child(3) { width: 26% !important; }
+#createPoModal #poItemsTable thead th:nth-child(4) { width: 8% !important; }
+
+#createPoModal #poItemsTable tbody td {
+  padding: 8px 10px !important;
+  vertical-align: middle !important;
+}
+
+#createPoModal #poItemsTable .po-item-search,
+#createPoModal #poItemsTable .item-unit,
+#createPoModal #poItemsTable .item-qty {
+  height: 42px !important;
+  min-height: 42px !important;
+  border-radius: 6px !important;
+  font-family: inherit !important;
+  font-size: 13px !important;
+  line-height: 1.4 !important;
+}
+
+#createPoModal #poItemsTable .po-item-search-controls {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+#createPoModal #poItemsTable .po-item-search {
+  min-width: 0;
+  padding: 9px 11px !important;
+}
+
+#createPoModal #poItemsTable .po-item-clear-btn {
+  flex: 0 0 32px;
+  height: 42px !important;
+  border-radius: 6px;
+}
+
+#createPoModal #poItemsTable .item-unit {
+  padding: 9px 10px !important;
+  text-align: center;
+}
+
+#createPoModal #poItemsTable .item-qty {
+  padding: 9px 11px !important;
+  text-align: right;
+}
+
+#createPoModal #poItemsTable td:last-child {
+  text-align: center !important;
+}
+
+#createPoModal #poItemsTable .btn-remove-row {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 6px;
+  background: #f1f5f9 !important;
+  color: #64748b !important;
+  font-size: 18px !important;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+#createPoModal #poItemsTable .btn-remove-row:hover:not(:disabled) {
+  border-color: #fca5a5 !important;
+  background: #fee2e2 !important;
+  color: #dc2626 !important;
+}
+
+#createPoModal #poItemsTable .btn-remove-row:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+#createPoModal #addPoItemRowBtn {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px !important;
+  border: 1.5px dashed #93c5fd !important;
+  border-radius: 6px !important;
+  background: #f8fafc !important;
+  color: var(--primary) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+}
+
+#createPoModal #addPoItemRowBtn:hover {
+  border-color: var(--primary) !important;
+  background: #eff6ff !important;
+}
+
+#poTable th.col-actions {
+  text-align: center !important;
+  padding-left: 10px !important;
+}
+
+#btnPrintPendingItems {
+  width: 38px;
+  min-width: 38px;
+  padding: 0;
+}
+
+#btnPrintPendingItems svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 640px) {
+  #createPoModal .modal-body > .table-wrap {
+    overflow-x: hidden !important;
+  }
+
+  #createPoModal #poItemsTable {
+    min-width: 0 !important;
+  }
+
+  #createPoModal #poItemsTable thead {
+    display: none;
+  }
+
+  #createPoModal #poItemsTable tbody,
+  #createPoModal #poItemsTable .po-item-row {
+    display: block;
+    width: 100%;
+  }
+
+  #createPoModal #poItemsTable .po-item-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px;
+    gap: 7px;
+    align-items: end;
+    padding: 10px;
+    border-bottom: 1px solid #edf1f7;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td {
+    display: block;
+    min-width: 0;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(1) {
+    position: relative;
+    padding-top: 17px !important;
+    grid-column: 1 / -1;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(4) {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(3) {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(1)::before,
+  #createPoModal #poItemsTable .po-item-row td:nth-child(2)::before,
+  #createPoModal #poItemsTable .po-item-row td:nth-child(3)::before {
+    display: block;
+    margin: 0 0 4px;
+    color: #475569;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  #createPoModal #poItemsTable .po-item-row td:nth-child(1)::before { content: "Product Name *"; }
+  #createPoModal #poItemsTable .po-item-row td:nth-child(2)::before { content: "Unit"; }
+  #createPoModal #poItemsTable .po-item-row td:nth-child(3)::before { content: "Qty Ordered (Optional)"; }
+
+  #createPoModal .modal-footer {
+    display: flex;
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 420px) {
+  #createPoModal .modal-footer {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+#createPoModal #poNumberField {
+  cursor: default !important;
 }

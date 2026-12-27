@@ -3934,6 +3934,7 @@ if ($isRevenueChartsPartial) {
                 <?php endif; ?>
                 <div>
                     <h2><?= $isBusinessAdmin ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
+                    <p>Enter revenue and collection details for the selected date.</p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>

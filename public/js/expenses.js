@@ -25,9 +25,7 @@ document.addEventListener('DOMContentLoaded',function(){
  const bankNameLabel=document.getElementById('bankNameLabel');
  const otherBankNameLabel=document.getElementById('otherBankNameLabel');
  const otherBankName=document.getElementById('otherBankName');
- const bankAccountLabel=document.getElementById('bankAccountLabel');
  const checkNumberLabel=document.getElementById('checkNumberLabel');
- const bankAccountNumber=document.getElementById('bankAccountNumber');
  const checkNumber=document.getElementById('checkNumber');
  let voucherReferenceRequest=0;
  let paymentReferenceRequest=0;
@@ -52,13 +50,10 @@ document.addEventListener('DOMContentLoaded',function(){
   if(voucherDateText)voucherDateText.textContent=requiresCheckDetails?'Check Date':'Voucher Date';
   if(voucherDate){voucherDate.required=requiresDate;if(!requiresDate)voucherDate.value='';}
   if(bankNameLabel)bankNameLabel.style.display=isCheckVoucher?'grid':'none';
-  if(bankAccountLabel)bankAccountLabel.style.display=requiresCheckDetails?'grid':'none';
   if(checkNumberLabel)checkNumberLabel.style.display=requiresCheckDetails?'grid':'none';
   if(bankName)bankName.required=isCheckVoucher;
-  if(bankAccountNumber)bankAccountNumber.required=requiresCheckDetails;
   if(checkNumber)checkNumber.required=requiresCheckDetails;
   if(!requiresCheckDetails){
-   if(bankAccountNumber){bankAccountNumber.value='';bankAccountNumber.setCustomValidity('');}
    if(checkNumber){checkNumber.value='';checkNumber.setCustomValidity('');}
    if(checkDuplicateValidationMessage){checkDuplicateValidationMessage.hidden=true;checkDuplicateValidationMessage.textContent='';}
   }
@@ -93,11 +88,10 @@ document.addEventListener('DOMContentLoaded',function(){
    params=new URLSearchParams({action:'validate_payment_reference',reference_type:'maya',payment_reference_number:reference});
    target=mayaTransactionReference;messageNode=mayaReferenceValidationMessage;
   }else if(type==='Check Voucher'&&bankName?.value&&bankName.value!=='Maya'){
-   const account=bankAccountNumber?.value.trim()||'';
    const number=checkNumber?.value.trim()||'';
    const bank=bankName.value==='Others'?(otherBankName?.value.trim()||''):bankName.value;
-   if(!bank||!account||!number){if(checkDuplicateValidationMessage){checkDuplicateValidationMessage.hidden=true;checkDuplicateValidationMessage.textContent='';}return;}
-   params=new URLSearchParams({action:'validate_payment_reference',reference_type:'check',bank_name:bank,bank_account_number:account,check_number:number});
+   if(!bank||!number){if(checkDuplicateValidationMessage){checkDuplicateValidationMessage.hidden=true;checkDuplicateValidationMessage.textContent='';}return;}
+   params=new URLSearchParams({action:'validate_payment_reference',reference_type:'check',bank_name:bank,check_number:number});
    target=checkNumber;messageNode=checkDuplicateValidationMessage;
   }else return;
   paymentReferenceTimer=setTimeout(()=>{
@@ -157,7 +151,7 @@ document.addEventListener('DOMContentLoaded',function(){
  }
  paymentMethod?.addEventListener('change',updateVoucherFields);
  bankName?.addEventListener('change',()=>{updateConditionalPaymentFields();clearPaymentReferenceValidation();schedulePaymentReferenceValidation();});
- [bankAccountNumber,checkNumber,otherBankName,mayaTransactionReference].forEach(input=>{
+ [checkNumber,otherBankName,mayaTransactionReference].forEach(input=>{
   input?.addEventListener('input',schedulePaymentReferenceValidation);
   input?.addEventListener('change',schedulePaymentReferenceValidation);
  });

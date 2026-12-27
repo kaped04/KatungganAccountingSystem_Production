@@ -1545,11 +1545,13 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" aria-label="Print Purchase Order checklist" title="Print pending purchase orders">
+                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" aria-label="Print Purchase Order" title="Print Purchase Order">
                     <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
-                        <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3"></path>
+                        <path d="M6 9V3h12v6"></path>
+                        <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                        <path d="M6 14h12v7H6z"></path>
+                        <path d="M18 12h.01"></path>
                     </svg>
-                    <span id="printPendingItemsLabel">Print PO</span>
                 </button>
                 <?php if ($canCreatePo): ?>
                     <button type="button" class="btn btn-primary" id="openNewPoModal" data-open-modal="createPoModal">+ New PO</button>
@@ -1768,9 +1770,8 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             </div>
 
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button type="submit" class="btn btn-primary" id="btnSubmitPo">
-                    Create Purchase Order
+                    Create PO
                 </button>
             </div>
         </form>
