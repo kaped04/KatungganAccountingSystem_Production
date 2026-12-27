@@ -215,8 +215,6 @@ $successMessage = '';
 $errorMessage = '';
 $collections = [];
 $shiftReports = [];
-$myShiftReports = [];
-$otherShiftReports = [];
 $transactionsByReport = [];
 $unlinkedCollections = [];
 $customCategories = [];
@@ -2598,7 +2596,7 @@ $openAddModal = $openAddModal || (
 */
 
 try {
-    $reportListSql = 'SELECT r.id, r.business_date, r.shift, r.prepared_by, r.created_by_user_id, r.created_at,
+    $reportListSql = 'SELECT r.id, r.business_date, r.shift, r.prepared_by, r.created_by_user_id,
                              COALESCE(
                                  (SELECT encoder.full_name FROM app_users encoder WHERE encoder.id = r.created_by_user_id LIMIT 1),
                                  (SELECT encoder.full_name FROM app_users encoder WHERE encoder.username = r.prepared_by OR encoder.full_name = r.prepared_by LIMIT 1),
@@ -2688,7 +2686,7 @@ try {
                                LIMIT 1) AS returned_at,
                              r.cash_received_by, r.cash_received_at, r.cash_handover_amount, r.remarks, r.status
                       FROM daily_sales_reports r';
-    $reportListOrder = ' ORDER BY r.created_at DESC, r.id DESC';
+    $reportListOrder = ' ORDER BY r.business_date DESC, COALESCE(r.submitted_at, r.created_at) DESC, r.created_at DESC, r.id DESC';
     $reportVisibility = shiftReportVisibilityFilter($authUser, $isBusinessAdmin);
     if ($reportVisibility['sql'] !== '') {
         $reportListStatement = $pdo->prepare($reportListSql . ' WHERE ' . $reportVisibility['sql'] . $reportListOrder);
@@ -2697,31 +2695,6 @@ try {
         $reportListStatement = $pdo->query($reportListSql . $reportListOrder);
     }
     $shiftReports = $reportListStatement->fetchAll(PDO::FETCH_ASSOC);
-    $myShiftReports = array_values(array_filter(
-        $shiftReports,
-        static fn(array $report): bool => shiftReportIsOwnedByUser($report, $authUser)
-    ));
-    $otherShiftReports = array_values(array_filter(
-        $shiftReports,
-        static fn(array $report): bool => !shiftReportIsOwnedByUser($report, $authUser)
-    ));
-    $shiftStatusPriority = [
-        'Returned for Correction' => 0,
-        'Submitted for Review' => 1,
-        'Submitted' => 1,
-        'Open' => 2,
-        'Checked' => 3,
-        'Cash Received' => 3,
-    ];
-    usort($myShiftReports, static function (array $left, array $right) use ($shiftStatusPriority): int {
-        $leftPriority = $shiftStatusPriority[$left['status']] ?? 4;
-        $rightPriority = $shiftStatusPriority[$right['status']] ?? 4;
-        if ($leftPriority !== $rightPriority) {
-            return $leftPriority <=> $rightPriority;
-        }
-        return [(string)($right['created_at'] ?? ''), (int)$right['id']]
-            <=> [(string)($left['created_at'] ?? ''), (int)$left['id']];
-    });
 
     $collectionsSql = "SELECT
             c.id,
@@ -3235,59 +3208,6 @@ if ($isRevenueChartsPartial) {
         <section class="panel report-panel" id="shiftReportsPanel" role="tabpanel" aria-labelledby="shiftReportsTab"
             data-collection-tab-panel="shift-reports" aria-hidden="<?= $activeCollectionView === 'shift-reports' ? 'false' : 'true' ?>"
             <?= $activeCollectionView === 'shift-reports' ? '' : 'hidden' ?>>
-            <section class="my-shift-reports" aria-labelledby="myShiftReportsTitle">
-                <div class="my-shift-reports-heading">
-                    <div>
-                        <h2 id="myShiftReportsTitle">My Shift Reports</h2>
-                        <p>Your reports, with returned and pending items first.</p>
-                    </div>
-                    <div class="my-shift-reports-controls" aria-label="My shift reports navigation">
-                        <button type="button" class="my-shift-reports-arrow" id="myShiftReportsPrevious" aria-label="Previous shift reports" hidden>&lsaquo;</button>
-                        <button type="button" class="my-shift-reports-arrow" id="myShiftReportsNext" aria-label="Next shift reports" hidden>&rsaquo;</button>
-                    </div>
-                </div>
-                <?php if (!$myShiftReports): ?>
-                    <p class="my-shift-reports-empty">You have no shift reports yet.</p>
-                <?php else: ?>
-                    <div class="my-shift-reports-track" id="myShiftReportsTrack" tabindex="0" aria-label="Your shift reports">
-                        <?php foreach ($myShiftReports as $myReport): ?>
-                            <?php
-                            $myReportId = (int)$myReport['id'];
-                            $myReportStatus = displayShiftReportStatus((string)$myReport['status'], (string)$authUser['role']);
-                            $myReportStatusClass = match($myReportStatus) {
-                                'Submitted' => 'status-report-submitted',
-                                'Checked' => 'status-report-checked',
-                                'Returned' => 'status-report-returned',
-                                default => 'status-report-open'
-                            };
-                            $myReportSubmittedAt = trim((string)($myReport['submitted_at'] ?? ''));
-                            ?>
-                            <article class="my-shift-report-card" data-my-shift-report-id="<?= $myReportId ?>" data-date="<?= escapeHtml((string)$myReport['business_date']) ?>" data-shift="<?= escapeHtml((string)$myReport['shift']) ?>">
-                                <div class="my-shift-report-card-top">
-                                    <div>
-                                        <div class="my-shift-report-date"><?= pi_date($myReport['business_date']) ?></div>
-                                        <div class="my-shift-report-shift"><?= escapeHtml((string)$myReport['shift']) ?> Shift</div>
-                                    </div>
-                                    <span class="status-pill <?= $myReportStatusClass ?>"><?= escapeHtml($myReportStatus) ?></span>
-                                </div>
-                                <div class="my-shift-report-total-label">Total collected</div>
-                                <div class="my-shift-report-total"><?= formatAmount($reportTotals[$myReportId]['amount'] ?? 0) ?></div>
-                                <div class="my-shift-report-submitted">
-                                    <span>Submitted</span>
-                                    <?php if ($myReportSubmittedAt !== ''): ?>
-                                        <time datetime="<?= escapeHtml(str_replace(' ', 'T', $myReportSubmittedAt)) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime($myReportSubmittedAt))) ?></time>
-                                    <?php else: ?>
-                                        <span>Not submitted</span>
-                                    <?php endif; ?>
-                                </div>
-                                <button type="button" class="btn btn-secondary btn-sm my-shift-report-view" data-open-shift-modal="<?= $myReportId ?>">View details</button>
-                            </article>
-                        <?php endforeach; ?>
-                    </div>
-                <?php endif; ?>
-            </section>
-
-            <div class="other-shift-reports-heading"><h2>Other Users' Shift Reports</h2></div>
             <div class="filters report-list-filters">
                 <div class="filter-field">
                     <label for="reportDateFilter">Date</label>
@@ -3338,10 +3258,10 @@ if ($isRevenueChartsPartial) {
                         </tr>
                     </thead>
                     <tbody id="shiftReportsBody">
-                        <?php if (!$otherShiftReports): ?>
-                            <tr class="empty-row"><td colspan="9" class="empty-state">No other users' shift reports found.</td></tr>
+                        <?php if (!$shiftReports): ?>
+                            <tr class="empty-row"><td colspan="9" class="empty-state">No shift reports found.</td></tr>
                         <?php else: ?>
-                            <?php foreach ($otherShiftReports as $report): ?>
+                            <?php foreach ($shiftReports as $report): ?>
                                 <?php
                                 $id = (int) $report['id'];
                                 $totals = $reportTotals[$id];
@@ -3409,7 +3329,7 @@ if ($isRevenueChartsPartial) {
             </div>
             <div class="pagination-bar" id="shiftPaginationBar" data-pagination-bar="">
                 <div class="pagination-info" id="reportCount">
-                    Showing <strong><?= count($otherShiftReports) > 0 ? '1' : '0' ?></strong><?= count($otherShiftReports) > 0 ? '&ndash;<strong>' . min(25, count($otherShiftReports)) . '</strong>' : '' ?> of <strong><?= number_format(count($otherShiftReports)) ?></strong> other users' shift reports
+                    Showing <strong><?= count($shiftReports) > 0 ? '1' : '0' ?></strong><?= count($shiftReports) > 0 ? '&ndash;<strong>' . min(25, count($shiftReports)) . '</strong>' : '' ?> of <strong><?= number_format(count($shiftReports)) ?></strong> shift reports
                 </div>
                 <nav class="pagination-controls" id="reportPagination" aria-label="Shift report navigation"></nav>
                 <form method="GET" action="collections.php" class="pagination-size-form">

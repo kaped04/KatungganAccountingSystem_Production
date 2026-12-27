@@ -10,9 +10,7 @@ document.addEventListener("DOMContentLoaded", function () {
   );
   const businessDate = document.getElementById("business_date");
   const shiftSelect = document.getElementById("shift");
-  const reportRows = Array.from(
-    document.querySelectorAll("#shiftReportsBody [data-report-row]"),
-  );
+  const reportRows = Array.from(document.querySelectorAll("[data-report-row]"));
   const saveReportButton = form?.querySelector('button[type="submit"]');
 
   // Single Control Number elements
@@ -2256,58 +2254,8 @@ document.addEventListener("DOMContentLoaded", function () {
   const reportsBody = document.getElementById("shiftReportsBody");
   const reportPagination = document.getElementById("reportPagination");
   const shiftPerPageSelect = document.getElementById("shiftPerPageSelect");
-  const myShiftReportsTrack = document.getElementById("myShiftReportsTrack");
-  const myShiftReportCards = Array.from(
-    document.querySelectorAll("[data-my-shift-report-id]"),
-  );
-  const myShiftReportsPrevious = document.getElementById(
-    "myShiftReportsPrevious",
-  );
-  const myShiftReportsNext = document.getElementById("myShiftReportsNext");
   let currentShiftPage = 1;
   let shiftPageSize = 25;
-
-  function updateMyShiftReportsControls() {
-    if (!myShiftReportsTrack) return;
-    const canScroll =
-      myShiftReportsTrack.scrollWidth > myShiftReportsTrack.clientWidth + 2;
-    const atStart = myShiftReportsTrack.scrollLeft <= 2;
-    const atEnd =
-      myShiftReportsTrack.scrollLeft + myShiftReportsTrack.clientWidth >=
-      myShiftReportsTrack.scrollWidth - 2;
-    if (myShiftReportsPrevious) {
-      myShiftReportsPrevious.hidden = !canScroll || atStart;
-    }
-    if (myShiftReportsNext) {
-      myShiftReportsNext.hidden = !canScroll || atEnd;
-    }
-  }
-
-  function scrollMyShiftReports(direction) {
-    if (!myShiftReportsTrack) return;
-    const firstCard = myShiftReportsTrack.querySelector(
-      ".my-shift-report-card",
-    );
-    const distance = firstCard
-      ? firstCard.getBoundingClientRect().width + 12
-      : myShiftReportsTrack.clientWidth * 0.8;
-    myShiftReportsTrack.scrollBy({
-      left: direction * distance,
-      behavior: "smooth",
-    });
-  }
-
-  myShiftReportsPrevious?.addEventListener("click", function () {
-    scrollMyShiftReports(-1);
-  });
-  myShiftReportsNext?.addEventListener("click", function () {
-    scrollMyShiftReports(1);
-  });
-  myShiftReportsTrack?.addEventListener("scroll", updateMyShiftReportsControls, {
-    passive: true,
-  });
-  window.addEventListener("resize", updateMyShiftReportsControls);
-  updateMyShiftReportsControls();
 
   function getPhilippineDateValue() {
     const parts = new Intl.DateTimeFormat("en", {
@@ -2574,29 +2522,6 @@ document.addEventListener("DOMContentLoaded", function () {
           targetReportRow.classList.remove("shift-report-notification-focus");
         }, 9000);
       });
-    } else {
-      const targetMyShiftReport = myShiftReportCards.find(function (card) {
-        return card.dataset.myShiftReportId === String(focusShiftReportId);
-      });
-      if (targetMyShiftReport && myShiftReportsTrack) {
-        const cardLeft = targetMyShiftReport.offsetLeft;
-        const cardWidth = targetMyShiftReport.offsetWidth;
-        myShiftReportsTrack.scrollTo({
-          left: Math.max(
-            0,
-            cardLeft - (myShiftReportsTrack.clientWidth - cardWidth) / 2,
-          ),
-          behavior: "smooth",
-        });
-        window.requestAnimationFrame(function () {
-          targetMyShiftReport.classList.add("shift-report-notification-focus");
-          window.setTimeout(function () {
-            targetMyShiftReport.classList.remove(
-              "shift-report-notification-focus",
-            );
-          }, 9000);
-        });
-      }
     }
   }
 
