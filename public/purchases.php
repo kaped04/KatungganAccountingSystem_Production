@@ -1608,13 +1608,14 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <th class="col-product">Item</th>
                             <th class="col-items-count">Item Quantity</th>
                             <th class="col-status">Status</th>
+                            <th class="col-submitted-by">Submitted By</th>
                             <th class="col-actions">Action</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($pagedPurchaseOrders)): ?>
                             <tr>
-                                <td colspan="7" class="empty-state">
+                                <td colspan="8" class="empty-state">
                                     <?php if ($search !== ''): ?>
                                         No purchase orders match &ldquo;<?= pi_h($search) ?>&rdquo; in the selected status tab.
                                     <?php else: ?>
@@ -1662,6 +1663,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                             <?= pi_h($status) ?>
                                         </span>
                                     </td>
+                                    <td class="col-submitted-by"><?= pi_h((string)($po['created_by'] ?? '—')) ?></td>
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="table-actions">
                                             <?php 

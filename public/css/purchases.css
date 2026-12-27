@@ -803,7 +803,7 @@ body.purchases-page .modal-footer .btn,
 
 #poTable {
   width: 100% !important;
-  min-width: 1000px !important;
+  min-width: 1120px !important;
   table-layout: fixed !important;
   border-collapse: collapse !important;
   white-space: normal !important;
@@ -827,7 +827,7 @@ body.purchases-page .modal-footer .btn,
 
 /* Balanced Column Widths & Content Styling */
 #poTable .col-po-no {
-  width: 12% !important;
+  width: 11% !important;
   min-width: 0 !important;
 }
 
@@ -845,7 +845,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-date {
-  width: 12% !important;
+  width: 11% !important;
   min-width: 0 !important;
 }
 
@@ -858,7 +858,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-supplier {
-  width: 17% !important;
+  width: 15% !important;
   min-width: 0 !important;
   max-width: none !important;
 }
@@ -883,7 +883,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-product {
-  width: 25% !important;
+  width: 22% !important;
   min-width: 0 !important;
 }
 
@@ -899,7 +899,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-items-count {
-  width: 8% !important;
+  width: 7% !important;
   min-width: 0 !important;
 }
 
@@ -912,9 +912,15 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-status {
-  width: 10% !important;
+  width: 8% !important;
   min-width: 0 !important;
   text-align: center !important;
+}
+
+#poTable .col-submitted-by {
+  width: 11% !important;
+  min-width: 0 !important;
+  overflow-wrap: anywhere !important;
 }
 
 #poTable .status-pill {
@@ -929,7 +935,7 @@ body.purchases-page .modal-footer .btn,
 /* Actions Column: Guaranteed Single Horizontal Row */
 #poTable th.col-actions,
 #poTable td.col-actions {
-  width: 16% !important;
+  width: 15% !important;
   min-width: 0 !important;
   white-space: nowrap !important;
   padding-right: 12px !important;
