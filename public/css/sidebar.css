@@ -145,10 +145,59 @@
     line-height: 1.5 !important;
 }
 
-table thead th,
-table thead th.numeric {
+th,
+th.numeric {
+    padding: 8px 6px !important;
+    background: var(--primary-light) !important;
+    color: #0b2f6b !important;
+    text-align: left !important;
+    font-family: "Segoe UI", Arial, sans-serif !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.4px !important;
+    text-transform: uppercase !important;
+    vertical-align: middle !important;
+    white-space: normal !important;
+    border: 0 !important;
+    border-bottom: 1.5px solid var(--border) !important;
+}
+
+.summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    gap: 14px;
+    width: 100%;
+    margin-bottom: 20px;
+}
+
+.summary-grid .summary-card {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+    padding: 16px 18px;
+    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--primary);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+}
+
+.summary-grid .summary-value {
+    color: var(--primary);
+    font-size: clamp(26px, 2.3vw, 30px);
     font-weight: 700;
-    text-align: center !important;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    overflow-wrap: anywhere;
+    font-family: 'Poppins', 'Segoe UI', Arial, sans-serif;
+}
+
+.summary-grid .summary-label {
+    margin-bottom: 0;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
 }
 
 /* Polished White Shared Top Header - Sticky immovable top bar */
@@ -409,14 +458,6 @@ table thead th.numeric {
 
 [hidden].shared-notifications-panel {
     display: none !important;
-}
-
-.main-content .data-table thead th {
-    font-size: 12px;
-}
-
-.main-content .settings-table thead th {
-    font-size: 15px;
 }
 
 .sidebar-navigation {

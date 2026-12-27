@@ -1630,7 +1630,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <th>Username</th>
                                 <th>Role</th>
                                 <th>Status</th>
-                                <th style="text-align: right;">Actions</th>
+                                <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -2000,7 +2000,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <th class="col-type">Backup Type</th>
                                 <th class="col-size">File Size</th>
                                 <th class="col-status">Status</th>
-                                <th class="col-actions" style="text-align: right;">Actions</th>
+                                <th class="col-actions">Actions</th>
                             </tr>
                         </thead>
                         <tbody>

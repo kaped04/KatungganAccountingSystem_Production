@@ -544,19 +544,10 @@
     line-height: 1.45;
 }
 
-/* Clickable Summary Cards & Grid */
-.main-content > .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 14px;
-    margin-bottom: 20px;
-}
-
+/* Clickable Summary Cards */
 a.summary-card {
     text-decoration: none;
     color: inherit;
-    display: flex;
-    flex-direction: column;
     cursor: pointer;
     transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
@@ -569,14 +560,6 @@ a.summary-card:hover {
 
 a.summary-card:active {
     transform: translateY(0);
-}
-
-.summary-card .summary-value {
-    font-size: clamp(26px, 2.3vw, 30px);
-    font-weight: 700;
-    line-height: 1.25;
-    letter-spacing: -0.015em;
-    font-family: 'Poppins', 'Segoe UI', Arial, sans-serif;
 }
 
 html {
@@ -594,23 +577,6 @@ html {
     100% {
         box-shadow: var(--shadow);
     }
-}
-
-.summary-value-info {
-    color: #0369a1;
-}
-
-.summary-value-warning {
-    color: #b45309;
-}
-
-.summary-value-danger,
-.dashboard-low-stock-quantity {
-    color: #b91c1c;
-}
-
-.summary-value-success {
-    color: #166534;
 }
 
 .dashboard-low-stock-quantity {

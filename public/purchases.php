@@ -1606,9 +1606,9 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <th class="col-date">Order Date</th>
                             <th class="col-supplier">Supplier</th>
                             <th class="col-product">Item</th>
-                            <th class="col-items-count" style="text-align: center;">Item Quantity</th>
-                            <th class="col-status" style="text-align: center;">Status</th>
-                            <th class="col-actions" style="text-align: right;">Action</th>
+                            <th class="col-items-count">Item Quantity</th>
+                            <th class="col-status">Status</th>
+                            <th class="col-actions">Action</th>
                         </tr>
                     </thead>
                     <tbody>

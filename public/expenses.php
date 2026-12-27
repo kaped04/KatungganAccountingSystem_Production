@@ -583,12 +583,12 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
 <?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
 <?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
-<section class="summary-grid expenses-summary">
+<section class="summary-grid">
     <article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong></article>
     <article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong></article>
     <article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong></article>
     <article class="summary-card"><span class="summary-label">Inventory Purchases (monitoring only)</span><strong class="summary-value">₱<?=number_format((float)$summary['inventory_purchases'],2)?></strong></article>
-    <article class="summary-card expense-void-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong></article>
+    <article class="summary-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong></article>
 </section>
 <section class="panel expenses-table-panel">
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>

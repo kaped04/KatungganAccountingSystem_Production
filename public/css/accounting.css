@@ -92,6 +92,7 @@
 .accounting-page { max-width: 100%; }
 .accounting-filter { margin-bottom: 18px; }
 .accounting-filter-form { display:grid; grid-template-columns:repeat(4,minmax(140px,1fr)); gap:12px; align-items:end; }
+#frReportFilters { grid-template-columns:repeat(4,minmax(0,1fr)) auto; }
 .gl-filter-form { grid-template-columns:minmax(140px,1fr) minmax(120px,.7fr) minmax(240px,2fr) auto; }
 .accounting-filter-form label,.mapping-form label,.account-form label { display:grid; gap:6px; color:var(--muted); font-size:12px; }
 .accounting-filter-form input,.accounting-filter-form select,.mapping-form select,.account-form input,.account-form select,.reverse-form textarea { width:100%; min-height:38px; padding:8px 10px; border:1px solid var(--border); border-radius:7px; background:#fff; color:var(--text); font:inherit; }
@@ -121,7 +122,6 @@
 }
 .accounting-export-menu-wrap .report-export-menu [hidden] { display: none; }
 .accounting-table { min-width:1050px; }
-.accounting-table th { font-size:13px; font-weight:700; }
 .accounting-actions { display:flex; gap:6px; align-items:flex-start; flex-wrap:wrap; }
 .btn.btn-sm { min-height:30px; padding:5px 9px; font-size:11px; }
 .journal-lines { min-width:90px; }
@@ -461,23 +461,6 @@ body.modal-open {
     margin: 0 !important;
 }
 
-.journal-lines-table thead th {
-    background: #f8fafc;
-    color: var(--primary);
-    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
-    font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    padding: 12px 14px;
-    border-bottom: 1px solid #cbd5e1;
-    white-space: nowrap;
-}
-
-.journal-lines-table thead th.journal-col-desc {
-    white-space: normal;
-}
-
 .journal-lines-table tbody td {
     padding: 12px 14px;
     font-size: 13px;
@@ -559,14 +542,6 @@ body.modal-open {
     font-variant-numeric: tabular-nums;
 }
 
-.journal-totals-row th {
-    padding: 12px 16px !important;
-    background: #f8fafc !important;
-    border-top: 2px solid #cbd5e1 !important;
-    border-bottom: 2px solid #cbd5e1 !important;
-    font-size: 14px !important;
-}
-
 .journal-totals-row .numeric {
     font-size: 14px !important;
     font-weight: 800 !important;
@@ -623,15 +598,6 @@ a.summary-card,
     cursor: pointer;
     text-decoration: none;
     color: inherit;
-    display: grid;
-    gap: 3px;
-    padding: 16px 18px;
-    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
-    background: var(--surface, #ffffff);
-    border: 1px solid var(--border, #eaedf3);
-    border-left: 3px solid var(--primary, #08306b);
-    border-radius: 10px;
-    box-shadow: var(--shadow, 0 1px 3px rgba(15, 23, 42, 0.05));
     transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
     user-select: none;
 }
@@ -643,14 +609,6 @@ a.summary-card:hover,
     border-color: #93c5fd;
     border-left-color: #2563eb;
     background: #f8fafc;
-}
-
-.summary-card .summary-value {
-    font-size: clamp(26px, 2.3vw, 30px);
-    font-weight: 700;
-    line-height: 1.25;
-    letter-spacing: -0.015em;
-    font-family: 'Poppins', 'Segoe UI', Arial, sans-serif;
 }
 
 .summary-card .summary-card-view {
@@ -670,11 +628,15 @@ a.summary-card:hover,
 /* Responsive & Print */
 @media(max-width:1050px){
     .accounting-filter-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+    #frReportFilters { grid-template-columns:repeat(4,minmax(0,1fr)) auto; }
     .account-form{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:680px){
     .accounting-page{padding:20px 14px}
     .accounting-filter-form,.account-form{grid-template-columns:1fr}
+    #frReportFilters { display:flex; flex-wrap:wrap; }
+    #frReportFilters > label { flex:1 1 145px; }
+    #frReportFilters .accounting-filter-actions { flex:0 0 auto; }
     .accounting-search{grid-column:auto}
     .accounting-stat-grid{grid-template-columns:1fr}
     .report-line{grid-template-columns:minmax(130px,1fr) 120px;padding:8px}
@@ -899,19 +861,11 @@ a.summary-card:hover,
         border: 1pt solid #94a3b8 !important;
         margin: 0 !important;
     }
-    th, td, .excel-print-table th, .excel-print-table td, .accounting-table th, .accounting-table td {
+    td, .excel-print-table td, .accounting-table td {
         padding: 5pt 7pt !important;
         border: 1pt solid #cbd5e1 !important;
         font-size: 8.5pt !important;
         word-break: break-word !important;
-    }
-    thead th, .excel-print-table thead th, .accounting-table th {
-        background: #f1f5f9 !important;
-        color: #08306b !important;
-        font-size: 8pt !important;
-        text-transform: uppercase !important;
-        font-weight: 700 !important;
-        border-bottom: 1.5pt solid #08306b !important;
     }
     .excel-print-table .excel-section-row td {
         background: #e8eef6 !important;

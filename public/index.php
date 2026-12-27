@@ -466,21 +466,21 @@ if ($canViewAudit) {
             <?php if ($canReviewShifts): ?>
             <a href="#shift-review-queue" class="summary-card">
                 <div class="summary-label">Submitted Shifts</div>
-                <div class="summary-value summary-value-warning"><?= number_format($submittedShifts) ?></div>
+                <div class="summary-value"><?= number_format($submittedShifts) ?></div>
                 <div class="summary-note">Awaiting review</div>
             </a>
             <?php endif; ?>
             <?php if ($canViewPurchases): ?>
             <a href="purchases.php?tab=pending" class="summary-card">
                 <div class="summary-label">Pending Purchase Orders</div>
-                <div class="summary-value summary-value-warning"><?= number_format($pendingPos) ?></div>
+                <div class="summary-value"><?= number_format($pendingPos) ?></div>
                 <div class="summary-note">Awaiting delivery or receipt</div>
             </a>
             <?php endif; ?>
             <?php if ($canViewInventory): ?>
                 <a href="#low-stock-panel" class="summary-card">
                     <div class="summary-label">Low Stock Alerts</div>
-                    <div class="summary-value <?= count($lowStockAlerts) > 0 ? 'summary-value-danger' : 'summary-value-success' ?>"><?= number_format(count($lowStockAlerts)) ?></div>
+                    <div class="summary-value"><?= number_format(count($lowStockAlerts)) ?></div>
                 </a>
             <?php endif; ?>
         </div>
@@ -777,8 +777,8 @@ if ($canViewAudit) {
                                     <th>Business Date</th>
                                     <th>Shift</th>
                                     <th>Prepared By</th>
-                                    <th style="text-align: right;">Cash Total</th>
-                                    <th style="text-align: right;">Action</th>
+                                    <th>Cash Total</th>
+                                    <th>Action</th>
                                 </tr>
                             </thead>
                             <tbody>

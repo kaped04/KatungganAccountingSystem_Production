@@ -2,14 +2,6 @@
     min-width: 0;
 }
 
-.expenses-summary {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-
-.expense-void-card {
-    border-left-color: #b91c1c;
-}
-
 .expenses-page .inventory-payment-status-paid {
     color: var(--success);
     background: var(--success-bg);
@@ -188,12 +180,6 @@
     margin-bottom: 14px;
 }
 
-@media (max-width: 1050px) {
-    .expenses-summary {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
 @media (max-width: 768px) {
     .expenses-page .page-header {
         align-items: stretch;
@@ -210,12 +196,6 @@
 }
 
 @media (max-width: 640px) {
-    .expenses-summary {
-        grid-template-columns: 1fr;
-    }
-
-
-
     .expenses-form-grid {
         grid-template-columns: 1fr;
     }
@@ -302,16 +282,11 @@
     border-collapse: collapse !important;
 }
 
-#expenseReportsModal .expenses-report-preview th,
 #expenseReportsModal .expenses-report-preview td {
     padding: 8px 10px;
     font-size: 13px;
     word-break: break-word;
     overflow-wrap: break-word;
-}
-
-#expenseReportsModal .expenses-report-preview th {
-    font-weight: 700;
 }
 
 #expenseReportsModal .expenses-report-preview th:nth-child(1),
@@ -401,8 +376,7 @@
     .modal.show .modal-body { padding: 0 !important; }
     .report-summary { display: flex !important; flex-wrap: wrap !important; gap: 6pt 14pt !important; background: #f8fafc !important; border: 1pt solid #cbd5e1 !important; padding: 5pt 8pt !important; margin-bottom: 8pt !important; font-size: 7.5pt !important; }
     table, .data-table { width: 100% !important; max-width: 100% !important; border-collapse: collapse !important; table-layout: auto !important; margin: 0 !important; font-size: 7.5pt !important; word-break: break-word !important; border: 1pt solid #94a3b8 !important; }
-    th, td { padding: 3.5pt 5pt !important; border: 1pt solid #cbd5e1 !important; text-align: left !important; font-size: 7.5pt !important; word-break: break-word !important; }
-    th { background: #f1f5f9 !important; color: #08306b !important; font-weight: 700 !important; font-size: 7pt !important; text-transform: uppercase !important; border-bottom: 1.5pt solid #08306b !important; }
+    td { padding: 3.5pt 5pt !important; border: 1pt solid #cbd5e1 !important; text-align: left !important; font-size: 7.5pt !important; word-break: break-word !important; }
     .numeric { text-align: right !important; white-space: nowrap !important; font-variant-numeric: tabular-nums !important; }
     tfoot tr, .excel-total-row { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; }
     tfoot td, .excel-total-row td { background: #e8eef6 !important; color: #08306b !important; font-weight: 800 !important; border-top: 1.5pt solid #08306b !important; border-bottom: 3.5pt double #08306b !important; }

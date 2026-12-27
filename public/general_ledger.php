@@ -1468,8 +1468,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <th style="width: 120px;">Status</th>
                                 <th class="numeric" style="width: 110px;">Debit</th>
                                 <th class="numeric" style="width: 110px;">Credit</th>
-                                <th style="width: 130px; text-align: center;" class="action-column">Journal Lines</th>
-                                <th style="width: 120px; text-align: right;" class="action-column">Actions</th>
+                                    <th style="width: 130px;" class="action-column">Journal Lines</th>
+                                    <th style="width: 120px;" class="action-column">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -1714,7 +1714,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <th>Parent Account</th>
                                 <th style="width: 100px;">Status</th>
                                 <?php if ($canEditCOA): ?>
-                                    <th style="width: 90px; text-align: right;" class="action-column">Action</th>
+                                    <th style="width: 90px;" class="action-column">Action</th>
                                 <?php endif; ?>
                             </tr>
                         </thead>
@@ -1838,18 +1838,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
             <?php if ($reportType === 'profit_loss'): ?>
             <!-- Financial Reports KPI Cards -->
-            <div class="summary-grid" style="margin-bottom: 20px;">
+            <div class="summary-grid">
                 <a href="#report-section-revenue" class="summary-card is-clickable js-report-jump" title="Click to view posted revenue breakdown">
                     <div class="summary-label">Total Revenue</div>
-                    <div class="summary-value" style="color: #15803d;"><?= gl_money($totalRevenue) ?></div>
+                    <div class="summary-value"><?= gl_money($totalRevenue) ?></div>
                 </a>
                 <a href="#report-section-cos" class="summary-card is-clickable js-report-jump" title="Click to view Cost of Services breakdown">
                     <div class="summary-label">Cost of Services (COS)</div>
-                    <div class="summary-value" style="color: #b45309;"><?= gl_money($totalCOS) ?></div>
+                    <div class="summary-value"><?= gl_money($totalCOS) ?></div>
                 </a>
                 <a href="#report-section-opex" class="summary-card is-clickable js-report-jump" title="Click to view Operating Expenses breakdown">
                     <div class="summary-label">Operating Expenses (OPEX)</div>
-                    <div class="summary-value" style="color: #4338ca;"><?= gl_money($totalOPEX) ?></div>
+                    <div class="summary-value"><?= gl_money($totalOPEX) ?></div>
                 </a>
             </div>
 
@@ -2008,8 +2008,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <table class="excel-print-table">
                         <thead>
                             <tr>
-                                <th style="text-align: left;">Line Item</th>
-                                <th style="text-align: right; width: 150px;">Amount (₱)</th>
+                                <th>Line Item</th>
+                                <th style="width: 150px;">Amount (₱)</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -2250,7 +2250,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     </tbody>
                     <tfoot>
                         <tr class="journal-totals-row">
-                            <th colspan="2" style="text-align: right; padding-right: 18px; font-weight: 700; color: #08306b;">Total:</th>
+                            <th colspan="2">Total:</th>
                             <th class="numeric journal-col-debit" id="modalTotalDebit">₱0.00</th>
                             <th class="numeric journal-col-credit" id="modalTotalCredit">₱0.00</th>
                         </tr>

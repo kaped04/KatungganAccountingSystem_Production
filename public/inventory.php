@@ -1451,11 +1451,11 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
             </div>
             <div class="summary-card">
                 <div class="summary-label">Low Stock Alert</div>
-                <div class="summary-value" style="color: #b45309;"><?= number_format($metricLowStock) ?></div>
+                <div class="summary-value"><?= number_format($metricLowStock) ?></div>
             </div>
             <div class="summary-card">
                 <div class="summary-label">Out of Stock</div>
-                <div class="summary-value" style="color: #9f1239;"><?= number_format($metricOutOfStock) ?></div>
+                <div class="summary-value"><?= number_format($metricOutOfStock) ?></div>
             </div>
         </div>
 
