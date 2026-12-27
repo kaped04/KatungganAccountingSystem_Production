@@ -1018,11 +1018,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $qtyRaw = trim((string)($_POST['quantity'] ?? ''));
             $qty = is_numeric($qtyRaw) ? (float)$qtyRaw : -1;
             $reason = 'Manual Stock Out';
-            $department = trim($_POST['department'] ?? 'Kitchen');
-            if ($department === 'Others') {
-                $customDept = trim($_POST['custom_department'] ?? '');
-                $department = $customDept !== '' ? 'Others: ' . $customDept : 'Others';
-            }
+            $department = null;
             $remarks = trim($_POST['remarks'] ?? '');
 
             if (!$itemId || $itemId < 1) {
@@ -2003,27 +1999,21 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 <!-- MANUAL STOCK OUT MODAL                                                    -->
 <!-- ========================================================================= -->
 <div class="modal" id="stockOutModal" aria-hidden="true">
-    <div class="modal-dialog stock-movement-dialog">
+    <div class="modal-dialog">
         <form method="POST" action="inventory.php" id="stockOutForm">
             <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
             <input type="hidden" name="action" value="stock_out">
             <input type="hidden" name="item_id" id="outItemId" value="">
 
-            <div class="stock-modal-header">
-                <div class="stock-modal-brand">
-                    <div class="stock-modal-icon icon-out">
-                        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M12 5v14M19 12l-7 7-7-7"/>
-                        </svg>
-                    </div>
-                    <div>
-                        <h2 class="stock-modal-title">Manual Stock Out</h2>
-                    </div>
+            <div class="modal-header">
+                <div>
+                    <h2>Manual Stock Out</h2>
+                    <p>Record the quantity removed from the selected item.</p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
 
-            <div class="modal-body" style="padding: 20px 22px;">
+            <div class="modal-body">
                 <div class="stock-item-summary-card">
                     <div class="stock-item-info">
                         <div class="stock-item-kicker">Target Item</div>
@@ -2039,13 +2029,6 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 
                 <!-- Insufficient Stock Red Warning Box -->
                 <div class="stock-warning-alert" id="outStockWarning" style="display: none;" role="alert">
-                    <div class="stock-warning-icon">
-                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-                            <line x1="12" y1="9" x2="12" y2="13"/>
-                            <line x1="12" y1="17" x2="12.01" y2="17"/>
-                        </svg>
-                    </div>
                     <div class="stock-warning-content">
                         <strong class="stock-warning-title">Insufficient Stock Warning</strong>
                         <p class="stock-warning-msg" id="outStockWarningMsg">Quantity exceeds available on-hand stock. Negative stock balance is not allowed.</p>
@@ -2057,36 +2040,18 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                         <label for="outQty">Quantity to Deduct *</label>
                         <input type="number" step="0.001" min="0.001" id="outQty" name="quantity" placeholder="0.00" required>
                     </div>
-                    <div class="filter-field">
-                        <label for="outDepartment">Department / Station *</label>
-                        <select id="outDepartment" name="department" required>
-                            <option value="Kitchen">Kitchen</option>
-                            <option value="Bar">Bar</option>
-                            <option value="Housekeeping">Housekeeping</option>
-                            <option value="Maintenance">Maintenance</option>
-                            <option value="Front Desk">Front Desk</option>
-                            <option value="Others">Others</option>
-                        </select>
-                    </div>
                 </div>
 
-                <div id="outCustomDeptWrap" style="display: none; margin-top: 10px;">
-                    <div class="filter-field">
-                        <label for="outCustomDept">Specify Department / Station *</label>
-                        <input type="text" id="outCustomDept" name="custom_department" placeholder="e.g. Poolside, Laundry, Security">
-                    </div>
-                </div>
-
-                <div class="filter-field" style="margin-top: 10px;">
+                <div class="filter-field stock-out-remarks-field">
                     <label for="outRemarks">Remarks / Purpose (Optional)</label>
                     <input type="text" id="outRemarks" name="remarks" placeholder="e.g. Daily breakfast buffet prep, guest room replenishment">
                 </div>
             </div>
 
-            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid var(--border);">
+            <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-stock-confirm-out" id="outSubmitBtn">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg> Confirm Stock Out
+                <button type="submit" class="btn btn-primary" id="outSubmitBtn">
+                    Confirm Stock Out
                 </button>
             </div>
         </form>

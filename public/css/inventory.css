@@ -962,12 +962,6 @@ td.table-actions {
 /* =========================================================================
    MANUAL STOCK IN & STOCK OUT MODAL REFINEMENTS
    ========================================================================= */
-.stock-movement-dialog {
-  width: min(560px, 96vw) !important;
-  border-radius: 14px !important;
-  overflow: hidden;
-}
-
 .stock-modal-header {
   display: flex;
   align-items: center;
@@ -999,12 +993,6 @@ td.table-actions {
   border: 1px solid #a7f3d0;
 }
 
-.stock-modal-icon.icon-out {
-  background: #fff7ed;
-  color: #ea580c;
-  border: 1px solid #fed7aa;
-}
-
 .stock-modal-title {
   margin: 0;
   font-family: "Poppins", "Segoe UI", Arial, sans-serif;
@@ -1029,9 +1017,9 @@ td.table-actions {
   justify-content: space-between;
   gap: 12px;
   padding: 13px 16px;
-  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+  background: #f8fafc;
   border: 1px solid #e2e8f0;
-  border-radius: 10px;
+  border-radius: 8px;
   margin-bottom: 16px;
 }
 
@@ -1066,21 +1054,20 @@ td.table-actions {
 .stock-balance-pill {
   display: inline-block;
   padding: 4px 11px;
-  background: #e0f2fe;
-  color: #0369a1;
+  background: var(--primary-light);
+  color: var(--primary);
   font-family: "Poppins", "Segoe UI", Arial, sans-serif;
   font-size: 15px;
   font-weight: 700;
-  border-radius: 20px;
+  border-radius: 6px;
   letter-spacing: -0.01em;
-  border: 1px solid #bae6fd;
+  border: 1px solid var(--border);
 }
 
-/* 2-Column Grid Row for Quantity & Reference/Department */
+/* Stock-out quantity field */
 .stock-movement-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
   margin-bottom: 14px;
 }
 
@@ -1098,8 +1085,7 @@ td.table-actions {
   margin-bottom: 0;
 }
 
-.stock-movement-row .filter-field input,
-.stock-movement-row .filter-field select {
+.stock-movement-row .filter-field input {
   width: 100%;
   min-height: 42px;
   padding: 8px 12px;
@@ -1113,8 +1099,7 @@ td.table-actions {
     box-shadow 0.15s ease;
 }
 
-.stock-movement-row .filter-field input:focus,
-.stock-movement-row .filter-field select:focus {
+.stock-movement-row .filter-field input:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.12);
   outline: none;
@@ -1126,6 +1111,10 @@ td.table-actions {
   margin-top: -6px;
   margin-bottom: 6px;
   line-height: 1.4;
+}
+
+.stock-out-remarks-field {
+  margin-top: 14px;
 }
 
 .btn-stock-confirm-in {
@@ -1141,27 +1130,6 @@ td.table-actions {
 .btn-stock-confirm-in:hover {
   background: #047857 !important;
   border-color: #047857 !important;
-}
-
-.btn-stock-confirm-out {
-  background: #ea580c !important;
-  border-color: #ea580c !important;
-  color: #ffffff !important;
-  font-weight: 600 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-}
-
-.btn-stock-confirm-out:hover {
-  background: #c2410c !important;
-  border-color: #c2410c !important;
-}
-
-@media (max-width: 480px) {
-  .stock-movement-row {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* =========================================================================

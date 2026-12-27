@@ -2922,10 +2922,8 @@ if (!in_array($revenueChartPeriod, ['daily', 'monthly'], true)) {
     $revenueChartError = 'Select a valid revenue chart period.';
     $revenueChartPeriod = 'monthly';
 }
-$registerDepartment = canonicalCollectionDepartment(trim((string)($_GET['register_department'] ?? '')));
 $registerShift = trim((string)($_GET['register_shift'] ?? ''));
 $registerPaymentStatus = trim((string)($_GET['register_payment_status'] ?? ''));
-$registerDepartmentOptions = $collectionDepartments;
 $registerRows = [];
 $registerSummary = [
     'receipt_count' => 0,
@@ -2960,28 +2958,6 @@ if ($receiptVisibility['sql'] !== '') {
 
 if (!$isRevenueChartsPartial) {
 try {
-    $departmentOptionsStatement = $pdo->query("SELECT DISTINCT department FROM collections WHERE department IS NOT NULL AND department <> '' ORDER BY department");
-    foreach ($departmentOptionsStatement->fetchAll(PDO::FETCH_COLUMN) as $savedDepartment) {
-        $registerDepartmentOptions[] = canonicalCollectionDepartment((string)$savedDepartment);
-    }
-    $registerDepartmentOptions = array_values(array_unique($registerDepartmentOptions));
-    sort($registerDepartmentOptions, SORT_NATURAL | SORT_FLAG_CASE);
-
-    if ($registerDepartment !== '') {
-        if ($registerDepartment === 'Others') {
-            $registerWhere[] = "c.department LIKE 'Others:%'";
-        } elseif (in_array($registerDepartment, $registerDepartmentOptions, true)) {
-            $registerParams[':register_department'] = $registerDepartment;
-            if ($registerDepartment === 'Reception') {
-                $registerWhere[] = "(c.department = :register_department OR LOWER(TRIM(c.department)) = 'front desk')";
-            } else {
-                $registerWhere[] = 'c.department = :register_department';
-            }
-        } else {
-            $registerError = 'The selected department filter is not valid.';
-            $registerDepartment = '';
-        }
-    }
     if ($registerShift !== '') {
         if (in_array($registerShift, ['Opening', 'Closing'], true)) {
             $registerWhere[] = 'r.shift = :register_shift';
@@ -3201,7 +3177,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261226_report12">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
 </head>
 <body class="collections-page">
 
@@ -3217,7 +3193,6 @@ if ($isRevenueChartsPartial) {
                 <p class="page-description">Enter and review shift revenue by category and payment method.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="btn btn-secondary" data-open-modal="reportsModal">Reports</button>
                 <?php if (
                     auth_user_can($pdo, 'Collections & Revenue', 'add')
                     && ($isBusinessAdmin || (
@@ -3225,8 +3200,9 @@ if ($isRevenueChartsPartial) {
                         && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'add')
                     ))
                 ): ?>
-                    <button type="button" class="btn btn-primary" id="openAddCollectionModal"><?= $isBusinessAdmin ? '+ Add Revenue' : 'Create Daily Report' ?></button>
+                    <button type="button" class="btn btn-primary" id="openAddCollectionModal"><?= $isBusinessAdmin ? '+ Add Revenue' : '+ Create Shift Report' ?></button>
                 <?php endif; ?>
+                <button type="button" class="btn btn-secondary" data-open-modal="reportsModal">Reports</button>
             </div>
         </header>
 
@@ -3767,27 +3743,18 @@ if ($isRevenueChartsPartial) {
                     <form method="get" action="collections.php" class="daily-register-filters">
                         <input type="hidden" name="collection_view" value="daily-register">
                         <div class="daily-register-filter-row">
-                            <div class="filter-field">
-                                <label for="registerDate">Date</label>
-                                <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
-                            </div>
-                            <div class="filter-field">
-                                <label for="registerDepartment">Department</label>
-                                <select id="registerDepartment" name="register_department">
-                                    <option value="">All departments</option>
-                                    <?php foreach ($registerDepartmentOptions as $departmentOption): ?>
-                                        <option value="<?= escapeHtml($departmentOption) ?>" <?= $registerDepartment === $departmentOption ? 'selected' : '' ?>><?= escapeHtml(displayCollectionDepartment($departmentOption)) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </div>
-                            <div class="filter-field">
-                                <label for="registerShift">Shift</label>
-                                <select id="registerShift" name="register_shift">
-                                    <option value="">All shifts</option>
-                                    <option value="Opening" <?= $registerShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
-                                    <option value="Closing" <?= $registerShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
-                                </select>
-                            </div>
+    <div class="filter-field">
+        <label for="registerDate">Date</label>
+        <input type="date" id="registerDate" name="register_date" value="<?= escapeHtml($registerDate) ?>" required>
+    </div>
+    <div class="filter-field">
+        <label for="registerShift">Shift</label>
+        <select id="registerShift" name="register_shift">
+            <option value="">All shifts</option>
+            <option value="Opening" <?= $registerShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
+            <option value="Closing" <?= $registerShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
+        </select>
+    </div>
                             <div class="filter-field">
                                 <label for="registerPaymentStatus">Payment status</label>
                                 <select id="registerPaymentStatus" name="register_payment_status">
@@ -4561,7 +4528,7 @@ if ($isRevenueChartsPartial) {
 
 <?php if ($actionSuccessModal): ?>
 <div class="modal show feedback-modal" id="feedbackSuccessModal" role="dialog" aria-modal="true"
-    data-auto-dismiss-ms="300" data-dismiss-fade-ms="300">
+    data-auto-dismiss-ms="500" data-dismiss-fade-ms="500">
     <div class="modal-dialog" style="max-width: 440px; text-align: center; padding: 28px 24px; border-radius: 14px; background: #fff; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1);">
         <div style="width: 58px; height: 58px; border-radius: 50%; background: <?= $actionSuccessModal['bg'] ?>; color: <?= $actionSuccessModal['color'] ?>; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 28px; font-weight: 700;">
             <?= $actionSuccessModal['icon'] ?>
