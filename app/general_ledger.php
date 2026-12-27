@@ -453,6 +453,8 @@ function gl_source_lines(PDO $pdo, array $entry): array
                 $creditTotal += $itemAmount;
 
                 $itemCat = trim((string)$revItem['category']);
+                $itemControlNumber = trim((string)($revItem['control_number'] ?? ''));
+                if ($itemControlNumber === '') $itemControlNumber = (string)$source['control_number'];
                 $itemRemark = '';
                 if (isset($specialRemarks[$itemCat])) {
                     [$itemCat, $itemRemark] = $specialRemarks[$itemCat];
@@ -466,12 +468,12 @@ function gl_source_lines(PDO $pdo, array $entry): array
                 if ($isGuestDeposit) {
                     $depositAccount = gl_active_mapping($pdo, 'Collections', 'Guest Deposit', 'LIABILITY', 'Liability');
                     $creditAccountId = (int)$depositAccount['account_id'];
-                    $creditDesc = 'Guest Deposit Liability · ' . (string)$source['control_number'];
+                    $creditDesc = 'Guest Deposit Liability · ' . $itemControlNumber;
                 } else {
                     $revenue = gl_active_mapping($pdo, 'Collections', $itemCat, 'REVENUE', 'Revenue');
                     $creditAccountId = (int)$revenue['account_id'];
                     $details = $itemRemark !== '' ? $itemRemark : ($itemCat === 'Others' ? 'Other Revenue: ' . $itemOther : $itemCat . ' Revenue');
-                    $creditDesc = mb_substr($details . ' · ' . (string)$source['control_number'], 0, 255);
+                    $creditDesc = mb_substr($details . ' · ' . $itemControlNumber, 0, 255);
                 }
 
                 $lines[] = [

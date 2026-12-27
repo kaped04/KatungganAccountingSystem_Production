@@ -234,46 +234,6 @@ document.addEventListener('DOMContentLoaded',function(){
  // -------------------------------------------------------------
  // Plain Report Print & Clean CSV Export (Only 2 buttons)
  // -------------------------------------------------------------
- const expenseReportExportToggle = document.getElementById('expenseReportExportToggle');
- const expenseReportExportMenu = document.getElementById('expenseReportExportMenu');
-
- function closeExpenseReportExportMenu() {
-  if (!expenseReportExportMenu || !expenseReportExportToggle) return;
-  expenseReportExportMenu.hidden = true;
-  expenseReportExportToggle.setAttribute('aria-expanded', 'false');
- }
-
- expenseReportExportToggle?.addEventListener('click', () => {
-  if (!expenseReportExportMenu) return;
-  const isOpening = expenseReportExportMenu.hidden;
-  expenseReportExportMenu.hidden = !isOpening;
-  expenseReportExportToggle.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
-  if (isOpening) expenseReportExportMenu.querySelector('button:not(:disabled)')?.focus();
- });
-
- document.addEventListener('click', event => {
-  if (!event.target.closest('.report-export-menu-wrap')) closeExpenseReportExportMenu();
- });
-
- document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && expenseReportExportMenu && !expenseReportExportMenu.hidden) {
-   closeExpenseReportExportMenu();
-   expenseReportExportToggle?.focus();
-   return;
-  }
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !expenseReportExportMenu || expenseReportExportMenu.hidden) return;
-  if (!expenseReportExportMenu.contains(document.activeElement)) return;
-  const items = Array.from(expenseReportExportMenu.querySelectorAll('button:not(:disabled)'));
-  if (!items.length) return;
-  event.preventDefault();
-  const currentIndex = items.indexOf(document.activeElement);
-  const nextIndex = event.key === 'Home' ? 0
-   : event.key === 'End' ? items.length - 1
-    : event.key === 'ArrowDown' ? (currentIndex + 1 + items.length) % items.length
-     : (currentIndex - 1 + items.length) % items.length;
-  items[nextIndex]?.focus();
- });
-
  document.getElementById('expensePrint')?.addEventListener('click', () => {
   const printTable = document.querySelector('.expenses-report-preview table');
   if (!printTable) return;

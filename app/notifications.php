@@ -28,6 +28,60 @@ function notifications_create(
     return (int)$pdo->lastInsertId();
 }
 
+function notifications_create_for_authorized_users(
+    PDO $pdo,
+    string $moduleName,
+    string $permissionName,
+    array $targetRoles,
+    array $targetUserIds,
+    array $excludedUserIds,
+    string $title,
+    string $message,
+    string $linkUrl
+): array {
+    if (!function_exists('auth_user_has_permission')) {
+        return [];
+    }
+
+    $roleNames = array_values(array_unique(array_filter(array_map('strval', $targetRoles))));
+    $userIds = array_values(array_unique(array_filter(array_map('intval', $targetUserIds), static fn(int $id): bool => $id > 0)));
+    $excluded = array_fill_keys(array_filter(array_map('intval', $excludedUserIds), static fn(int $id): bool => $id > 0), true);
+    $conditions = [];
+    $params = [];
+
+    foreach ($roleNames as $index => $roleName) {
+        $placeholder = ':notify_role_' . $index;
+        $conditions[] = 'r.name = ' . $placeholder;
+        $params[$placeholder] = $roleName;
+    }
+    foreach ($userIds as $index => $userId) {
+        $placeholder = ':notify_user_' . $index;
+        $conditions[] = 'u.id = ' . $placeholder;
+        $params[$placeholder] = $userId;
+    }
+    if ($conditions === []) {
+        return [];
+    }
+
+    $recipients = $pdo->prepare(
+        'SELECT u.id, u.role_id, r.name AS role_name
+         FROM app_users u
+         JOIN app_roles r ON r.id = u.role_id
+         WHERE (' . implode(' OR ', $conditions) . ')'
+    );
+    $recipients->execute($params);
+    $createdIds = [];
+    foreach ($recipients->fetchAll(PDO::FETCH_ASSOC) as $recipient) {
+        $recipientId = (int)$recipient['id'];
+        if (isset($excluded[$recipientId]) || !auth_user_has_permission($pdo, $recipient, $moduleName, $permissionName)) {
+            continue;
+        }
+        $createdIds[] = notifications_create($pdo, null, $recipientId, $title, $message, $linkUrl);
+    }
+
+    return $createdIds;
+}
+
 function notifications_get_for_user(PDO $pdo, ?string $userRole, ?int $userId, int $limit = 15): array {
     $where = [];
     $params = [];

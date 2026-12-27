@@ -891,12 +891,6 @@ td.table-actions {
   flex-shrink: 0;
 }
 
-.stock-modal-icon.icon-in {
-  background: #ecfdf5;
-  color: #059669;
-  border: 1px solid #a7f3d0;
-}
-
 .stock-modal-title {
   margin: 0;
   font-family: "Poppins", "Segoe UI", Arial, sans-serif;
@@ -1171,7 +1165,132 @@ td.table-actions {
 }
 
 .ih-history-table {
-  min-width: 0;
+  min-width: 540px;
+}
+
+.ih-history-table-wrap {
+  overflow-x: auto;
+}
+
+.ih-item-name {
+  min-width: 170px;
+  color: #0f172a;
+  font-weight: 400;
+}
+
+.ih-date-cell,
+.ih-quantity-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ih-quantity-in {
+  color: #047857;
+  font-weight: 400;
+}
+
+.ih-quantity-out {
+  color: #dc2626;
+  font-weight: 400;
+}
+
+.ih-movement-text {
+  font-weight: 400;
+}
+
+.ih-movement-text-stock-in {
+  color: #047857;
+}
+
+.ih-movement-text-stock-out {
+  color: #dc2626;
+}
+
+.ih-movement-text-adjustment {
+  color: #1d4ed8;
+}
+
+.ih-movement-text-other {
+  color: #475569;
+}
+
+.inventory-report-mode-panel[hidden] {
+  display: none !important;
+}
+
+.inventory-report-mode-switch {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.inventory-report-mode-switch button {
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inventory-report-mode-switch button:hover,
+.inventory-report-mode-switch button.is-active {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.inventory-transaction-actions {
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.inventory-transaction-actions .filter-field {
+  min-width: 145px;
+}
+
+.inventory-transaction-actions .inventory-report-export-wrap {
+  margin-left: auto;
+}
+
+.inventory-transaction-actions input[type="date"] {
+  min-height: 36px;
+}
+
+.inventory-transaction-table-wrap {
+  overflow-x: auto;
+}
+
+#inventoryTransactionsTable {
+  min-width: 760px;
+}
+
+#inventoryTransactionsTable th:nth-child(2),
+#inventoryTransactionsTable td:nth-child(2) {
+  min-width: 160px;
+}
+
+@media (max-width: 640px) {
+  .inventory-report-mode-switch {
+    overflow-x: auto;
+  }
+
+  .inventory-report-mode-switch button {
+    white-space: nowrap;
+  }
+
+  .inventory-transaction-actions {
+    align-items: stretch;
+  }
+
+  .inventory-transaction-actions .filter-field {
+    min-width: min(145px, 42vw);
+  }
 }
 
 .ih-code-pill {
@@ -1367,59 +1486,3 @@ td.table-actions {
   flex: 0 0 auto;
 }
 
-#inventoryReportsModal .inventory-report-export-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  color: #334155;
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  cursor: pointer;
-}
-
-#inventoryReportsModal .inventory-report-export-toggle:hover:not(:disabled),
-#inventoryReportsModal .inventory-report-export-toggle:focus-visible {
-  color: var(--primary);
-  background: #f8fafc;
-  border-color: #94a3b8;
-}
-
-#inventoryReportsModal .inventory-report-export-toggle:focus-visible,
-#inventoryReportsModal .inventory-report-export-menu button:focus-visible {
-  outline: 2px solid rgba(8, 48, 107, 0.3);
-  outline-offset: 2px;
-}
-
-#inventoryReportsModal .inventory-report-export-toggle:disabled {
-  color: #94a3b8;
-  background: #f8fafc;
-  cursor: not-allowed;
-}
-
-#inventoryReportsModal .inventory-report-export-toggle svg {
-  width: 19px;
-  height: 19px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-#inventoryReportsModal .inventory-report-export-menu {
-  position: absolute;
-  z-index: 25;
-  top: calc(100% + 6px);
-  right: 0;
-  display: grid;
-  min-width: 150px;
-  padding: 5px;
-  background: #ffffff;
-  border: 1px solid #dbe3ec;
-  border-radius: 8px;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
-}

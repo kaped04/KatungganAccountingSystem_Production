@@ -90,9 +90,11 @@ try {
             $isBankTransfer = $entryType === 'Bank Transfer';
             $date = DateTime::createFromFormat('!Y-m-d', $entryDate);
             if (!$date || $date->format('Y-m-d') !== $entryDate) throw new RuntimeException('Choose a valid transaction date.');
-            if (!$isBankTransfer && $entryDate !== date('Y-m-d')) throw new RuntimeException('Revolving journal transaction date must be the current system date.');
             if ($description === '' || mb_strlen($description) > 500) throw new RuntimeException('Enter a description of 500 characters or fewer.');
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
+            if (!$isBankTransfer) {
+                throw new RuntimeException('Revolving Fund Return cannot be saved or posted yet. Accountant approval is required for the debit and credit accounts and whether the return must link to its original fund advance. No journal entry was created.');
+            }
             if (!$debitAccountId || !$creditAccountId) throw new RuntimeException('Choose both a debit account and a credit account.');
             if ($debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
 
@@ -186,6 +188,12 @@ try {
             $category = trim((string)($_POST['transaction_category'] ?? ''));
             $role = trim((string)($_POST['account_role'] ?? ''));
             $accountId = filter_var($_POST['account_id'] ?? '', FILTER_VALIDATE_INT) ?: 0;
+            $createCollectionRevenue = ($_POST['create_collection_revenue'] ?? '') === '1';
+            $isCollectionRevenue = $module === 'Collections' && $role === 'REVENUE';
+            if ($createCollectionRevenue && !$isCollectionRevenue) throw new RuntimeException('Only Collection / Revenue mappings can be created here.');
+            if ($createCollectionRevenue && ($category === '' || mb_strlen($category) > 100 || preg_match('/[[:cntrl:]]/u', $category))) {
+                throw new RuntimeException('Enter a revenue category name of 1 to 100 characters without control characters.');
+            }
             $allowedPaymentMaps = [
                 'Collections Payment' => ['Cash'=>'ASSET','Card'=>'ASSET','Online'=>'ASSET'],
                 'Expenses Payment' => ['Cash'=>'ASSET','Bank Transfer'=>'ASSET','Check'=>'ASSET','GCash'=>'ASSET','Maya'=>'ASSET','Credit Card'=>'LIABILITY','Check Voucher - Security Bank'=>'ASSET','Check Voucher - Maya'=>'ASSET'],
@@ -201,7 +209,7 @@ try {
                 || $isBankVoucherMap;
             $validSourceMap = false;
             if (in_array($module, ['Collections','Expenses'], true)) {
-                $validSourceMap = $mappingId !== false;
+                $validSourceMap = $mappingId !== false || ($createCollectionRevenue && $isCollectionRevenue);
             }
             if (!$isPaymentMap && !$validSourceMap) throw new RuntimeException('This accounting mapping is not supported.');
 
@@ -244,11 +252,33 @@ try {
 
                 $pdo->beginTransaction();
                 $description = $isPaymentMap ? 'Payment method mapping' : null;
+                if ($createCollectionRevenue) {
+                    $categoryNameLock = $pdo->prepare('SELECT id FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? LIMIT 1 FOR UPDATE');
+                    $categoryNameLock->execute(['Collections',$category]);
+                    if ($categoryNameLock->fetchColumn() !== false) {
+                        throw new RuntimeException('That Collection category already has a mapping. Edit or reactivate the existing mapping instead.');
+                    }
+                }
                 $mappingLock = $pdo->prepare('SELECT id,account_id,is_active,description FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=? FOR UPDATE');
                 $mappingLock->execute([$module,$category,$role]);
                 $mappingBefore = $mappingLock->fetch(PDO::FETCH_ASSOC) ?: null;
-                $save = $pdo->prepare('INSERT INTO accounting_category_mappings(module_name,transaction_category,account_role,account_id,description,is_active) VALUES(?,?,?,?,?,1) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id),description=COALESCE(VALUES(description),description),is_active=1');
-                $save->execute([$module,$category,$role,$accountId,$description]);
+                if ($createCollectionRevenue && $mappingBefore !== null) {
+                    throw new RuntimeException('That Collection revenue category already has a mapping. Edit or reactivate the existing mapping instead.');
+                }
+                if ($createCollectionRevenue) {
+                    try {
+                        $save = $pdo->prepare('INSERT INTO accounting_category_mappings(module_name,transaction_category,account_role,account_id,description,is_active) VALUES(?,?,?,?,?,1)');
+                        $save->execute([$module,$category,$role,$accountId,null]);
+                    } catch (PDOException $saveError) {
+                        if (($saveError->errorInfo[0] ?? '') === '23000') {
+                            throw new RuntimeException('That Collection revenue category already exists.');
+                        }
+                        throw $saveError;
+                    }
+                } else {
+                    $save = $pdo->prepare('INSERT INTO accounting_category_mappings(module_name,transaction_category,account_role,account_id,description,is_active) VALUES(?,?,?,?,?,1) ON DUPLICATE KEY UPDATE account_id=VALUES(account_id),description=COALESCE(VALUES(description),description),is_active=1');
+                    $save->execute([$module,$category,$role,$accountId,$description]);
+                }
                 $savedMap = $pdo->prepare('SELECT id FROM accounting_category_mappings WHERE module_name=? AND transaction_category=? AND account_role=?');
                 $savedMap->execute([$module,$category,$role]);
                 $savedMapId = (int)$savedMap->fetchColumn();
@@ -281,7 +311,7 @@ try {
                     ]);
                 }
                 $pdo->commit();
-                $message = 'Accounting mapping saved.';
+                $message = $createCollectionRevenue ? 'Collection revenue category and account mapping created.' : 'Accounting mapping saved.';
             }
             $currentTab = 'general-ledger';
         } elseif ($action === 'add_account') {
@@ -1257,7 +1287,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         </button>
                         <div class="report-export-menu" id="accountingExportMenu" role="menu" aria-label="Accounting report export options" hidden>
                             <?php if ($canViewGL || $canViewCOA || $canViewReports): ?>
-                                <button type="button" id="btnGlPrint" role="menuitem">Export PDF</button>
+                                <button type="button" id="btnGlPrint" role="menuitem">Download PDF</button>
                             <?php endif; ?>
                             <?php if ($canExportGL || $canExportCOA || $canExportReports): ?>
                                 <a id="exportCsvBtn" role="menuitem" href="?export=gl_csv" <?= (($currentTab === 'general-ledger' && !$canExportGL) || ($currentTab === 'chart-of-accounts' && !$canExportCOA) || ($currentTab === 'financial-reports' && !$canExportReports)) ? 'hidden' : '' ?>>Export CSV</a>
@@ -1384,6 +1414,26 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             </tbody>
                         </table>
                     </div>
+                    <form method="post" class="mapping-create-form" style="display:flex;align-items:end;gap:12px;flex-wrap:wrap;padding:0 20px 16px;">
+                        <input type="hidden" name="_auth_csrf" value="<?= gl_h($csrf) ?>">
+                        <input type="hidden" name="action" value="save_mapping">
+                        <input type="hidden" name="module_name" value="Collections">
+                        <input type="hidden" name="account_role" value="REVENUE">
+                        <input type="hidden" name="create_collection_revenue" value="1">
+                        <input type="hidden" name="tab" value="general-ledger">
+                        <label>New Collection revenue category
+                            <input type="text" name="transaction_category" maxlength="100" required autocomplete="off">
+                        </label>
+                        <label>Revenue account
+                            <select name="account_id" required>
+                                <option value="">Choose active Revenue account</option>
+                                <?php foreach ($activeAccounts as $account): if ($account['account_type'] !== 'Revenue') continue; ?>
+                                    <option value="<?= (int)$account['id'] ?>"><?= gl_h($account['account_code'] . ' · ' . $account['account_name']) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <button class="btn btn-primary btn-sm" type="submit">Add Revenue Category</button>
+                    </form>
                     <details class="mapping-history-details">
                         <summary>Posting Mapping History</summary>
                         <div class="table-wrap">
@@ -2283,7 +2333,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <input type="hidden" name="tab" value="general-ledger">
             <div class="modal-body">
                 <div class="modal-notice modal-notice-info">
-                    Revolving records excess or remaining cash. For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.
+                    <span class="revolving-entry-help">Revolving records unused or excess fund cash returned to the resort. Posting is waiting for accountant approval of the debit account, credit account, and whether each return must link to its original fund advance. No entry will be saved until these rules are approved.</span>
+                    <span class="bank-transfer-entry-help" hidden>For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.</span>
                 </div>
                 <div class="form-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;">
                     <label>Journal Entry Type
@@ -2293,15 +2344,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         </select>
                     </label>
                     <label>Transaction Date
-                        <input type="date" name="entry_date" id="manualEntryDate" value="<?= date('Y-m-d') ?>" readonly required>
+                        <input type="date" name="entry_date" id="manualEntryDate" value="<?= date('Y-m-d') ?>" required>
                     </label>
                     <label>Reference Number
                         <input type="text" value="Generated automatically" readonly>
                     </label>
-                    <label>Amount (₱)
+                    <label><span class="manual-amount-label">Amount Returned (₱)</span>
                         <input type="number" name="amount" min="0.01" step="0.01" required>
                     </label>
-                    <label>Corresponding Debit Account
+                    <label class="manual-account-field">Corresponding Debit Account
                         <select name="debit_account_id" id="manualDebitAccount" required>
                             <option value="">Choose debit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
@@ -2309,7 +2360,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <?php endforeach; ?>
                         </select>
                     </label>
-                    <label>Corresponding Credit Account
+                    <label class="manual-account-field">Corresponding Credit Account
                         <select name="credit_account_id" id="manualCreditAccount" required>
                             <option value="">Choose credit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
@@ -2318,13 +2369,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         </select>
                     </label>
                     <label style="grid-column:1/-1;">Description / Explanation
-                        <textarea name="description" rows="3" maxlength="500" required placeholder="For transfers, describe the movement between the two accounts"></textarea>
+                        <textarea name="description" rows="3" maxlength="500" required placeholder="Describe the returned revolving fund"></textarea>
                     </label>
                 </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary"><?= $canPostGL ? 'Save &amp; Post' : 'Save as Draft' ?></button>
+                <button type="submit" class="btn btn-primary" id="manualEntrySubmit"><?= $canPostGL ? 'Save &amp; Post' : 'Save as Draft' ?></button>
             </div>
         </form>
     </div>
@@ -2600,7 +2651,8 @@ window.accountingReportConfig = {
     }
 };
 </script>
-<script src="js/plain_report_print.js?v=20261226_standard01"></script>
+<script src="js/plain_report_print.js?v=20261227_standard01"></script>
+<script src="js/report_export_menu.js?v=<?= filemtime(__DIR__ . '/js/report_export_menu.js') ?>" defer></script>
 
 <script>
 (() => {
@@ -2654,31 +2706,6 @@ window.accountingReportConfig = {
             accountingExportWrap.hidden = !(permissions[exportKey] || permissions[viewKey]);
         }
     }
-
-    accountingExportToggle?.addEventListener('click', () => {
-        const isExpanded = accountingExportToggle.getAttribute('aria-expanded') === 'true';
-        accountingExportToggle.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
-        if (accountingExportMenu) accountingExportMenu.hidden = isExpanded;
-    });
-    accountingExportMenu?.addEventListener('click', (event) => {
-        if (event.target.closest('[role="menuitem"]')) {
-            accountingExportMenu.hidden = true;
-            accountingExportToggle?.setAttribute('aria-expanded', 'false');
-        }
-    });
-    document.addEventListener('click', (event) => {
-        if (accountingExportWrap && !accountingExportWrap.contains(event.target)) {
-            if (accountingExportMenu) accountingExportMenu.hidden = true;
-            accountingExportToggle?.setAttribute('aria-expanded', 'false');
-        }
-    });
-    document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && accountingExportMenu && !accountingExportMenu.hidden) {
-            accountingExportMenu.hidden = true;
-            accountingExportToggle?.setAttribute('aria-expanded', 'false');
-            accountingExportToggle?.focus();
-        }
-    });
 
     function selectedFinancialReportTitle() {
         const reportSelect = reportFilterForm?.querySelector('[name="report_type"]');
@@ -2914,26 +2941,46 @@ window.accountingReportConfig = {
     const openAddJournalBtn = document.getElementById('openAddJournalBtn');
     const addJournalModal = document.getElementById('addJournalModal');
     const manualEntryType = document.getElementById('manualEntryType');
-    const manualEntryDate = document.getElementById('manualEntryDate');
-    const defaultManualEntryDate = manualEntryDate?.value || '';
     const manualAccountSelects = [document.getElementById('manualDebitAccount'), document.getElementById('manualCreditAccount')].filter(Boolean);
+    const manualAccountFields = Array.from(document.querySelectorAll('.manual-account-field'));
+    const manualEntrySubmit = document.getElementById('manualEntrySubmit');
 
     const updateManualAccountOptions = () => {
         const bankTransfer = manualEntryType?.value === 'Bank Transfer';
-        if (manualEntryDate) {
-            manualEntryDate.readOnly = !bankTransfer;
-            if (!bankTransfer) manualEntryDate.value = defaultManualEntryDate;
-        }
+        manualAccountFields.forEach(field => { field.style.display = bankTransfer ? '' : 'none'; });
         manualAccountSelects.forEach(select => {
+            select.required = bankTransfer;
             Array.from(select.options).forEach(option => {
                 if (!option.value) return;
                 option.disabled = bankTransfer && option.dataset.accountType !== 'Asset';
                 if (option.disabled && option.selected) select.value = '';
             });
         });
+        document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', bankTransfer);
+        document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !bankTransfer);
+        const amountLabel = document.querySelector('.manual-amount-label');
+        if (amountLabel) amountLabel.textContent = bankTransfer ? 'Amount (₱)' : 'Amount Returned (₱)';
+        if (manualEntrySubmit) {
+            manualEntrySubmit.textContent = bankTransfer
+                ? (<?= $canPostGL ? 'true' : 'false' ?> ? 'Save & Post' : 'Save as Draft')
+                : 'Save & Post';
+            manualEntrySubmit.disabled = false;
+            manualEntrySubmit.title = bankTransfer ? '' : 'Posting is waiting for accountant approval of the accounts and original-advance treatment.';
+        }
     };
     manualEntryType?.addEventListener('change', updateManualAccountOptions);
     updateManualAccountOptions();
+
+    document.getElementById('addJournalEntryForm')?.addEventListener('submit', (event) => {
+        if (manualEntryType?.value !== 'Revolving') return;
+        event.preventDefault();
+        const approvalMessage = document.querySelector('.revolving-entry-help');
+        if (approvalMessage) {
+            approvalMessage.textContent = 'Cannot save or post this Revolving Fund Return yet. Accountant approval is required for (1) the debit account code and name, (2) the credit account code and name, and (3) whether the return must link to its original revolving fund advance. No draft or journal entry was created.';
+            approvalMessage.setAttribute('role', 'alert');
+            approvalMessage.setAttribute('aria-live', 'assertive');
+        }
+    });
 
     if (openAddJournalBtn && addJournalModal) {
         openAddJournalBtn.addEventListener('click', () => openModal(addJournalModal));

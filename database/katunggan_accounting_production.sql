@@ -191,12 +191,15 @@ CREATE TABLE `collections` (
 CREATE TABLE `collection_revenue_items` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `collection_id` int(10) unsigned NOT NULL,
+  `transaction_date` date NOT NULL,
+  `control_number` varchar(50) DEFAULT NULL,
   `category` varchar(50) NOT NULL,
   `other_description` varchar(255) DEFAULT NULL,
   `amount` decimal(12,2) NOT NULL DEFAULT 0.00,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_cri_date_control_number` (`transaction_date`,`control_number`),
   KEY `idx_cri_collection_id` (`collection_id`),
   KEY `idx_cri_category` (`category`),
   CONSTRAINT `fk_cri_collections` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
@@ -1347,7 +1350,7 @@ ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`);
 INSERT INTO `accounting_category_mappings`
 (`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`) VALUES
 ('Collections','Rental Pool Bar','REVENUE',13,'Owner-required Rental Pool Bar mapping to Pool F&B',1),
-('Collections','Tub in Tub','REVENUE',20,'Tub in Tub revenue posted to Other Revenue (4190)',1),
+('Collections','Tub','REVENUE',20,'Tub revenue posted to Other Revenue (4190)',1),
 ('Expenses','Tools and Equipment','OPEX',38,'Ordinary operating tools and equipment mapped to Office and Administrative Supplies',1),
 ('Expenses Payment','Credit Card','LIABILITY',7,'Credit Card Payable liability mapping',1),
 ('Expenses Payment','Check','ASSET',2,'Default bank account for expense check payments',1),

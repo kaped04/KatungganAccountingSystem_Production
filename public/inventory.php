@@ -220,6 +220,79 @@ if (isset($_GET['api'])) {
             exit;
         }
 
+        // All-item movement report; only reads the existing movement and accepted receipt records.
+        if ($api === 'get_transaction_report') {
+            $fromDate = trim((string)($_GET['from'] ?? ''));
+            $toDate = trim((string)($_GET['to'] ?? ''));
+            $isValidReportDate = static function (string $value): bool {
+                if (!preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $value)) return false;
+                $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+                return $parsed !== false && $parsed->format('Y-m-d') === $value;
+            };
+            if (($fromDate !== '' && !$isValidReportDate($fromDate)) || ($toDate !== '' && !$isValidReportDate($toDate))) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Choose valid transaction dates.']);
+                exit;
+            }
+            if ($fromDate !== '' && $toDate !== '' && $toDate < $fromDate) {
+                http_response_code(400);
+                echo json_encode(['error' => 'The end date must be on or after the start date.']);
+                exit;
+            }
+
+            $movementDateFilters = [];
+            $receiptDateFilters = [];
+            $movementParams = [];
+            $receiptParams = [];
+            if ($fromDate !== '') {
+                $movementDateFilters[] = 'sm.movement_date >= ?';
+                $receiptDateFilters[] = 'sr.receipt_date >= ?';
+                $movementParams[] = $fromDate . ' 00:00:00';
+                $receiptParams[] = $fromDate . ' 00:00:00';
+            }
+            if ($toDate !== '') {
+                $movementDateFilters[] = 'sm.movement_date < DATE_ADD(?, INTERVAL 1 DAY)';
+                $receiptDateFilters[] = 'sr.receipt_date < DATE_ADD(?, INTERVAL 1 DAY)';
+                $movementParams[] = $toDate;
+                $receiptParams[] = $toDate;
+            }
+            $movementWhere = $movementDateFilters ? ' AND ' . implode(' AND ', $movementDateFilters) : '';
+            $receiptWhere = $receiptDateFilters ? ' AND ' . implode(' AND ', $receiptDateFilters) : '';
+            $transactionSql = "
+                SELECT sm.id, ii.id AS inventory_item_id, ii.name AS item_name, ii.unit,
+                       sm.movement_date, sm.movement_type, sm.quantity_added, sm.quantity_removed,
+                       COALESCE(NULLIF(sm.created_by, ''), NULLIF(sr.received_by, '')) AS processed_by
+                FROM stock_movements sm
+                JOIN inventory_items ii ON ii.id = sm.inventory_item_id
+                LEFT JOIN stock_receipts sr ON sr.id = sm.receipt_id
+                WHERE 1 = 1 {$movementWhere}
+                UNION ALL
+                SELECT sri.id, ii.id AS inventory_item_id, ii.name AS item_name, ii.unit,
+                       sr.receipt_date AS movement_date, 'purchase_received' AS movement_type,
+                       SUM(sri.quantity_accepted) AS quantity_added, 0.000 AS quantity_removed,
+                       sr.received_by AS processed_by
+                FROM stock_receipt_items sri
+                JOIN stock_receipts sr ON sr.id = sri.receipt_id
+                JOIN inventory_items ii ON ii.id = sri.inventory_item_id
+                WHERE COALESCE(sri.quantity_accepted, 0) > 0
+                  AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                  AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM stock_movements existing_movement
+                      WHERE existing_movement.receipt_id = sri.receipt_id
+                        AND existing_movement.inventory_item_id = sri.inventory_item_id
+                  )
+                  {$receiptWhere}
+                GROUP BY sr.id, sri.inventory_item_id, sri.id, sr.receipt_date,
+                         ii.id, ii.name, ii.unit, sr.received_by
+                ORDER BY movement_date DESC, id DESC, item_name ASC
+            ";
+            $transactionStatement = $pdo->prepare($transactionSql);
+            $transactionStatement->execute(array_merge($movementParams, $receiptParams));
+            echo json_encode(['rows' => $transactionStatement->fetchAll(PDO::FETCH_ASSOC)]);
+            exit;
+        }
+
         // 4. Inventory Report / Stock Sheet
         if ($api === 'get_report') {
             $category = trim($_GET['category'] ?? '');
@@ -2100,14 +2173,9 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
     <div class="modal-dialog item-history-dialog">
         <div class="stock-modal-header">
             <div class="stock-modal-brand">
-                <div class="stock-modal-icon" style="background: #eff6ff; color: #2563eb; border: 1px solid #bfdbfe;">
-                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/>
-                    </svg>
-                </div>
                 <div>
                     <h2 class="stock-modal-title">Inventory Item Details &amp; History</h2>
-                    <p class="stock-modal-subtitle">Stock changes, purchase costs, and resulting balances in one chronological view.</p>
+                    <p class="stock-modal-subtitle">Stock movements and processing history in chronological order.</p>
                 </div>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
@@ -2121,6 +2189,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
         </div>
 
         <div class="modal-footer" style="padding: 14px 24px; background: #f8fafc; border-top: 1px solid var(--border);">
+            <button type="button" class="btn btn-secondary" id="printItemHistory" disabled>Print Transactions</button>
             <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
         </div>
     </div>
@@ -2133,13 +2202,18 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
             <div>
-                <h2>Inventory Reports &amp; Stock Count Sheet</h2>
-                <p>Generate stock count audit sheets for physical reconciliations.</p>
+                <h2>Inventory Reports</h2>
+                <p>Generate stock count sheets or review and print transactions across all inventory items.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
 
         <div class="modal-body">
+            <div class="inventory-report-mode-switch" role="tablist" aria-label="Inventory report type">
+                <button type="button" id="btnStockReportMode" class="is-active" role="tab" aria-selected="true" aria-controls="inventoryStockReportPanel">Stock Count Sheet</button>
+                <button type="button" id="btnInventoryTransactionMode" role="tab" aria-selected="false" aria-controls="inventoryTransactionReportPanel">Inventory Transactions</button>
+            </div>
+            <section id="inventoryStockReportPanel" class="inventory-report-mode-panel" role="tabpanel" aria-labelledby="btnStockReportMode">
             <div class="report-filters inventory-report-actions">
                 <div class="filter-field">
                     <label for="repCat">Category</label>
@@ -2160,14 +2234,14 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                     </select>
                 </div>
                 <button type="button" class="btn btn-primary" id="btnGenInvReport">Generate</button>
-                <div class="inventory-report-export-wrap">
-                    <button type="button" class="inventory-report-export-toggle" id="btnInvReportExportMenu" aria-label="Download inventory report" aria-haspopup="menu" aria-controls="invReportExportMenu" aria-expanded="false" disabled>
+                <div class="report-export-menu-wrap inventory-report-export-wrap">
+                    <button type="button" class="report-export-toggle" id="btnInvReportExportMenu" aria-label="Download inventory report" aria-haspopup="menu" aria-controls="invReportExportMenu" aria-expanded="false" disabled>
                         <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
                             <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
                         </svg>
                     </button>
-                    <div class="inventory-report-export-menu" id="invReportExportMenu" role="menu" aria-label="Inventory report export options" hidden>
-                        <button type="button" id="btnInvReportPdf" role="menuitem" disabled>PDF</button>
+                    <div class="report-export-menu" id="invReportExportMenu" role="menu" aria-label="Inventory report export options" hidden>
+                        <button type="button" id="btnInvReportPdf" role="menuitem" disabled>Download PDF</button>
                         <button type="button" id="btnInvReportExcel" role="menuitem" disabled>Excel (.xlsx)</button>
                     </div>
                 </div>
@@ -2192,6 +2266,46 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                     </tbody>
                 </table>
             </div>
+            </section>
+
+            <section id="inventoryTransactionReportPanel" class="inventory-report-mode-panel" role="tabpanel" aria-labelledby="btnInventoryTransactionMode" hidden>
+                <div class="report-filters inventory-transaction-actions">
+                    <div class="filter-field">
+                        <label for="invTransactionFrom">From</label>
+                        <input type="date" id="invTransactionFrom">
+                    </div>
+                    <div class="filter-field">
+                        <label for="invTransactionTo">To</label>
+                        <input type="date" id="invTransactionTo">
+                    </div>
+                    <button type="button" class="btn btn-primary" id="btnGenInvTransactions">Generate Transactions</button>
+                    <div class="report-export-menu-wrap inventory-report-export-wrap">
+                        <button type="button" class="report-export-toggle" id="btnInvTransactionExportMenu" aria-label="Download inventory transactions" aria-haspopup="menu" aria-controls="invTransactionExportMenu" aria-expanded="false" disabled>
+                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" /></svg>
+                        </button>
+                        <div class="report-export-menu" id="invTransactionExportMenu" role="menu" aria-label="Inventory transaction export options" hidden>
+                            <button type="button" id="btnInvTransactionPdf" role="menuitem" disabled>Download PDF</button>
+                            <button type="button" id="btnInvTransactionExcel" role="menuitem" disabled>Excel (.xlsx)</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="table-wrap inventory-transaction-table-wrap">
+                    <table class="data-table" id="inventoryTransactionsTable">
+                        <thead>
+                            <tr>
+                                <th>Date &amp; Time</th>
+                                <th>Item Name</th>
+                                <th>Movement</th>
+                                <th class="numeric">Quantity</th>
+                                <th>Processed By</th>
+                            </tr>
+                        </thead>
+                        <tbody id="inventoryTransactionsBody">
+                            <tr><td colspan="5" class="empty-state">Click Generate Transactions to load movements for all items.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         </div>
 
         <div class="modal-footer">
@@ -2200,7 +2314,8 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
     </div>
 </div>
 
-<script src="js/plain_report_print.js?v=20261226_standard02"></script>
+<script src="js/plain_report_print.js?v=20261227_inventory_pdf_01"></script>
+<script src="js/report_export_menu.js?v=<?= filemtime(__DIR__ . '/js/report_export_menu.js') ?>" defer></script>
 <script src="js/inventory.js?v=<?= filemtime(__DIR__ . '/js/inventory.js') ?>" defer></script>
 </body>
 </html>

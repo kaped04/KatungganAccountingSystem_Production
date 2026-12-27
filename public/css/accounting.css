@@ -155,29 +155,6 @@
 .accounting-export-menu-wrap {
   flex-shrink: 0;
 }
-.accounting-export-menu-wrap .report-export-menu a {
-  display: block;
-  padding: 8px 10px;
-  color: #334155;
-  text-align: left;
-  text-decoration: none;
-  white-space: nowrap;
-  border-radius: 5px;
-  font: inherit;
-  font-size: 12.5px;
-}
-.accounting-export-menu-wrap .report-export-menu a:hover,
-.accounting-export-menu-wrap .report-export-menu a:focus-visible {
-  color: var(--primary);
-  background: #f1f5f9;
-}
-.accounting-export-menu-wrap .report-export-menu a:focus-visible {
-  outline: 2px solid rgba(8, 48, 107, 0.3);
-  outline-offset: 2px;
-}
-.accounting-export-menu-wrap .report-export-menu [hidden] {
-  display: none;
-}
 .accounting-table {
   min-width: 1050px;
 }

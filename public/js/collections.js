@@ -50,18 +50,22 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!toast) {
       toast = document.createElement("div");
       toast.id = "revenueValidationToast";
+      toast.className = "revenue-validation-toast";
       toast.setAttribute("role", "alert");
-      toast.style.cssText =
-        "position:fixed;right:22px;bottom:22px;z-index:100000;max-width:min(420px,calc(100vw - 32px));padding:12px 16px;border-radius:9px;background:#b91c1c;color:#fff;box-shadow:0 10px 25px rgba(15,23,42,.2);font:600 13px/1.45 Poppins,Segoe UI,sans-serif;display:none;";
       document.body.appendChild(toast);
     }
     toast.textContent = message;
-    toast.style.display = "block";
+    toast.classList.add("is-visible");
     clearTimeout(validationToastTimer);
     validationToastTimer = setTimeout(function () {
-      toast.style.display = "none";
-    }, 2800);
+      toast.classList.remove("is-visible");
+    }, 3800);
   }
+
+  const serverValidationMessage = document.getElementById(
+    "collectionsValidationError",
+  )?.dataset.message;
+  if (serverValidationMessage) showValidationToast(serverValidationMessage);
 
   function openModal(modal) {
     if (!modal) return;
@@ -294,13 +298,13 @@ document.addEventListener("DOMContentLoaded", function () {
       };
     }
 
-    if (trimmed.length > 50) {
+    if (Array.from(trimmed).length > 30) {
       return {
         isValid: false,
         numbers: [],
         isRange: false,
         count: 0,
-        error: "Control number cannot exceed 50 characters.",
+        error: "Control number cannot exceed 30 characters.",
       };
     }
 
@@ -531,16 +535,8 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function syncAmountValidationError(showEmptyHint) {
       if (!amountInput) return;
-      const isEmpty = amountInput.value.trim() === "";
-      const shouldShowError =
-        isEmpty &&
-        (showEmptyHint || amountInput.dataset.amountTouched === "true");
-      const hint = row.querySelector(".amount-validation-note");
-      const amountWrap = amountInput.closest(".currency-input-prefix");
-      if (hint) hint.hidden = !shouldShowError;
-      amountWrap?.classList.toggle("amount-input-invalid", shouldShowError);
-      if (shouldShowError) amountInput.setAttribute("aria-invalid", "true");
-      else amountInput.removeAttribute("aria-invalid");
+      if (showEmptyHint) amountInput.dataset.amountTouched = "true";
+      setInlineFieldError(amountInput, amountFieldError(amountInput));
     }
 
     syncAmountValidationError(false);
@@ -637,18 +633,19 @@ document.addEventListener("DOMContentLoaded", function () {
     const appliedMethod = card.dataset.appliedPaymentMethod || select.value;
     const mixedMode = appliedMethod === "Mixed Payment";
     card.dataset.paymentMode = mixedMode ? "mixed" : "single";
-    const paymentHeading = card.querySelector(".payment-method-heading");
-    if (paymentHeading) paymentHeading.hidden = !mixedMode;
     card.querySelectorAll(".receipt-item-row").forEach(function (row) {
       const paymentControl = row.querySelector(".category-payment-control");
       const methodSelect = row.querySelector(".category-payment-method");
       if (!methodSelect) return;
-      if (paymentControl) paymentControl.hidden = !mixedMode;
+      if (paymentControl) paymentControl.hidden = false;
       methodSelect.disabled = !mixedMode;
       if (!mixedMode && applySelectedMethod) {
         methodSelect.value = appliedMethod;
         row.dataset.mixedPaymentAllocation = "false";
         setSingleCategoryPayment(row, appliedMethod);
+      } else if (mixedMode && applySelectedMethod) {
+        row.dataset.mixedPaymentAllocation = "false";
+        setSingleCategoryPayment(row, methodSelect.value || "Cash");
       }
     });
   }
@@ -705,7 +702,7 @@ document.addEventListener("DOMContentLoaded", function () {
           row.dataset.mixedPaymentAllocation = "false";
           setSingleCategoryPayment(row, method);
         });
-        syncBulkCategoryControls(card, false);
+        syncBulkCategoryControls(card, true);
       } else {
         syncBulkCategoryControls(card, true);
       }
@@ -742,7 +739,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const othersWrap = clone.querySelector(".others-extra-wrap");
     const otherDesc = clone.querySelector(".item-other-description");
     const amountInput = clone.querySelector(".category-amount-input");
+    const itemControlInput = clone.querySelector(".category-control-number");
     const removeBtn = clone.querySelector(".btn-remove-category");
+
+    if (itemControlInput) {
+      itemControlInput.value = String(itemData.control_number || "");
+    }
 
     ["Cash", "Card", "Online"].forEach(function (method) {
       const paymentInput = clone.querySelector(
@@ -1060,14 +1062,109 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   let serverCheckDebounce = null;
+  let serverCheckSequence = 0;
+
+  function categoryControlInputs() {
+    return Array.from(
+      receiptCardsContainer?.querySelectorAll(".category-control-number") || [],
+    );
+  }
+
+  function setInlineFieldError(input, message) {
+    if (!input) return;
+    const row = input.closest(".receipt-item-row");
+    let note = null;
+    if (input.matches(".category-select"))
+      note = row?.querySelector(".category-validation-note");
+    else if (input.matches(".category-control-number"))
+      note = row?.querySelector(".control-number-validation-note");
+    else if (input.matches(".item-other-description"))
+      note = row?.querySelector(".other-description-validation-note");
+    else if (input.matches(".category-amount-input"))
+      note = row?.querySelector(".amount-validation-note");
+    else if (input.id)
+      note = form?.querySelector('[data-field-error="' + input.id + '"]');
+
+    if (note) {
+      note.textContent = message;
+      note.hidden = message === "";
+    }
+    input.classList.toggle("input-error", message !== "");
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    if (input.matches(".category-amount-input"))
+      input.closest(".currency-input-prefix")?.classList.toggle(
+        "amount-input-invalid",
+        message !== "",
+      );
+  }
+
+  function controlNumberError(input) {
+    const value = input?.value.trim() || "";
+    if (!value)
+      return input?.dataset.validationTouched === "true"
+        ? "Enter a control number for this revenue category."
+        : "";
+    const parsed = parseControlNumberInput(value);
+    if (parsed.error) return parsed.error;
+    const key = value.toLocaleLowerCase();
+    const duplicateInForm = categoryControlInputs().some(function (other) {
+      return other !== input && other.value.trim().toLocaleLowerCase() === key;
+    });
+    if (duplicateInForm)
+      return "Control number already used. Enter a different number.";
+    if (input.dataset.serverDuplicate === "true")
+      return input.dataset.serverDuplicateMessage ||
+        "This control number is already in use on this date.";
+    return "";
+  }
+
+  function amountFieldError(input) {
+    const value = input?.value.trim() || "";
+    if (!value)
+      return input?.dataset.amountTouched === "true"
+        ? "Enter an amount for this revenue category."
+        : "";
+    if (!/^\d+(?:\.\d{0,2})?$/.test(value))
+      return "Use a non-negative amount with up to two decimal places.";
+    if (Number(value) > 9999999999.99)
+      return "The amount cannot exceed ₱9,999,999,999.99.";
+    return "";
+  }
+
+  function refreshControlNumberFeedback(notifyInput) {
+    let notifiedError = "";
+    categoryControlInputs().forEach(function (input) {
+      const message = controlNumberError(input);
+      setInlineFieldError(input, message);
+      const duplicate = message.includes("already in use") ||
+        message.includes("already used") ||
+        message.includes("Duplicate control numbers");
+      if (notifyInput && duplicate) {
+        const noticeKey = input.value.trim().toLocaleLowerCase();
+        if (input.dataset.lastDuplicateNotice !== noticeKey) {
+          input.dataset.lastDuplicateNotice = noticeKey;
+          if (input === notifyInput) notifiedError = message;
+        }
+      } else if (
+        !duplicate &&
+        input.dataset.lastDuplicateNotice !==
+          input.value.trim().toLocaleLowerCase()
+      ) {
+        delete input.dataset.lastDuplicateNotice;
+      }
+    });
+    if (notifiedError) showValidationToast(notifiedError);
+    return notifiedError;
+  }
 
   function checkServerDuplicates(numbers) {
-    if (!numbers || numbers.length === 0) return;
-    const date = businessDate?.value || "";
+    if (!numbers || numbers.length === 0 || !businessDate?.value) return;
+    const sequence = ++serverCheckSequence;
     const params = new URLSearchParams();
     params.set("action", "check_control_number");
-    params.set("control_numbers", numbers.join(","));
-    params.set("date", date);
+    params.set("control_numbers", JSON.stringify(numbers));
+    params.set("date", businessDate.value);
     if (selectedCollectionId?.value)
       params.set("collection_id", selectedCollectionId.value);
 
@@ -1076,211 +1173,174 @@ document.addEventListener("DOMContentLoaded", function () {
         return res.json();
       })
       .then(function (data) {
+        if (sequence !== serverCheckSequence) return;
+        categoryControlInputs().forEach(function (input) {
+          delete input.dataset.serverDuplicate;
+          delete input.dataset.serverDuplicateMessage;
+        });
+        receiptCardsContainer
+          ?.querySelectorAll(".receipt-card.card-error")
+          .forEach(function (c) {
+            c.classList.remove("card-error");
+          });
         if (data && data.exists) {
-          controlNumberInput.dataset.serverDuplicate = "true";
-          controlNumberInput.dataset.serverDuplicateMessage = data.message;
-          controlNumberInput.classList.add("input-error");
+          const duplicateNumbers = Array.isArray(data.duplicate_numbers)
+            ? data.duplicate_numbers
+            : [data.duplicate_number];
+          let firstDuplicateInput = null;
+          duplicateNumbers.forEach(function (duplicateNumber) {
+            const dupInput = categoryControlInputs().find(function (input) {
+              return input.value.trim().toLocaleLowerCase() ===
+                String(duplicateNumber || "").trim().toLocaleLowerCase();
+            });
+            if (!dupInput) return;
+            if (!firstDuplicateInput) firstDuplicateInput = dupInput;
+            dupInput.dataset.serverDuplicate = "true";
+            dupInput.dataset.serverDuplicateMessage = data.message ||
+              "This control number is already in use on this date.";
+            dupInput.closest(".receipt-card")?.classList.add("card-error");
+          });
+          if (firstDuplicateInput)
+            refreshControlNumberFeedback(firstDuplicateInput);
           if (paperControlError) {
             paperControlError.textContent = "\u26A0 " + data.message;
             paperControlError.style.display = "block";
           }
-          // Highlight duplicate card
-          const dupCard = Array.from(
-            receiptCardsContainer.querySelectorAll(".receipt-card"),
-          ).find(function (card) {
-            return card.dataset.controlNumber === data.duplicate_number;
-          });
-          if (dupCard) dupCard.classList.add("card-error");
-          if (saveReportButton) saveReportButton.disabled = true;
-        } else {
-          delete controlNumberInput.dataset.serverDuplicate;
-          delete controlNumberInput.dataset.serverDuplicateMessage;
-          controlNumberInput.classList.remove("input-error");
-          receiptCardsContainer
-            .querySelectorAll(".receipt-card.card-error")
-            .forEach(function (c) {
-              c.classList.remove("card-error");
-            });
-          if (paperControlError) {
-            paperControlError.textContent = "";
-            paperControlError.style.display = "none";
-          }
-          updateSaveReportButton();
+        } else if (paperControlError) {
+          paperControlError.textContent = "";
+          paperControlError.style.display = "none";
         }
+        refreshControlNumberFeedback();
+        updateSaveReportButton();
       })
       .catch(function () {
         if (paperControlError) {
           paperControlError.textContent =
-            "Unable to check this control number right now. The server will still validate it when saved.";
+            "Unable to check these control numbers right now. The server will still validate them when saved.";
           paperControlError.style.display = "block";
         }
       });
   }
 
   function syncReceiptCards() {
-    if (!controlNumberInput || !receiptCardsContainer) return;
-    const rawValue = controlNumberInput.value.trim();
-    const parsed = parseControlNumberInput(rawValue);
-
-    if (!rawValue) {
-      if (paperControlError) {
-        paperControlError.textContent = "";
-        paperControlError.style.display = "none";
-      }
-      controlNumberInput.classList.remove("input-error");
-      delete controlNumberInput.dataset.serverDuplicate;
-      delete controlNumberInput.dataset.serverDuplicateMessage;
-      const existingCards = Array.from(
-        receiptCardsContainer.querySelectorAll(".receipt-card"),
-      );
-      receiptCardsContainer.hidden = existingCards.length === 0;
-      existingCards.forEach(function (card) {
-        card.dataset.controlNumber = "";
-        const hiddenControl = card.querySelector(".receipt-ctrl-hidden");
-        if (hiddenControl) hiddenControl.value = "";
-        const numberLabel = card.querySelector(".receipt-number");
-        if (numberLabel) numberLabel.textContent = "number not entered";
-      });
-      updateBatchTotals();
-      updateSaveReportButton();
-      return;
-    }
-
-    if (parsed.error) {
-      controlNumberInput.classList.remove("input-error");
-      if (paperControlError) {
-        paperControlError.textContent = "";
-        paperControlError.style.display = "none";
-      }
-    }
-
-    if (rawValue.endsWith("-")) {
-      return;
-    }
-
-    if (parsed.error) {
-      return;
-    }
-
-    if (paperControlError && !controlNumberInput.dataset.serverDuplicate) {
-      paperControlError.textContent = "";
-      paperControlError.style.display = "none";
-    }
-    controlNumberInput.classList.remove("input-error");
-    receiptCardsContainer.hidden = false;
-
-    const existingCards = Array.from(
+    if (!receiptCardsContainer) return;
+    const cards = Array.from(
       receiptCardsContainer.querySelectorAll(".receipt-card"),
     );
-    const controlNumber = parsed.numbers[0];
-    let receiptCard = existingCards.find(function (card) {
-      return card.dataset.controlNumber === controlNumber;
+    cards.forEach(function (card) {
+      const firstNumber =
+        card.querySelector(".category-control-number")?.value.trim() || "";
+      card.dataset.controlNumber = firstNumber;
+      const hiddenControl = card.querySelector(".receipt-ctrl-hidden");
+      if (hiddenControl) hiddenControl.value = firstNumber;
+      const numberLabel = card.querySelector(".receipt-number");
+      if (numberLabel)
+        numberLabel.textContent = firstNumber
+          ? "#" + firstNumber
+          : "number not entered";
     });
-    if (!receiptCard && existingCards.length === 1)
-      receiptCard = existingCards[0];
-    if (!receiptCard) {
-      receiptCard = createReceiptCard(0, controlNumber);
-    } else {
-      receiptCard.dataset.controlNumber = controlNumber;
-      const hiddenControl = receiptCard.querySelector(".receipt-ctrl-hidden");
-      if (hiddenControl) hiddenControl.value = controlNumber;
-      const numberLabel = receiptCard.querySelector(".receipt-number");
-      if (numberLabel) numberLabel.textContent = "#" + controlNumber;
+    if (controlNumberInput) {
+      controlNumberInput.value =
+        cards[0]?.querySelector(".category-control-number")?.value.trim() || "";
     }
-    receiptCardsContainer.replaceChildren();
-    if (receiptCard) receiptCardsContainer.appendChild(receiptCard);
-
-    reindexAllCards();
     updateBatchTotals();
     updateSaveReportButton();
-
-    // Trigger server duplicate check
-    clearTimeout(serverCheckDebounce);
-    serverCheckDebounce = setTimeout(function () {
-      checkServerDuplicates([controlNumber]);
-    }, 300);
   }
 
   function updateSaveReportButton() {
     if (!form || !saveReportButton) return;
-    const rawValue = controlNumberInput?.value.trim() || "";
-    const parsed = parseControlNumberInput(rawValue);
-    let invalid = false;
+    refreshControlNumberFeedback();
+    let invalid =
+      !businessDate?.value ||
+      !(shiftSelect?.value || form.querySelector('input[name="shift"]')?.value);
 
-    if (
-      !rawValue ||
-      parsed.error ||
-      parsed.numbers.length !== 1 ||
-      controlNumberInput?.dataset.serverDuplicate === "true"
-    ) {
-      invalid = true;
-    }
-    if (!businessDate?.value) invalid = true;
-    if (
-      !(shiftSelect?.value || form.querySelector('input[name="shift"]')?.value)
-    )
-      invalid = true;
-
-    const cards =
-      receiptCardsContainer?.querySelectorAll(".receipt-card") || [];
+    const cards = Array.from(
+      receiptCardsContainer?.querySelectorAll(".receipt-card") || [],
+    );
     if (cards.length !== 1) invalid = true;
+
+    const seen = new Set();
+    cards.forEach(function (card) {
+      const rows = Array.from(card.querySelectorAll(".receipt-item-row"));
+      if (!rows.length) invalid = true;
+      rows.forEach(function (row) {
+        const input = row.querySelector(".category-control-number");
+        const categorySelect = row.querySelector(".category-select");
+        const amountInput = row.querySelector(".category-amount-input");
+        const otherDescription = row.querySelector(".item-other-description");
+        const val = input?.value.trim() || "";
+        const parsed = parseControlNumberInput(val);
+        const key = val.toLocaleLowerCase();
+        if (
+          !val ||
+          parsed.error ||
+          input?.dataset.serverDuplicate === "true" ||
+          seen.has(key) ||
+          !categorySelect?.value ||
+          !amountInput?.value.trim() ||
+          amountFieldError(amountInput) ||
+          (categorySelect?.value === "Others" && !otherDescription?.value.trim())
+        ) {
+          invalid = true;
+        }
+        if (val) seen.add(key);
+      });
+    });
 
     saveReportButton.disabled = invalid;
   }
 
+  function validateRequiredTopField(input) {
+    if (!input) return true;
+    const message = input.value.trim()
+      ? ""
+      : input.id === "business_date"
+        ? "Choose a business date."
+        : "Choose a shift. (Opening or Closing)";
+    setInlineFieldError(input, message);
+    return message === "";
+  }
+
+  [businessDate, shiftSelect].forEach(function (input) {
+    input?.addEventListener("blur", function () {
+      input.dataset.validationTouched = "true";
+      validateRequiredTopField(input);
+    });
+    input?.addEventListener("change", function () {
+      if (input.dataset.validationTouched === "true")
+        validateRequiredTopField(input);
+      updateSaveReportButton();
+    });
+  });
+
   form?.addEventListener("submit", function (event) {
-    const rawValue = controlNumberInput?.value.trim() || "";
-    const parsed = parseControlNumberInput(rawValue);
-
-    if (!rawValue || parsed.error) {
+    syncReceiptCards();
+    const requiredTopFields = [businessDate, shiftSelect];
+    const missingTopField = requiredTopFields.find(function (input) {
+      return !validateRequiredTopField(input);
+    });
+    if (missingTopField) {
       event.preventDefault();
-      if (paperControlError) {
-        paperControlError.textContent =
-          "\u26A0 " +
-          (parsed.error || "Please enter a valid individual control number.");
-        paperControlError.style.display = "block";
-        paperControlError.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      }
-      controlNumberInput?.focus();
+      missingTopField.dataset.validationTouched = "true";
+      validateRequiredTopField(missingTopField);
+      missingTopField.focus();
       return;
     }
-
-    if (controlNumberInput?.dataset.serverDuplicate === "true") {
-      event.preventDefault();
-      if (paperControlError) {
-        paperControlError.textContent =
-          "\u26A0 " +
-          (controlNumberInput.dataset.serverDuplicateMessage ||
-            "Duplicate control number detected.");
-        paperControlError.style.display = "block";
-        paperControlError.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      }
-      controlNumberInput.focus();
-      return;
-    }
-
-    const cards =
-      receiptCardsContainer?.querySelectorAll(".receipt-card") || [];
+    const cards = Array.from(
+      receiptCardsContainer?.querySelectorAll(".receipt-card") || [],
+    );
     if (cards.length !== 1) {
       event.preventDefault();
-      alert("Enter exactly one receipt per save.");
+      showValidationToast("Add at least one revenue category with a Control Number (CN).");
       return;
     }
 
+    const seen = new Set();
     for (const card of cards) {
-      const ctrlNum = card.dataset.controlNumber || "";
-      const subtotal = calculateCardSubtotal(card);
-
       const itemRows = card.querySelectorAll(".receipt-item-row");
       if (itemRows.length === 0) {
         event.preventDefault();
-        alert("Receipt #" + ctrlNum + " has no revenue categories.");
+        showValidationToast("Add at least one revenue category.");
         card.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
@@ -1290,15 +1350,30 @@ document.addEventListener("DOMContentLoaded", function () {
         const amt = parseAmount(
           row.querySelector(".category-amount-input")?.value,
         );
+        const amountInput = row.querySelector(".category-amount-input");
+        const cnInput = row.querySelector(".category-control-number");
+        const cnVal = cnInput?.value.trim() || "";
+        const parsed = parseControlNumberInput(cnVal);
+        const cnKey = cnVal.toLocaleLowerCase();
+
         if (!cat) {
           event.preventDefault();
-          showValidationToast(
-            "Choose a revenue category for Receipt #" + ctrlNum + ".",
+          setInlineFieldError(
+            row.querySelector(".category-select"),
+            "Choose a revenue category for this row.",
           );
           row.querySelector(".category-select")?.focus();
           card.scrollIntoView({ behavior: "smooth", block: "center" });
           return;
         }
+        if (!cnVal || parsed.error || cnInput?.dataset.serverDuplicate === "true" || seen.has(cnKey)) {
+          event.preventDefault();
+          cnInput.dataset.validationTouched = "true";
+          refreshControlNumberFeedback(cnInput);
+          cnInput?.focus();
+          return;
+        }
+        seen.add(cnKey);
         if (!row.querySelector(".category-amount-input")?.value.trim()) {
           event.preventDefault();
           const amountInput = row.querySelector(".category-amount-input");
@@ -1310,17 +1385,28 @@ document.addEventListener("DOMContentLoaded", function () {
           card.scrollIntoView({ behavior: "smooth", block: "center" });
           return;
         }
+        const amountError = amountFieldError(amountInput);
+        if (amountError) {
+          event.preventDefault();
+          amountInput.dataset.amountTouched = "true";
+          setInlineFieldError(amountInput, amountError);
+          amountInput.focus();
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
         if (cat === "Others") {
           const desc =
             row.querySelector(".item-other-description")?.value.trim() || "";
           if (!desc) {
             event.preventDefault();
-            showValidationToast(
-              "Enter a description for the Others category in Receipt #" +
-                ctrlNum +
-                ".",
+            const descriptionInput = row.querySelector(
+              ".item-other-description",
             );
-            row.querySelector(".item-other-description")?.focus();
+            setInlineFieldError(
+              descriptionInput,
+              "Enter a description for the Others revenue category.",
+            );
+            descriptionInput?.focus();
             card.scrollIntoView({ behavior: "smooth", block: "center" });
             return;
           }
@@ -1344,8 +1430,6 @@ document.addEventListener("DOMContentLoaded", function () {
               cat +
               " must equal ₱" +
               amt.toFixed(2) +
-              " in Receipt #" +
-              ctrlNum +
               ".",
           );
           row.querySelector(".category-payment-input")?.focus();
@@ -1373,6 +1457,11 @@ document.addEventListener("DOMContentLoaded", function () {
       shiftSelect.disabled = false;
       shiftSelect.value = "";
     }
+    [businessDate, shiftSelect].forEach(function (input) {
+      if (!input) return;
+      delete input.dataset.validationTouched;
+      setInlineFieldError(input, "");
+    });
     if (controlNumberInput) {
       controlNumberInput.value = "";
       controlNumberInput.classList.remove("input-error");
@@ -1542,28 +1631,112 @@ document.addEventListener("DOMContentLoaded", function () {
   updateBatchTotals();
   updateSaveReportButton();
 
-  controlNumberInput?.addEventListener("input", function () {
-    syncReceiptCards();
+  receiptCardsContainer?.addEventListener("focusout", function (event) {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement))
+      return;
+    if (input.matches(".category-select")) {
+      if (!input.value)
+        setInlineFieldError(input, "Choose a revenue category for this row.");
+      else setInlineFieldError(input, "");
+    } else if (input.matches(".category-control-number")) {
+      input.dataset.validationTouched = "true";
+      refreshControlNumberFeedback(input);
+    } else if (input.matches(".category-amount-input")) {
+      input.dataset.amountTouched = "true";
+      setInlineFieldError(
+        input,
+        amountFieldError(input),
+      );
+    } else if (input.matches(".item-other-description")) {
+      setInlineFieldError(
+        input,
+        input.required && !input.value.trim()
+          ? "Enter a description for the Others revenue category."
+          : "",
+      );
+    }
   });
-  controlNumberInput?.addEventListener("blur", function () {
-    syncReceiptCards();
-    const parsed = parseControlNumberInput(controlNumberInput.value);
-    if (parsed.error) {
-      paperControlError.textContent = "\u26A0 " + parsed.error;
-      paperControlError.style.display = "block";
-      controlNumberInput.classList.add("input-error");
-    } else if (controlNumberInput.value.trim()) {
-      paperControlError.textContent = "";
-      paperControlError.style.display = "none";
-      controlNumberInput.classList.remove("input-error");
-      checkServerDuplicates(parsed.numbers);
+
+  receiptCardsContainer?.addEventListener("change", function (event) {
+    const input = event.target;
+    if (input instanceof HTMLSelectElement && input.matches(".category-select")) {
+      setInlineFieldError(
+        input,
+        input.value ? "" : "Choose a revenue category for this row.",
+      );
+    }
+  });
+
+  receiptCardsContainer?.addEventListener("beforeinput", function (event) {
+    const input = event.target;
+    if (
+      !(input instanceof HTMLInputElement) ||
+      !input.matches(".category-control-number")
+    )
+      return;
+    const insertedText = event.data ?? event.dataTransfer?.getData("text/plain");
+    if (typeof insertedText !== "string") return;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    const nextValue =
+      input.value.slice(0, start) + insertedText + input.value.slice(end);
+    if (Array.from(nextValue).length > 30)
+      showValidationToast("Control number cannot exceed 30 characters.");
+  });
+
+  receiptCardsContainer?.addEventListener("input", function (event) {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    if (event.target.matches(".category-control-number")) {
+      event.target.dataset.validationTouched = "true";
+      delete event.target.dataset.serverDuplicate;
+      delete event.target.dataset.serverDuplicateMessage;
+      refreshControlNumberFeedback(event.target);
+      syncReceiptCards();
+      clearTimeout(serverCheckDebounce);
+      serverCheckDebounce = setTimeout(function () {
+        const numbers = categoryControlInputs()
+          .map(function (input) {
+            return input.value.trim();
+          })
+          .filter(Boolean);
+        if (numbers.length) checkServerDuplicates(numbers);
+      }, 300);
+    } else if (event.target.matches(".item-other-description")) {
+      setInlineFieldError(
+        event.target,
+        event.target.required && !event.target.value.trim()
+          ? "Enter a description for the Others revenue category."
+          : "",
+      );
     }
   });
   businessDate?.addEventListener("change", function () {
+    clearTimeout(serverCheckDebounce);
+    serverCheckSequence += 1;
+    categoryControlInputs().forEach(function (input) {
+      delete input.dataset.serverDuplicate;
+      delete input.dataset.serverDuplicateMessage;
+      delete input.dataset.lastDuplicateNotice;
+    });
+    refreshControlNumberFeedback();
     syncReceiptCards();
+    const numbers = categoryControlInputs()
+      .map(function (input) {
+        return input.value.trim();
+      })
+      .filter(Boolean);
+    if (numbers.length) checkServerDuplicates(numbers);
   });
   shiftSelect?.addEventListener("change", updateSaveReportButton);
   syncReceiptCards();
+  const initialControlNumbers = categoryControlInputs()
+    .map(function (input) {
+      return input.value.trim();
+    })
+    .filter(Boolean);
+  if (initialControlNumbers.length)
+    checkServerDuplicates(initialControlNumbers);
 
   // Clickable shift rows and shift modal triggers
   document.querySelectorAll(".clickable-shift-row").forEach(function (row) {
@@ -1927,15 +2100,6 @@ document.addEventListener("DOMContentLoaded", function () {
       });
     panel.addEventListener("click", function (event) {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest("#dailyRegisterExportToggle")) {
-        const menu = document.getElementById("dailyRegisterExportMenu");
-        const toggle = document.getElementById("dailyRegisterExportToggle");
-        if (!menu || !toggle) return;
-        menu.hidden = !menu.hidden;
-        toggle.setAttribute("aria-expanded", menu.hidden ? "false" : "true");
-        if (!menu.hidden) menu.querySelector("button:not(:disabled)")?.focus();
-        return;
-      }
       if (event.target.closest("#downloadDailyRegister")) {
         closeDailyRegisterExportMenu();
         downloadDailyRegisterPdf(panel);
@@ -1945,17 +2109,6 @@ document.addEventListener("DOMContentLoaded", function () {
       }
     });
   }
-
-  document.addEventListener("click", function (event) {
-    if (
-      !(event.target instanceof Element) ||
-      !event.target.closest(".daily-register-export-menu-wrap")
-    )
-      closeDailyRegisterExportMenu();
-  });
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape") closeDailyRegisterExportMenu();
-  });
 
   const dailyRegisterPanel = document.getElementById("dailyRegisterPanel");
   if (dailyRegisterPanel) bindDailyRegisterPanel(dailyRegisterPanel);
@@ -2123,7 +2276,7 @@ document.addEventListener("DOMContentLoaded", function () {
     return year && month && day ? year + "-" + month + "-" + day : "";
   }
 
-  if (dateFilter) dateFilter.value = getPhilippineDateValue();
+  if (dateFilter && !dateFilter.value) dateFilter.value = getPhilippineDateValue();
 
   if (shiftPerPageSelect) {
     shiftPageSize = parseInt(shiftPerPageSelect.value, 10) || 25;
@@ -2336,6 +2489,42 @@ document.addEventListener("DOMContentLoaded", function () {
   clearFiltersButton?.addEventListener("click", clearReportFilters);
   applyReportFilters();
 
+  const notificationUrl = new URL(window.location.href);
+  const focusShiftReportId =
+    notificationUrl.searchParams.get("focus_shift_report") ||
+    (!notificationUrl.searchParams.has("edit") &&
+    !notificationUrl.searchParams.has("add")
+      ? notificationUrl.searchParams.get("report_id")
+      : "");
+  if (focusShiftReportId) {
+    const targetReportRow = reportRows.find(function (row) {
+      return row.dataset.reportId === String(focusShiftReportId);
+    });
+    if (targetReportRow) {
+      const shiftReportsTab = document.getElementById("shiftReportsTab");
+      if (shiftReportsTab) activateCollectionView(shiftReportsTab);
+      if (dateFilter) dateFilter.value = targetReportRow.dataset.date || "";
+      if (shiftFilter) shiftFilter.value = targetReportRow.dataset.shift || "";
+      if (statusFilter) statusFilter.value = "";
+      const matchingRows = reportRows.filter(function (row) {
+        return (
+          row.dataset.date === targetReportRow.dataset.date &&
+          row.dataset.shift === targetReportRow.dataset.shift
+        );
+      });
+      const targetIndex = matchingRows.indexOf(targetReportRow);
+      currentShiftPage = Math.floor(Math.max(0, targetIndex) / shiftPageSize) + 1;
+      applyReportFilters();
+      window.requestAnimationFrame(function () {
+        targetReportRow.scrollIntoView({ behavior: "smooth", block: "center" });
+        targetReportRow.classList.add("shift-report-notification-focus");
+        window.setTimeout(function () {
+          targetReportRow.classList.remove("shift-report-notification-focus");
+        }, 9000);
+      });
+    }
+  }
+
   const reportMode = document.getElementById("reportPeriodMode");
   const rangeFields = document.getElementById("reportDateRangeFields");
   const monthField = document.getElementById("reportMonthField");
@@ -2343,6 +2532,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const reportTo = document.getElementById("reportDateTo");
   const reportMonth = document.getElementById("reportMonth");
   const generateButton = document.getElementById("generateReport");
+  const reportTodayButton = document.getElementById("reportToday");
   const exportExcelButton = document.getElementById("exportExcel");
   const printButton = document.getElementById("printReport");
   const reportExportToggle = document.getElementById("reportExportToggle");
@@ -2353,7 +2543,6 @@ document.addEventListener("DOMContentLoaded", function () {
   );
   const reportBody = document.getElementById("reportTableBody");
   const reportPeriod = document.getElementById("reportPeriod");
-  const reportTotal = document.getElementById("reportTotal");
   const reportTransactions = document.getElementById("reportTransactions");
   let generatedRows = [];
   let hasGeneratedReport = false;
@@ -2374,7 +2563,6 @@ document.addEventListener("DOMContentLoaded", function () {
     if (reportBody) reportBody.replaceChildren();
     document.getElementById("reportTableFoot")?.remove();
     if (reportPeriod) reportPeriod.textContent = "All dates";
-    if (reportTotal) reportTotal.textContent = formatReportCurrency(0);
     if (reportTransactions) reportTransactions.textContent = "0";
     if (reportGenerationError) {
       reportGenerationError.textContent = "";
@@ -2388,51 +2576,6 @@ document.addEventListener("DOMContentLoaded", function () {
     reportExportMenu.hidden = true;
     reportExportToggle.setAttribute("aria-expanded", "false");
   }
-
-  reportExportToggle?.addEventListener("click", function () {
-    if (reportExportToggle.disabled || !reportExportMenu) return;
-    const isOpening = reportExportMenu.hidden;
-    reportExportMenu.hidden = !isOpening;
-    reportExportToggle.setAttribute(
-      "aria-expanded",
-      isOpening ? "true" : "false",
-    );
-    if (isOpening)
-      reportExportMenu.querySelector("button:not(:disabled)")?.focus();
-  });
-
-  document.addEventListener("click", function (event) {
-    if (!event.target.closest(".report-export-menu-wrap"))
-      closeReportExportMenu();
-  });
-
-  document.addEventListener("keydown", function (event) {
-    if (
-      event.key === "Escape" &&
-      reportExportMenu &&
-      !reportExportMenu.hidden
-    ) {
-      closeReportExportMenu();
-      reportExportToggle?.focus();
-    }
-  });
-
-  reportExportMenu?.addEventListener("keydown", function (event) {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    const items = Array.from(
-      reportExportMenu.querySelectorAll("button:not(:disabled)"),
-    );
-    if (!items.length) return;
-    event.preventDefault();
-    const currentIndex = items.indexOf(document.activeElement);
-    let nextIndex = currentIndex;
-    if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = items.length - 1;
-    else if (event.key === "ArrowDown")
-      nextIndex = (currentIndex + 1 + items.length) % items.length;
-    else nextIndex = (currentIndex - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
-  });
 
   function markReportForRegeneration() {
     resetRevenueReport();
@@ -2506,6 +2649,31 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function formatReportDescription(cell) {
+    const revenueItems = Array.from(
+      cell.querySelectorAll("[data-revenue-report-item]"),
+    );
+    if (revenueItems.length) {
+      return revenueItems
+        .map(function (item) {
+          const controlNumber = item.dataset.controlNumber || "";
+          const category = item.dataset.category || "Revenue";
+          const numericAmount = reportNumericValue(item.dataset.amount || 0);
+          const amount = numericAmount === 0
+            ? "—"
+            : numericAmount.toLocaleString("en-PH", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              });
+          return (
+            (controlNumber ? "#" + controlNumber + " " : "") +
+            category +
+            ": " +
+            amount
+          );
+        })
+        .join(" | ");
+    }
+
     const items = Array.from(
       cell.querySelectorAll(".cat-breakdown-tags .cat-tag"),
     )
@@ -2516,6 +2684,17 @@ document.addEventListener("DOMContentLoaded", function () {
     return (
       items.length ? items : [cell.innerText.trim().replace(/\s+/g, " ")]
     ).join(" • ");
+  }
+
+  function formatReportControlNumber(row, fallback) {
+    const revenueItems = Array.from(
+      row.querySelectorAll("[data-revenue-report-item]"),
+    );
+    if (revenueItems.length > 1) return "Multiple";
+    if (revenueItems.length === 1) {
+      return revenueItems[0].dataset.controlNumber || fallback || "";
+    }
+    return row.dataset.controlNumber || fallback || "";
   }
 
   function generateRevenueReport() {
@@ -2563,7 +2742,7 @@ document.addEventListener("DOMContentLoaded", function () {
         // [Date, Ctrl, Description, Cash, Card, Online, Total, Remarks, Status]
         return [
           formatReportDate(row.dataset.date || cells[0] || ""),
-          cells[1] || "",
+          formatReportControlNumber(row, cells[1] || ""),
           cells[2] || "",
           formatReportCurrency(cells[3]),
           formatReportCurrency(cells[4]),
@@ -2575,7 +2754,7 @@ document.addEventListener("DOMContentLoaded", function () {
       // [Ctrl, Description, Cash, Card, Online, Total, Remarks, Status]
       return [
         formatReportDate(row.dataset.date || ""),
-        cells[0] || "",
+        formatReportControlNumber(row, cells[0] || ""),
         cells[1] || "",
         formatReportCurrency(cells[2]),
         formatReportCurrency(cells[3]),
@@ -2607,7 +2786,7 @@ document.addEventListener("DOMContentLoaded", function () {
             .split(" • ")
             .filter(Boolean)
             .forEach(function (entry, entryIndex) {
-              if (entryIndex) td.appendChild(document.createTextNode(" "));
+              if (entryIndex) td.appendChild(document.createTextNode(" | "));
               const span = document.createElement("span");
               span.className = "report-description-item";
               span.textContent = entry;
@@ -2669,7 +2848,6 @@ document.addEventListener("DOMContentLoaded", function () {
       reportBody.appendChild(tr);
     }
     if (reportPeriod) reportPeriod.textContent = range.label;
-    if (reportTotal) reportTotal.textContent = formatReportCurrency(postedSum);
     if (reportTransactions)
       reportTransactions.textContent = String(postedCount);
     generatedTotals = {
@@ -2683,6 +2861,14 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   generateButton?.addEventListener("click", generateRevenueReport);
+  reportTodayButton?.addEventListener("click", function () {
+    if (reportMode) reportMode.value = "range";
+    updateReportMode();
+    const today = getPhilippineDateValue();
+    if (reportFrom) reportFrom.value = today;
+    if (reportTo) reportTo.value = today;
+    generateRevenueReport();
+  });
 
   function reportFilenamePeriod() {
     return (reportPeriod?.textContent || "All dates").replace(
@@ -2835,15 +3021,16 @@ document.addEventListener("DOMContentLoaded", function () {
     closeReportExportMenu();
     const headers = [
       "Date",
-      "Control Number",
+      "Control Number(s)",
       "Description",
-      "Cash",
-      "Card",
-      "Online",
-      "Total",
-      "Remarks",
+      "Cash (\u20b1)",
+      "Card (\u20b1)",
+      "Online (\u20b1)",
+      "Total (\u20b1)",
     ];
-    const rows = getReportRowsWithTotals();
+    const rows = getReportRowsWithTotals().map(function (row) {
+      return row.slice(0, 7);
+    });
     const period = reportPeriod?.textContent || "All dates";
     function columnName(number) {
       let name = "";
@@ -2902,8 +3089,12 @@ document.addEventListener("DOMContentLoaded", function () {
       const cells = row
         .map(function (value, columnIndex) {
           const reference = columnName(columnIndex + 1) + sheetRow;
-          if (columnIndex >= 3 && columnIndex <= 6)
-            return numericCell(reference, value, isTotals ? 5 : 4);
+          if (columnIndex >= 3 && columnIndex <= 6) {
+            if (!isTotals && reportNumericValue(value) === 0) {
+              return textCell(reference, "—");
+            }
+            return numericCell(reference, value, isTotals ? 7 : 6);
+          }
           return textCell(reference, value, isTotals ? 5 : 0);
         })
         .join("");
@@ -2913,11 +3104,11 @@ document.addEventListener("DOMContentLoaded", function () {
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
       '<sheetViews><sheetView workbookViewId="0"><pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
-      '<cols><col min="1" max="1" width="23" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/><col min="3" max="3" width="42" customWidth="1"/><col min="4" max="7" width="15" customWidth="1"/><col min="8" max="8" width="34" customWidth="1"/></cols>' +
+      '<cols><col min="1" max="1" width="23" customWidth="1"/><col min="2" max="2" width="22" customWidth="1"/><col min="3" max="3" width="52" customWidth="1"/><col min="4" max="7" width="15" customWidth="1"/></cols>' +
       "<sheetData>" +
       sheetRows +
       '</sheetData><mergeCells count="2"><mergeCell ref="A1:H1"/><mergeCell ref="A2:H2"/></mergeCells>' +
-      '<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="portrait" paperSize="9"/></worksheet>';
+      '<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup orientation="landscape" paperSize="9"/></worksheet>';
     const files = [
       {
         name: "[Content_Types].xml",
@@ -2942,7 +3133,7 @@ document.addEventListener("DOMContentLoaded", function () {
       {
         name: "xl/styles.xml",
         content:
-          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;&#8369;&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="&quot;&#8369;&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
       },
       { name: "xl/worksheets/sheet1.xml", content: sheetXml },
     ];
@@ -3016,7 +3207,7 @@ document.addEventListener("DOMContentLoaded", function () {
         title: "COLLECTIONS & REVENUE REPORT",
         subtitle: "",
         period: pdfPeriod,
-        orientation: "portrait",
+        orientation: "landscape",
         showSystem: false,
         showGenerated: false,
         tableHtml: tableClone.outerHTML,

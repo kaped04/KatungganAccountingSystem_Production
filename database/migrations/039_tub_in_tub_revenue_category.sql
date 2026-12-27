@@ -1,4 +1,4 @@
--- Add the Tub in Tub Collections category using the existing Other Revenue account.
+-- Add the Tub Collections category using the existing Other Revenue account.
 -- This changes the category mapping only; it does not alter existing entries.
 
 START TRANSACTION;
@@ -8,7 +8,7 @@ INSERT INTO accounting_category_mappings
 VALUES
     (
         'Collections',
-        'Tub in Tub',
+        'Tub',
         'REVENUE',
         (
             SELECT id
@@ -18,7 +18,7 @@ VALUES
               AND is_active = 1
             LIMIT 1
         ),
-        'Tub in Tub revenue posted to Other Revenue (4190)',
+        'Tub revenue posted to Other Revenue (4190)',
         1
     )
 ON DUPLICATE KEY UPDATE

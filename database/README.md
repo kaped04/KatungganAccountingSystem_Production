@@ -67,8 +67,15 @@ creates Receptionist, Encoder, and Pantry roles from the corresponding users'
 current custom permission grants, assigns those users, and leaves their
 per-user permission modes and grants unchanged.
 [`migrations/039_tub_in_tub_revenue_category.sql`](./migrations/039_tub_in_tub_revenue_category.sql)
-adds the Tub in Tub Collections category and maps it to the existing Other
-Revenue account (4190); it does not add a chart account or change posted entries.
+adds the Tub Collections category and maps it to the existing Other Revenue
+account (4190); it does not add a chart account or change posted entries.
+Existing installations that already applied migration 039 should also apply
+`migrations/040_rename_tub_revenue_category.sql`.
+[`migrations/041_collection_category_control_numbers.sql`](./migrations/041_collection_category_control_numbers.sql)
+adds a manually entered control number to each new revenue-category row. It
+backfills only the category row's transaction date from its existing parent
+collection; historical category control numbers remain NULL and continue to
+display the parent collection control number.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

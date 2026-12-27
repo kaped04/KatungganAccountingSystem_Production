@@ -213,12 +213,15 @@ CREATE TABLE `collections` (
 CREATE TABLE `collection_revenue_items` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
   `collection_id` int(10) unsigned NOT NULL,
+  `transaction_date` date NOT NULL,
+  `control_number` varchar(50) DEFAULT NULL,
   `category` varchar(50) NOT NULL,
   `other_description` varchar(255) DEFAULT NULL,
   `amount` decimal(12,2) NOT NULL DEFAULT 0.00,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_cri_date_control_number` (`transaction_date`,`control_number`),
   KEY `idx_cri_collection_id` (`collection_id`),
   KEY `idx_cri_category` (`category`),
   CONSTRAINT `fk_cri_collections` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE ON UPDATE CASCADE

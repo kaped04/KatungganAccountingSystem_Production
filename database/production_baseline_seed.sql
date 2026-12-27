@@ -619,7 +619,7 @@ ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`);
 INSERT INTO `accounting_category_mappings`
 (`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`) VALUES
 ('Collections','Rental Pool Bar','REVENUE',13,'Owner-required Rental Pool Bar mapping to Pool F&B',1),
-('Collections','Tub in Tub','REVENUE',20,'Tub in Tub revenue posted to Other Revenue (4190)',1),
+('Collections','Tub','REVENUE',20,'Tub revenue posted to Other Revenue (4190)',1),
 ('Expenses','Tools and Equipment','OPEX',38,'Ordinary operating tools and equipment mapped to Office and Administrative Supplies',1),
 ('Expenses Payment','Credit Card','LIABILITY',7,'Credit Card Payable liability mapping',1),
 ('Expenses Payment','Check','ASSET',2,'Default bank account for expense check payments',1),
