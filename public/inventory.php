@@ -14,16 +14,12 @@ require_once __DIR__ . '/../app/inventory_import.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Inventory', 'view');
 $currentUser = pi_current_user();
-$userRole = (string)($authUser['role'] ?? '');
-$isAdmin = strcasecmp($userRole, 'Admin') === 0;
-$isManager = strcasecmp($userRole, 'Manager') === 0;
-$isStaff = strcasecmp($userRole, 'Staff') === 0;
-$canManageInventoryCatalog = $isAdmin || $isManager;
-
+$canManageInventoryCatalog = auth_user_can($pdo, 'Inventory', 'manage_catalog');
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
 $canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
 $canEdit = $canEditInventory;
-$canDeleteInventory = $isAdmin;
+$canDeleteInventory = in_array((string)$currentUser['role'], ['Admin', 'Manager'], true)
+    && auth_user_can($pdo, 'Inventory', 'delete');
 $canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
 $canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
 $successMessage = '';
@@ -131,7 +127,7 @@ if (isset($_GET['api'])) {
             exit;
         }
 
-        // 3. Get Item Price History (Section 3 & 4)
+        // 3. Get Item Purchase and Movement History
         if ($api === 'get_item_history') {
             $itemId = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
             if (!$itemId) {
@@ -154,17 +150,38 @@ if (isset($_GET['api'])) {
             $purchasesStmt = $pdo->prepare("
                 SELECT 
                     sr.receipt_date,
-                    COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''), NULLIF(po.supplier_name, ''), 'Store / Market') AS supplier_name,
-                    po.po_number,
-                    sri.quantity_received,
-                    sri.unit_cost,
-                    CASE WHEN sri.unit_cost IS NOT NULL THEN (sri.quantity_received * sri.unit_cost) ELSE NULL END AS line_total,
-                    CASE WHEN sri.unit_cost IS NOT NULL THEN (sri.quantity_received * sri.unit_cost) ELSE NULL END AS total_cost,
-                    sr.received_by
+                    sr.id AS receipt_id,
+                    sr.receipt_reference,
+                    MAX(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''), NULLIF(po.supplier_name, ''), 'Store / Market')) AS supplier_name,
+                    MAX(po.po_number) AS po_number,
+                    SUM(sri.quantity_accepted) AS quantity_received,
+                    CASE
+                        WHEN SUM(CASE WHEN sri.total_cost IS NOT NULL OR sri.unit_cost IS NOT NULL THEN sri.quantity_accepted ELSE 0 END) > 0
+                        THEN SUM(CASE
+                            WHEN sri.total_cost IS NOT NULL THEN sri.total_cost
+                            WHEN sri.unit_cost IS NOT NULL THEN sri.quantity_accepted * sri.unit_cost
+                            ELSE 0
+                        END) / SUM(CASE WHEN sri.total_cost IS NOT NULL OR sri.unit_cost IS NOT NULL THEN sri.quantity_accepted ELSE 0 END)
+                        ELSE NULL
+                    END AS unit_cost,
+                    CASE
+                        WHEN SUM(CASE WHEN sri.total_cost IS NOT NULL OR sri.unit_cost IS NOT NULL THEN 1 ELSE 0 END) > 0
+                        THEN SUM(CASE
+                            WHEN sri.total_cost IS NOT NULL THEN sri.total_cost
+                            WHEN sri.unit_cost IS NOT NULL THEN sri.quantity_accepted * sri.unit_cost
+                            ELSE 0
+                        END)
+                        ELSE NULL
+                    END AS total_cost,
+                    MAX(sr.received_by) AS received_by
                 FROM stock_receipt_items sri
                 JOIN stock_receipts sr ON sr.id = sri.receipt_id
                 JOIN purchase_orders po ON po.id = sr.purchase_order_id
                 WHERE sri.inventory_item_id = ?
+                    AND COALESCE(sri.quantity_accepted, 0) > 0
+                    AND (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                    AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+                GROUP BY sr.id, sr.receipt_date, sr.receipt_reference
                 ORDER BY sr.receipt_date DESC, sr.id DESC
             ");
             $purchasesStmt->execute([$itemId]);
@@ -173,17 +190,21 @@ if (isset($_GET['api'])) {
             // Movement Logs (Previous Qty -> New Qty)
             $movStmt = $pdo->prepare("
                 SELECT 
+                    sm.id,
                     sm.movement_date,
                     sm.movement_type,
                     sm.quantity_added,
                     sm.quantity_removed,
                     sm.previous_balance,
                     sm.resulting_balance,
+                    sm.unit_cost,
+                    sm.total_cost,
                     sm.department,
                     sm.reason,
                     sm.reference_no,
                     sm.created_by,
-                    sm.remarks
+                    sm.remarks,
+                    sm.receipt_id
                 FROM stock_movements sm
                 WHERE sm.inventory_item_id = ?
                 ORDER BY sm.movement_date DESC, sm.id DESC
@@ -285,14 +306,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         'classify_stock_out' => 'edit',
     ][$action] ?? null;
 
-    if (in_array($action, ['delete_item', 'bulk_delete_items'], true) && !$isAdmin) {
+    if (in_array($action, ['delete_item', 'bulk_delete_items'], true) && !$canDeleteInventory) {
         if ($isAjax) {
             http_response_code(403);
-            echo json_encode(['success' => false, 'error' => 'Only Admin users may delete inventory items.']);
+            echo json_encode(['success' => false, 'error' => 'You do not have permission to delete inventory items.']);
             exit;
         }
         http_response_code(403);
-        exit('Only Admin users may delete inventory items.');
+        exit('You do not have permission to delete inventory items.');
     }
     if ($requiredPermission === null && !in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
         if ($isAjax) {
@@ -822,8 +843,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $unitInput = $_POST['unit'] ?? null;
             $customUnitInput = $_POST['custom_unit'] ?? null;
             $activeInput = $_POST['active'] ?? null;
-            if (!$isAdmin && array_key_exists('name', $_POST) && (!is_string($nameInput) || trim($nameInput) !== (string)$curr['name'])) {
-                throw new RuntimeException('Only Administrators may change an item name.');
+            if (!$canManageInventoryCatalog && array_key_exists('name', $_POST) && (!is_string($nameInput) || trim($nameInput) !== (string)$curr['name'])) {
+                throw new RuntimeException('You do not have permission to change an item name.');
             }
             if (!$canManageInventoryCatalog) {
                 if (
@@ -837,11 +858,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     )
                     || (array_key_exists('active', $_POST) && (!is_string($activeInput) || $activeInput !== (string)$curr['active']))
                 ) {
-                    throw new RuntimeException('Only Administrators and Managers may change an item category, unit, or catalog status.');
+                    throw new RuntimeException('You do not have permission to change an item category, unit, or catalog status.');
                 }
             }
 
-            $name = $isAdmin && is_string($nameInput) ? trim($nameInput) : (string)$curr['name'];
+            $name = $canManageInventoryCatalog && is_string($nameInput) ? trim($nameInput) : (string)$curr['name'];
             $category = $canManageInventoryCatalog && is_string($categoryInput) ? trim($categoryInput) : (string)$curr['category'];
             $unitRaw = is_string($unitInput) ? trim($unitInput) : '';
             $customUnit = is_string($customUnitInput) ? trim($customUnitInput) : '';
@@ -870,7 +891,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('Please choose a valid catalog status.');
             }
 
-            if ($isAdmin) {
+            if ($canManageInventoryCatalog) {
                 $dup = pi_check_item_duplicate($pdo, $name, null, $itemId);
                 if ($dup['exact']) {
                     throw new RuntimeException("Another item with the name '{$name}' already exists in inventory (Code: {$dup['exact']['item_code']}). Names remain reserved while an item is inactive.");
@@ -1320,6 +1341,21 @@ $displayStart = $totalFilteredCount > 0 ? $offset + 1 : 0;
 $displayEnd = min($offset + $perPage, $totalFilteredCount);
 
 $pageCatalog = array_slice($displayCatalog, $offset, $perPage);
+$inventorySelectionScope = hash('sha256', json_encode([
+    (int)$currentUser['id'],
+    $search,
+    $filterCategory,
+    $filterStatus,
+    $filterActive,
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+$filteredSelectionItems = array_map(
+    static fn(array $item): array => [
+        'id' => (int)$item['id'],
+        'name' => (string)$item['name'],
+        'code' => (string)$item['item_code'],
+    ],
+    $displayCatalog
+);
 
 // Helper for pagination links
 function getPaginationUrl(int $targetPage): string {
@@ -1337,7 +1373,7 @@ $editOldCustomUnit = $editOldUnitChoice === 'other'
     : '';
 
 $expenseAccounts = [];
-if ($canEditInventory && !$isStaff) {
+if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
     $expenseAccounts = $pdo->query("
         SELECT id, account_code, account_name, account_type 
         FROM chart_of_accounts 
@@ -1355,7 +1391,7 @@ if ($canEditInventory && !$isStaff) {
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
-    <link rel="stylesheet" href="css/purchases.css">
+    <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
     <link rel="stylesheet" href="css/inventory.css?v=<?= filemtime(__DIR__ . '/css/inventory.css') ?>">
 </head>
 <body class="inventory-page">
@@ -1452,7 +1488,7 @@ if ($canEditInventory && !$isStaff) {
                 <div class="filter-field">
                     <label for="invStatus">Stock Status</label>
                     <select id="invStatus" name="status" onchange="this.form.requestSubmit()">
-                        <option value="All" <?= $filterStatus === 'All' ? 'selected' : '' ?>>All Statuses</option>
+                        <option value="All" <?= $filterStatus === 'All' ? 'selected' : '' ?>>All Status</option>
                         <option value="In Stock" <?= $filterStatus === 'In Stock' ? 'selected' : '' ?>>In Stock</option>
                         <option value="Low Stock" <?= $filterStatus === 'Low Stock' ? 'selected' : '' ?>>Low Stock</option>
                         <option value="Out of Stock" <?= $filterStatus === 'Out of Stock' ? 'selected' : '' ?>>Out of Stock</option>
@@ -1480,18 +1516,22 @@ if ($canEditInventory && !$isStaff) {
 
             <!-- Catalog Table -->
             <?php if ($canEditInventory || $canDeleteInventory): ?>
-                <div class="inventory-table-toolbar" id="inventoryTableToolbar" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>
-                    <?php if ($canEditInventory): ?><button type="button" class="btn btn-secondary" id="btnEditSelectedItem" disabled <?= $reopenEditModal ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
-                    <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= $reopenDeleteModal ? '' : 'hidden' ?>>Delete Selected</button><?php endif; ?>
-                    <button type="button" class="btn btn-secondary" id="btnCancelSelectedItems" <?= $reopenDeleteModal ? '' : 'hidden' ?>>Cancel</button>
-                    <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite">Select one item.</span>
+                <div class="inventory-table-toolbar" id="inventoryTableToolbar">
+                    <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite"></span>
+                    <button type="button" class="btn btn-primary" id="btnStartInventoryEdit" <?= ($reopenEditModal || $reopenDeleteModal) ? 'hidden' : '' ?>>Edit Item</button>
+                    <?php if ($canEditInventory): ?><button type="button" class="btn btn-primary" id="btnEditSelectedItem" disabled <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
+                    <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Delete Selected</button><?php endif; ?>
+                    <button type="button" class="btn btn-secondary" id="btnCancelSelectedItems" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Cancel</button>
                 </div>
             <?php endif; ?>
             <div class="table-wrap inventory-table-wrap">
-                <table class="data-table inventory-catalog-table <?= ($canEditInventory || $canDeleteInventory) ? 'inventory-has-selection' : '' ?>" id="inventoryTable">
+                <table class="data-table inventory-catalog-table <?= ($canEditInventory || $canDeleteInventory) ? 'inventory-has-selection' : '' ?>" id="inventoryTable"
+                    data-selection-storage-key="inventory-selection-<?= (int)$currentUser['id'] ?>-<?= $inventorySelectionScope ?>"
+                    data-filtered-items="<?= pi_h(json_encode($filteredSelectionItems, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)) ?>"
+                    data-selection-mode="<?= ($reopenEditModal || $reopenDeleteModal) ? 'true' : 'false' ?>">
                     <thead>
                         <tr>
-                            <?php if ($canEditInventory || $canDeleteInventory): ?><th class="inventory-select-column action-column" scope="col"><input type="checkbox" id="selectVisibleInventoryItems" aria-label="Select all inventory items on this page"></th><?php endif; ?>
+                            <?php if ($canEditInventory || $canDeleteInventory): ?><th class="inventory-select-column action-column" scope="col"><input type="checkbox" id="selectVisibleInventoryItems" aria-label="Select all matching inventory items across all pages"></th><?php endif; ?>
                             <th class="col-item-name">Item Name</th>
                             <th class="col-category">Category</th>
                             <th class="numeric col-stock">Current Stock</th>
@@ -1513,7 +1553,7 @@ if ($canEditInventory && !$isStaff) {
                                 if ($it['stock_status'] === 'Low Stock') $stockPill = 'status-low-stock';
                                 elseif ($it['stock_status'] === 'Out of Stock') $stockPill = 'status-out-of-stock';
                                 ?>
-                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>" data-editable="<?= $canEditInventory ? 'true' : 'false' ?>">
+                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>">
                                     <?php if ($canEditInventory || $canDeleteInventory): ?>
                                         <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && (in_array((string)$it['id'], $deleteFormOld['item_ids'] ?? [], true) || ($deleteFormOld['item_id'] ?? '') === (string)$it['id']))) ? 'checked' : '' ?>></td>
                                     <?php endif; ?>
@@ -1836,7 +1876,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             <div class="modal-header">
                 <div>
                     <h2>Edit Inventory Item</h2>
-                    <p><?= $canManageInventoryCatalog ? 'Update inventory category, unit, minimum stock level, or catalog status.' : 'Administrators and Managers manage category, unit, and catalog status. Staff may update the minimum stock level and remarks.' ?></p>
+                    <p><?= $canManageInventoryCatalog ? 'Update inventory category, unit, minimum stock level, or catalog status.' : 'You may update the minimum stock level and remarks. Catalog fields require inventory catalog permission.' ?></p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -1848,7 +1888,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 
                 <div class="filter-field" style="margin-bottom: 12px;">
                     <label for="editProdName">Product Name *</label>
-                    <input type="text" id="editProdName" name="name" value="<?= pi_h($editFormOld['name'] ?? '') ?>" required <?= !$isAdmin ? 'readonly' : '' ?>>
+                    <input type="text" id="editProdName" name="name" value="<?= pi_h($editFormOld['name'] ?? '') ?>" required <?= !$canManageInventoryCatalog ? 'readonly' : '' ?>>
                 </div>
 
                 <div class="form-grid-2" style="margin-bottom: 12px;">
@@ -2054,7 +2094,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 </div>
 
 <!-- ========================================================================= -->
-<!-- ITEM PURCHASE & MOVEMENT HISTORY MODAL (Dual-Tab)                         -->
+<!-- INVENTORY ITEM DETAILS & HISTORY MODAL                                   -->
 <!-- ========================================================================= -->
 <div class="modal" id="itemHistoryModal" aria-hidden="true">
     <div class="modal-dialog item-history-dialog">
@@ -2066,8 +2106,8 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                     </svg>
                 </div>
                 <div>
-                    <h2 class="stock-modal-title">Item Price &amp; Movement History</h2>
-                    <p class="stock-modal-subtitle">Audit logs of supplier purchase unit costs and physical inventory movements.</p>
+                    <h2 class="stock-modal-title">Inventory Item Details &amp; History</h2>
+                    <p class="stock-modal-subtitle">Stock changes, purchase costs, and resulting balances in one chronological view.</p>
                 </div>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
@@ -2113,7 +2153,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                 <div class="filter-field">
                     <label for="repStat">Status</label>
                     <select id="repStat">
-                        <option value="">All Statuses</option>
+                        <option value="">All Status</option>
                         <option value="In Stock">In Stock</option>
                         <option value="Low Stock">Low Stock</option>
                         <option value="Out of Stock">Out of Stock</option>

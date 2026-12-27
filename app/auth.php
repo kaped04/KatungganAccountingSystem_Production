@@ -7,6 +7,20 @@ function auth_default_temporary_password(): string
     return rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
 }
 
+function auth_is_staff_role_name(string $roleName): bool
+{
+    return in_array(
+        strtolower(trim($roleName)),
+        ['staff', 'receptionist', 'encoder', 'pantry'],
+        true
+    );
+}
+
+function auth_is_staff_or_manager_role_name(string $roleName): bool
+{
+    return auth_is_staff_role_name($roleName) || strcasecmp(trim($roleName), 'Manager') === 0;
+}
+
 if (date_default_timezone_get() !== 'Asia/Manila') {
     date_default_timezone_set('Asia/Manila');
 }
@@ -322,14 +336,13 @@ function auth_current_user(PDO $pdo): ?array
 
 function auth_is_business_or_designated_it_admin(PDO $pdo, array $user): bool
 {
-    return strcasecmp((string)($user['role'] ?? ''), 'Admin') === 0
+    return auth_is_designated_business_admin($pdo, $user)
         || auth_user_is_designated_it_super_admin($pdo, $user);
 }
 
-function auth_is_tin_manager(array $user): bool
+function auth_user_is_manager(array $user): bool
 {
-    return strcasecmp((string)($user['username'] ?? ''), 'tin') === 0
-        && strcasecmp((string)($user['role'] ?? ''), 'Manager') === 0;
+    return strcasecmp((string)($user['role'] ?? ''), 'Manager') === 0;
 }
 
 /**
@@ -348,11 +361,12 @@ function auth_is_designated_business_admin(PDO $pdo, array $user): bool
 }
 
 /**
- * Save & Quit is restricted to Liza's designated business-admin account and Tin.
+ * Save & Quit is controlled by the account's persisted Settings permission.
  */
 function auth_can_save_and_quit(PDO $pdo, array $user): bool
 {
-    return auth_is_designated_business_admin($pdo, $user) || auth_is_tin_manager($user);
+    require_once __DIR__ . '/permissions.php';
+    return auth_user_has_permission($pdo, $user, 'Settings', 'save_and_quit');
 }
 
 function auth_user_is_designated_it_super_admin(PDO $pdo, array $user): bool

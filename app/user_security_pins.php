@@ -46,8 +46,8 @@ function user_security_verify_pin(
     string $auditAction,
     bool $allowForcedChange = false
 ): bool {
-    if (!auth_is_tin_manager($actor)) {
-        throw new RuntimeException('This Security PIN is reserved for Tin’s Manager account.');
+    if (!auth_user_is_manager($actor)) {
+        throw new RuntimeException('Only Manager accounts can use a Manager Security PIN.');
     }
 
     $ownsTransaction = !$pdo->inTransaction();
@@ -151,22 +151,22 @@ function user_security_change_own_pin(
     }
 }
 
-function user_security_provision_manager_pin(PDO $pdo, array $actor): string
+function user_security_provision_manager_pin(PDO $pdo, array $actor, int $targetUserId): string
 {
     if (!auth_is_it_super_admin($pdo, $actor)) {
-        throw new RuntimeException('Only the designated IT Super Admin can provision or recover Tin’s Security PIN.');
+        throw new RuntimeException('Only the designated IT Super Admin can provision or recover Manager Security PINs.');
     }
 
     $stmt = $pdo->prepare("
-        SELECT id FROM app_users
-        WHERE username = 'tin' AND status = 'Active'
-          AND role_id = (SELECT id FROM app_roles WHERE name = 'Manager')
+        SELECT u.id FROM app_users u
+        JOIN app_roles r ON r.id = u.role_id
+        WHERE u.id = ? AND u.status = 'Active' AND r.name = 'Manager'
         LIMIT 1
     ");
-    $stmt->execute();
+    $stmt->execute([$targetUserId]);
     $targetUserId = (int)$stmt->fetchColumn();
     if ($targetUserId <= 0) {
-        throw new RuntimeException('Tin’s active Manager account was not found.');
+        throw new RuntimeException('The selected active Manager account was not found.');
     }
 
     $temporaryPin = (string)random_int(10000000, 99999999);

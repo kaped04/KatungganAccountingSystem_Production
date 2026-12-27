@@ -8,9 +8,9 @@ require_once __DIR__ . '/../app/notifications.php';
 require_once __DIR__ . '/../app/revenue_categories.php';
 
 $authUser = auth_require_login($pdo);
-$isBusinessAdmin = auth_is_business_or_designated_it_admin($pdo, $authUser);
-$isManagerOrBusinessAdmin = $isBusinessAdmin || strcasecmp((string)$authUser['role'], 'Manager') === 0;
-$isStaffManagerOrBusinessAdmin = $isManagerOrBusinessAdmin || strcasecmp((string)$authUser['role'], 'Staff') === 0;
+$isBusinessAdmin = auth_is_designated_business_admin($pdo, $authUser);
+$isManager = auth_user_is_manager($authUser);
+$isManagerOrBusinessAdmin = $isBusinessAdmin || $isManager;
 $canViewCollections = auth_user_can($pdo, 'Collections & Revenue', 'view');
 $canViewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view');
 if (!$canViewCollections && !$canViewShifts) {
@@ -140,6 +140,22 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_deposit_details') {
         $deposit = $stmt->fetch(PDO::FETCH_ASSOC);
     }
 
+    if ($deposit && !empty($deposit['collection_id'])) {
+        $receiptVisibility = receiptSelectionVisibilityFilter($authUser, $isBusinessAdmin);
+        if ($receiptVisibility['sql'] !== '') {
+            $visibleDepositStatement = $pdo->prepare(
+                'SELECT c.id FROM collections c LEFT JOIN daily_sales_reports r ON r.id=c.daily_sales_report_id WHERE c.id=:deposit_collection_id AND (' . $receiptVisibility['sql'] . ') LIMIT 1'
+            );
+            $visibleDepositStatement->execute(array_merge(
+                [':deposit_collection_id' => (int)$deposit['collection_id']],
+                $receiptVisibility['params']
+            ));
+            if (!$visibleDepositStatement->fetchColumn()) {
+                $deposit = null;
+            }
+        }
+    }
+
     if ($deposit) {
         echo json_encode(['success' => true, 'deposit' => $deposit]);
     } else {
@@ -157,30 +173,30 @@ $unlinkedCollections = [];
 $customCategories = [];
 $openAddModal = false;
 $paperCategories = [
-    'Food',
+    'Café',
     'Beverage',
     'Pool F&B',
     'Souvenir',
     'Room',
-    'Cafe',
     'Entrance',
     'Tour',
     'Event',
+    'Tub in Tub',
     'Others'
 ];
 $collectionDepartments = ['Kitchen', 'Bar', 'Housekeeping', 'Maintenance', 'Reception', 'Others'];
 $editorRows = [];
 
 $standardCategories = [
-    'Food',
+    'Café',
     'Beverage',
     'Pool F&B',
     'Souvenir',
     'Room',
-    'Cafe',
     'Entrance',
     'Tour',
-    'Event'
+    'Event',
+    'Tub in Tub'
 ];
 
 $paymentColumns = [
@@ -331,30 +347,181 @@ function isDuplicateReceiptNumberException(PDOException $exception): bool
         && strpos($exception->getMessage(), 'uq_collections_date_control_number') !== false;
 }
 
-function receiptSelectionVisibilityFilter(array $authUser): array
+function shiftReportIsOwnedByUser(array $report, array $user): bool
+{
+    $creatorId = (int)($report['created_by_user_id'] ?? 0);
+    if ($creatorId > 0) {
+        return $creatorId === (int)($user['id'] ?? 0);
+    }
+
+    $preparedBy = (string)($report['prepared_by'] ?? '');
+    return $preparedBy !== ''
+        && in_array($preparedBy, [
+            (string)($user['username'] ?? ''),
+            (string)($user['name'] ?? ''),
+        ], true);
+}
+
+function shiftReportVisibilityFilter(array $authUser, bool $isBusinessAdmin = false): array
 {
     $role = strtolower((string)($authUser['role'] ?? ''));
-    if ($role === 'staff') {
+    $isStaffRole = auth_is_staff_role_name($role);
+    $staffPreparer = "EXISTS (
+        SELECT 1
+        FROM app_users shift_preparer
+        JOIN app_roles shift_preparer_role ON shift_preparer_role.id = shift_preparer.role_id
+        WHERE (
+            shift_preparer.id = r.created_by_user_id
+            OR (r.created_by_user_id IS NULL AND (
+                shift_preparer.username = r.prepared_by
+                OR shift_preparer.full_name = r.prepared_by
+            ))
+        )
+          AND shift_preparer_role.name IN ('Staff', 'Receptionist', 'Encoder', 'Pantry')
+    )";
+    $managerVerified = "r.status = 'Checked'
+        AND r.verified_by_user_id IS NOT NULL
+        AND r.verified_at IS NOT NULL
+        AND EXISTS (
+            SELECT 1
+            FROM app_users shift_verifier
+            JOIN app_roles shift_verifier_role ON shift_verifier_role.id = shift_verifier.role_id
+            WHERE shift_verifier.id = r.verified_by_user_id
+              AND shift_verifier_role.name = 'Manager'
+        )";
+
+    if ($isStaffRole) {
         return [
-            'sql' => "(r.prepared_by = :receipt_owner OR (c.daily_sales_report_id IS NULL AND c.entered_by = :receipt_entered_by))",
+            'sql' => "(r.created_by_user_id = :shift_staff_owner_id
+                OR (r.created_by_user_id IS NULL AND (
+                    r.prepared_by = :shift_staff_owner_username
+                    OR r.prepared_by = :shift_staff_owner_name
+                ))) AND (
+                    r.status IN ('Open', 'Submitted', 'Submitted for Review', 'Returned for Correction', 'Checked')
+                OR ({$managerVerified})
+            )",
             'params' => [
-                ':receipt_owner' => $authUser['username'],
-                ':receipt_entered_by' => mb_substr($authUser['name'], 0, 50),
+                ':shift_staff_owner_id' => (int)$authUser['id'],
+                ':shift_staff_owner_username' => $authUser['username'],
+                ':shift_staff_owner_name' => $authUser['name'],
             ],
         ];
     }
 
-    if ($role === 'admin') {
+    if ($role === 'manager') {
         return [
-            'sql' => "(r.status IN ('Checked', 'Cash Received') OR r.prepared_by = :receipt_admin_owner OR c.daily_sales_report_id IS NULL OR c.entered_by = :receipt_admin_entered_by)",
+            'sql' => "(
+                (r.status IN ('Submitted', 'Submitted for Review') AND {$staffPreparer})
+                OR (r.status IN ('Open', 'Submitted', 'Checked') AND (
+                    r.created_by_user_id = :shift_manager_owner_id
+                    OR (r.created_by_user_id IS NULL AND (
+                        r.prepared_by = :shift_manager_owner_username
+                        OR r.prepared_by = :shift_manager_owner_name
+                    ))
+                ))
+                OR ({$managerVerified})
+            )",
             'params' => [
-                ':receipt_admin_owner' => $authUser['username'],
-                ':receipt_admin_entered_by' => mb_substr($authUser['name'], 0, 50),
+                ':shift_manager_owner_id' => (int)$authUser['id'],
+                ':shift_manager_owner_username' => $authUser['username'],
+                ':shift_manager_owner_name' => $authUser['name'],
             ],
         ];
     }
 
-    return ['sql' => '', 'params' => []];
+    if ($isBusinessAdmin) {
+        return [
+            'sql' => "(r.status = 'Checked' AND r.verified_by_user_id IS NOT NULL AND r.verified_at IS NOT NULL)",
+            'params' => [],
+        ];
+    }
+
+    return ['sql' => '1 = 0', 'params' => []];
+}
+
+function receiptSelectionVisibilityFilter(array $authUser, bool $isBusinessAdmin = false): array
+{
+    $role = strtolower((string)($authUser['role'] ?? ''));
+    $isStaffRole = auth_is_staff_role_name($role);
+    $reportVisibility = shiftReportVisibilityFilter($authUser, $isBusinessAdmin);
+    if ($reportVisibility['sql'] === '') {
+        return $reportVisibility;
+    }
+
+    if ($isStaffRole || $role === 'manager') {
+        $enteredByParameter = $isStaffRole ? ':receipt_staff_entered_by' : ':receipt_manager_entered_by';
+        $reportVisibility['sql'] = "({$reportVisibility['sql']} OR (c.daily_sales_report_id IS NULL AND c.entered_by = {$enteredByParameter}))";
+        $reportVisibility['params'][$enteredByParameter] = mb_substr((string)($authUser['name'] ?? ''), 0, 50);
+    }
+
+    return $reportVisibility;
+}
+
+function displayShiftReportStatus(string $status, string $role): string
+{
+    if ($status === 'Submitted for Review') {
+        return 'Submitted';
+    }
+    if ($status === 'Returned for Correction' && auth_is_staff_role_name($role)) {
+        return 'Open';
+    }
+    if ($status === 'Cash Received') {
+        return 'Checked';
+    }
+    return $status;
+}
+
+function collectionsAuditShiftWorkflow(PDO $pdo, array $user, int $reportId, string $action, array $details): void
+{
+    $statement = $pdo->prepare("
+        INSERT INTO audit_log (user_id, actor, action, entity, record_id, details, created_at)
+        VALUES (:user_id, :actor, :action, 'daily_sales_reports', :record_id, :details, NOW())
+    ");
+    $statement->execute([
+        ':user_id' => (int)$user['id'],
+        ':actor' => substr((string)$user['name'] . ' [' . (string)$user['role'] . ']', 0, 100),
+        ':action' => substr($action, 0, 80),
+        ':record_id' => $reportId,
+        ':details' => json_encode($details, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+    ]);
+}
+
+/** Post collection journals after the report has reached its authorized review state. */
+function collectionsPostCheckedReportDrafts(PDO $pdo, int $reportId, array $user): array
+{
+    $report = $pdo->prepare('SELECT status FROM daily_sales_reports WHERE id = ? FOR UPDATE');
+    $report->execute([$reportId]);
+    $reportStatus = $report->fetchColumn();
+    if ($reportStatus !== 'Checked') {
+        throw new RuntimeException('Collection journals can only be auto-posted after the shift report is checked.');
+    }
+
+    $drafts = $pdo->prepare("
+        SELECT je.id
+        FROM journal_entries je
+        JOIN collections c ON c.id = je.source_id
+        WHERE je.source_table = 'collections'
+          AND je.status = 'Draft'
+          AND c.daily_sales_report_id = ?
+          AND c.status = 'Posted'
+        ORDER BY je.id
+        FOR UPDATE
+    ");
+    $drafts->execute([$reportId]);
+    $posted = 0;
+    $issues = [];
+
+    foreach ($drafts->fetchAll(PDO::FETCH_COLUMN) as $draftId) {
+        $entryId = (int)$draftId;
+        $issue = gl_try_auto_post_source($pdo, $entryId, $user, false);
+        if ($issue !== null) {
+            $issues[] = 'Entry ' . $entryId . ': ' . $issue;
+        } else {
+            $posted++;
+        }
+    }
+
+    return ['posted' => $posted, 'issues' => $issues];
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['action'] ?? '') === 'receipt_selection_data') {
@@ -392,7 +559,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['action'] ?? '') =
         $params[':receipt_control_search'] = '%' . $controlSearch . '%';
     }
 
-    $visibilityFilter = receiptSelectionVisibilityFilter($authUser);
+    $visibilityFilter = receiptSelectionVisibilityFilter($authUser, $isBusinessAdmin);
     if ($visibilityFilter['sql'] !== '') {
         $where[] = $visibilityFilter['sql'];
         $params += $visibilityFilter['params'];
@@ -409,6 +576,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['action'] ?? '') =
         $summaryStatement->execute($params);
         $summary = $summaryStatement->fetch(PDO::FETCH_ASSOC);
 
+        $receiptItemCategoryExpr = revenueCategorySqlExpression('cri.category');
+        $receiptLegacyCategoryExpr = revenueCategorySqlExpression('c.revenue_category');
         $receiptsStatement = $pdo->prepare(
             "SELECT c.id,
                     c.control_number,
@@ -421,7 +590,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['action'] ?? '') =
                                     WHEN cri.category = 'Others'
                                          AND NULLIF(TRIM(cri.other_description), '') IS NOT NULL
                                     THEN CONCAT('Others: ', cri.other_description)
-                                    ELSE cri.category
+                                    ELSE {$receiptItemCategoryExpr}
                                 END
                                 ORDER BY cri.category
                                 SEPARATOR ', '
@@ -429,7 +598,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && ($_GET['action'] ?? '') =
                             FROM collection_revenue_items cri
                             WHERE cri.collection_id = c.id
                         ),
-                        c.revenue_category
+                        {$receiptLegacyCategoryExpr}
                     ) AS revenue_categories,
                     c.amount
              FROM collections c
@@ -507,7 +676,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') ==
         "c.status = 'Posted'",
         'c.id IN (' . implode(',', $idPlaceholders) . ')',
     ];
-    $visibilityFilter = receiptSelectionVisibilityFilter($authUser);
+    $visibilityFilter = receiptSelectionVisibilityFilter($authUser, $isBusinessAdmin);
     if ($visibilityFilter['sql'] !== '') {
         $where[] = $visibilityFilter['sql'];
         $idParams += $visibilityFilter['params'];
@@ -570,7 +739,9 @@ $currentReport = null;
 try {
     if ($reportId !== null) {
         $reportStatement = $pdo->prepare(
-            "SELECT id, business_date, shift, prepared_by, status
+            "SELECT id, business_date, shift, prepared_by, created_by_user_id, submitted_at, checked_by,
+                    verified_by_user_id, verified_at, cash_received_by, cash_received_at,
+                    cash_handover_amount, remarks, status
              FROM daily_sales_reports
              WHERE id = :id
              LIMIT 1"
@@ -583,9 +754,23 @@ try {
             http_response_code(404);
             exit('The selected Daily Sales Report could not be found.');
         }
+        $reportVisibility = shiftReportVisibilityFilter($authUser, $isBusinessAdmin);
+        if ($reportVisibility['sql'] !== '') {
+            $visibleReportStatement = $pdo->prepare(
+                'SELECT r.id FROM daily_sales_reports r WHERE r.id = :visible_report_id AND (' . $reportVisibility['sql'] . ') LIMIT 1'
+            );
+            $visibleReportStatement->execute(array_merge(
+                [':visible_report_id' => $reportId],
+                $reportVisibility['params']
+            ));
+            if (!$visibleReportStatement->fetchColumn()) {
+                http_response_code(404);
+                exit('The selected Daily Sales Report could not be found.');
+            }
+        }
         if (
-            strcasecmp((string)$authUser['role'], 'Staff') === 0 &&
-            (string)($currentReport['prepared_by'] ?? '') !== (string)$authUser['username']
+            auth_is_staff_role_name((string)$authUser['role'])
+            && !shiftReportIsOwnedByUser($currentReport, $authUser)
         ) {
             http_response_code(404);
             exit('The selected Daily Sales Report could not be found.');
@@ -594,9 +779,18 @@ try {
 
     if (isset($_GET['edit']) && $_GET['edit'] === '1') {
         auth_require_permission($pdo, 'Collections & Revenue', 'edit');
-        if ($currentReport === null || $currentReport['status'] !== 'Open') {
+        auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'edit');
+        $isStaffReturnedReport = $currentReport !== null
+            && $currentReport['status'] === 'Returned for Correction'
+            && auth_is_staff_role_name((string)$authUser['role'])
+            && shiftReportIsOwnedByUser($currentReport, $authUser);
+        $canEditOwnOpenReport = $currentReport !== null
+            && auth_is_staff_or_manager_role_name((string)$authUser['role'])
+            && shiftReportIsOwnedByUser($currentReport, $authUser)
+            && $currentReport['status'] === 'Open';
+        if (!$canEditOwnOpenReport && !$isStaffReturnedReport) {
             http_response_code(409);
-            exit('Only an Open shift report can be edited.');
+            exit('Only an Open shift report or your returned report can be edited.');
         }
         if ($editingCollectionId !== null) {
             $editCollectionStatement = $pdo->prepare(
@@ -619,6 +813,9 @@ try {
     }
     if (isset($_GET['add']) && $_GET['add'] === '1') {
         auth_require_permission($pdo, 'Collections & Revenue', 'add');
+        if (!$isBusinessAdmin) {
+            auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'add');
+        }
     }
 
     $categoryStatement = $pdo->query(
@@ -642,15 +839,19 @@ try {
     $legacyCategories = $legacyCategoryStatement->fetchAll(PDO::FETCH_COLUMN);
 
     $excludedCategories = array_map('strtolower', $standardCategories);
+    $excludedCategories = array_merge($excludedCategories, ['food', 'cafe', 'tab']);
     $excludedCategories[] = 'transpo';
-    $excludedCategories[] = 'café';
     $excludedCategories[] = 'others';
 
     $customCategories = array_values(array_unique(array_filter(
         array_merge($savedCategories, $legacyCategories),
         function ($category) use ($excludedCategories) {
+            $normalizedCategory = canonicalRevenueCategory(trim((string)$category));
+            $normalizedKey = function_exists('mb_strtolower')
+                ? mb_strtolower($normalizedCategory, 'UTF-8')
+                : strtolower($normalizedCategory);
             return !in_array(
-                strtolower(trim((string) $category)),
+                $normalizedKey,
                 $excludedCategories,
                 true
             );
@@ -677,44 +878,53 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
         $mode = $postedReportId ? 'edit' : 'add';
         auth_require_permission($pdo, 'Collections & Revenue', $mode);
+        if (!$isBusinessAdmin) {
+            if (!auth_is_staff_or_manager_role_name((string)$authUser['role'])) {
+                http_response_code(403);
+                exit('Only Staff and Managers can create or edit shift reports.');
+            }
+            auth_require_permission($pdo, 'Daily Sales / Shift Summary', $mode);
+        }
     } elseif ($postedAction === 'create_shift') {
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'add');
         auth_require_permission($pdo, 'Collections & Revenue', 'add');
     } elseif ($postedAction === 'add_transaction') {
-        $postedReportId = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
-        if ($postedReportId && $isBusinessAdmin) {
-            $checkReport = $pdo->prepare('SELECT prepared_by FROM daily_sales_reports WHERE id = ?');
-            $checkReport->execute([$postedReportId]);
-            $prepBy = (string)$checkReport->fetchColumn();
-            if ($prepBy !== '' && $prepBy !== (string)$authUser['username']) {
-                http_response_code(403);
-                exit('Administrators cannot edit or add transactions to shift reports prepared by Staff.');
-            }
+        if (!auth_is_staff_or_manager_role_name((string)$authUser['role'])) {
+            http_response_code(403);
+            exit('Only Staff and Managers can add collections to shift reports.');
         }
         auth_require_permission($pdo, 'Collections & Revenue', 'add');
+        auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'edit');
     } elseif ($postedAction === 'submit_shift') {
-        if ($isBusinessAdmin) {
+        if (!auth_is_staff_role_name((string)$authUser['role'])) {
             http_response_code(403);
-            exit('Administrators cannot submit shift summaries. Reports must be prepared by Staff.');
+            exit('Only Staff may submit their shift summaries to the Manager.');
+        }
+        auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'submit');
+    } elseif ($postedAction === 'submit_manager_shift') {
+        if (!$isManager) {
+            http_response_code(403);
+            exit('Only a Manager can submit their own shift summary.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'submit');
     } elseif ($postedAction === 'check_shift') {
-        if (!$isManagerOrBusinessAdmin) {
+        if (!$isManager) {
             http_response_code(403);
-            exit('Only a Manager or Administrator can review and verify shift reports.');
+            exit('Only a Manager can verify Staff reports or finalize their own shift.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'check');
     } elseif ($postedAction === 'return_shift') {
-        if (!$isManagerOrBusinessAdmin) {
+        if (!$isManager) {
             http_response_code(403);
-            exit('Only a Manager or Administrator can return shift reports for correction.');
+            exit('Only a Manager can return Staff shift reports for correction.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'return');
     } elseif ($postedAction === 'confirm_cash') {
-        if (!$isBusinessAdmin) {
+        if (!$isManager) {
             http_response_code(403);
-            exit('Only an Administrator can confirm receipt of cash handover.');
+            exit('Only a Manager can record cash receipt for a checked shift report.');
         }
+        auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'check');
     } elseif (in_array($postedAction, ['gd_service_earned', 'gd_cancel', 'gd_request_refund', 'gd_review_refund', 'gd_disburse_refund'], true)) {
         // Authorized within specific action blocks
     } elseif ($postedAction === 'mark_notifications_read') {
@@ -733,7 +943,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
 if (
     ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' &&
-    in_array((string)($_POST['action'] ?? ''), ['submit_shift', 'check_shift', 'return_shift', 'confirm_cash'], true)
+    in_array((string)($_POST['action'] ?? ''), ['submit_shift', 'submit_manager_shift', 'check_shift', 'return_shift', 'confirm_cash'], true)
 ) {
     $action = (string)$_POST['action'];
     $reportIdForAction = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
@@ -741,17 +951,21 @@ if (
         http_response_code(400);
         exit('A valid shift report is required.');
     }
-    if ($action === 'submit_shift' && !$isStaffManagerOrBusinessAdmin) {
+    if ($action === 'submit_shift' && !auth_is_staff_role_name((string)$authUser['role'])) {
         http_response_code(403);
-        exit('Only authorized users can submit a shift report.');
+        exit('Only Staff may submit their shift summaries to the Manager.');
     }
-    if (in_array($action, ['check_shift', 'return_shift'], true) && !$isManagerOrBusinessAdmin) {
+    if ($action === 'submit_manager_shift' && !$isManager) {
         http_response_code(403);
-        exit('Only a Manager or Administrator can review and verify a shift report.');
+        exit('Only a Manager can submit their own shift summary.');
     }
-    if ($action === 'confirm_cash' && !$isBusinessAdmin) {
+    if (in_array($action, ['check_shift', 'return_shift'], true) && !$isManager) {
         http_response_code(403);
-        exit('Only an Administrator can confirm receipt of cash handover.');
+        exit('Only a Manager can verify Staff reports, return them, or finalize their own shift.');
+    }
+    if ($action === 'confirm_cash' && !$isManager) {
+        http_response_code(403);
+        exit('Only a Manager can record cash receipt for a checked shift report.');
     }
 
     $returnReason = trim((string)($_POST['return_reason'] ?? ''));
@@ -762,23 +976,53 @@ if (
 
     $pdo->beginTransaction();
     try {
-        $lock = $pdo->prepare('SELECT id, status, business_date, shift, prepared_by, checked_by, remarks FROM daily_sales_reports WHERE id = ? FOR UPDATE');
+        $lock = $pdo->prepare('SELECT id, status, business_date, shift, prepared_by, created_by_user_id, checked_by, verified_by_user_id, verified_at, cash_received_by, cash_received_at, cash_handover_amount, remarks FROM daily_sales_reports WHERE id = ? FOR UPDATE');
         $lock->execute([$reportIdForAction]);
         $report = $lock->fetch(PDO::FETCH_ASSOC);
         if (!$report) {
             throw new RuntimeException('The shift report could not be found.');
         }
-        if (
-            $authUser['role'] === 'Staff' &&
-            (string)($report['prepared_by'] ?? '') !== (string)$authUser['username'] &&
-            $action === 'submit_shift'
-        ) {
+        if (in_array($action, ['submit_shift', 'submit_manager_shift'], true) && !shiftReportIsOwnedByUser($report, $authUser)) {
             throw new RuntimeException('You can only submit your own shift reports.');
         }
 
+        $preparerRole = null;
+        if (in_array($action, ['check_shift', 'return_shift'], true) && $isManager) {
+            $preparerRoleStatement = $pdo->prepare("
+                SELECT r.name
+                FROM app_users u
+                JOIN app_roles r ON r.id = u.role_id
+                WHERE u.id = ?
+                   OR u.username = ?
+                   OR u.full_name = ?
+                ORDER BY (u.id = ?) DESC
+                LIMIT 1
+            ");
+            $preparerRoleStatement->execute([
+                (int)($report['created_by_user_id'] ?? 0),
+                (string)$report['prepared_by'],
+                (string)$report['prepared_by'],
+                (int)($report['created_by_user_id'] ?? 0),
+            ]);
+            $preparerRole = (string)$preparerRoleStatement->fetchColumn();
+            if ($action === 'return_shift' && !auth_is_staff_role_name($preparerRole)) {
+                throw new RuntimeException('Managers may return only Staff shift summaries for correction.');
+            }
+            if (
+                $action === 'check_shift'
+                && !auth_is_staff_role_name($preparerRole)
+                && !(strcasecmp($preparerRole, 'Manager') === 0
+                    && shiftReportIsOwnedByUser($report, $authUser))
+            ) {
+                throw new RuntimeException('Managers may verify Staff reports or finalize only their own shift summary.');
+            }
+        }
+
         // Look up prepared_by staff user id for direct notification
-        $staffUserId = null;
-        if (!empty($report['prepared_by'])) {
+        $staffUserId = !empty($report['created_by_user_id'])
+            ? (int)$report['created_by_user_id']
+            : null;
+        if ($staffUserId === null && !empty($report['prepared_by'])) {
             $staffLookup = $pdo->prepare("SELECT id FROM app_users WHERE username = ? OR full_name = ? LIMIT 1");
             $staffLookup->execute([$report['prepared_by'], $report['prepared_by']]);
             $staffUserVal = $staffLookup->fetchColumn();
@@ -790,103 +1034,141 @@ if (
         $cashSumStmt->execute([$reportIdForAction]);
         $shiftCashAmount = (float)$cashSumStmt->fetchColumn();
 
-        if ($action === 'submit_shift') {
-            if ($report['status'] !== 'Open') throw new RuntimeException('Only an Open report can be submitted.');
-            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Submitted' WHERE id=? AND status='Open'");
-            $update->execute([$reportIdForAction]);
-            pi_audit($pdo, 'Submit Shift Report', 'daily_sales_reports', $reportIdForAction);
-
-            // Notify Managers to review details
-            notifications_create(
+        if (in_array($action, ['submit_shift', 'submit_manager_shift'], true)) {
+            if (!in_array($report['status'], ['Open', 'Returned for Correction'], true)) {
+                throw new RuntimeException('Only an Open or returned shift report can be submitted.');
+            }
+            if ($action === 'submit_manager_shift' && $report['status'] !== 'Open') {
+                throw new RuntimeException('Only an Open shift summary can be submitted for manager finalization.');
+            }
+            $wasReturned = $report['status'] === 'Returned for Correction'
+                || strpos((string)($report['remarks'] ?? ''), '[Returned by ') !== false;
+            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Submitted', submitted_at=NOW(), checked_by=NULL, verified_by_user_id=NULL, verified_at=NULL WHERE id=? AND status=?");
+            $update->execute([$reportIdForAction, $report['status']]);
+            if ($update->rowCount() !== 1) throw new RuntimeException('The shift report could not be submitted. Reload and try again.');
+            $isManagerSubmission = $action === 'submit_manager_shift';
+            collectionsAuditShiftWorkflow(
                 $pdo,
-                'Manager',
-                null,
-                'New Shift Summary Submitted',
-                "Staff {$authUser['name']} submitted the {$report['shift']} Shift Summary for {$report['business_date']} (Cash: ₱" . number_format($shiftCashAmount, 2) . "). Please review details.",
-                "collections.php?report_id={$reportIdForAction}"
+                $authUser,
+                $reportIdForAction,
+                $isManagerSubmission
+                    ? 'Submit Manager Shift for Finalization'
+                    : ($wasReturned ? 'Resubmit Shift Report for Manager Review' : 'Submit Shift Report'),
+                [
+                    'submitted_by' => $authUser['username'],
+                    'submitted_at' => date('Y-m-d H:i:s'),
+                    'status' => 'Submitted',
+                ]
             );
+
+            if (!$isManagerSubmission) {
+                notifications_create(
+                    $pdo,
+                    'Manager',
+                    null,
+                    $wasReturned ? 'Shift Summary Resubmitted for Review' : 'New Shift Summary Submitted',
+                    "Staff {$authUser['name']} submitted the {$report['shift']} Shift Summary for {$report['business_date']} (Cash: ₱" . number_format($shiftCashAmount, 2) . "). Please review and accept the report.",
+                    "collections.php?report_id={$reportIdForAction}"
+                );
+            }
         } elseif ($action === 'check_shift') {
-            if ($report['status'] !== 'Submitted') throw new RuntimeException('Only a Submitted report can be verified.');
-            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Checked', checked_by=? WHERE id=? AND status='Submitted'");
-            $update->execute([$authUser['name'], $reportIdForAction]);
-            pi_audit($pdo, 'Check Shift Report', 'daily_sales_reports', $reportIdForAction);
+            if (!in_array($report['status'], ['Submitted for Review', 'Submitted'], true)) {
+                throw new RuntimeException('Only a submitted Staff report or your own submitted shift can be checked.');
+            }
+            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Checked', checked_by=?, verified_by_user_id=?, verified_at=NOW(), cash_handover_amount=? WHERE id=? AND status=?");
+            $update->execute([$authUser['name'], (int)$authUser['id'], $shiftCashAmount, $reportIdForAction, $report['status']]);
+            if ($update->rowCount() !== 1) throw new RuntimeException('The shift summary was already handled. Reload the report.');
+            $isManagerOwnReport = strcasecmp($preparerRole ?? '', 'Manager') === 0
+                && shiftReportIsOwnedByUser($report, $authUser);
+            collectionsAuditShiftWorkflow($pdo, $authUser, $reportIdForAction, $isManagerOwnReport ? 'Finalize Manager Shift Summary' : 'Verify Staff Shift Summary', [
+                'reviewed_by' => $authUser['name'],
+                'verified_by' => $authUser['username'],
+                'verified_at' => date('Y-m-d H:i:s'),
+                'cash_amount' => $shiftCashAmount,
+                'status' => 'Checked',
+            ]);
 
-            // Notify Admin to confirm physical cash receipt
-            notifications_create(
-                $pdo,
-                'Admin',
-                null,
-                'Confirm Cash Handover',
-                "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}. Please confirm receipt of ₱" . number_format($shiftCashAmount, 2) . " cash handover.",
-                "collections.php?report_id={$reportIdForAction}"
-            );
-
-            // Notify staff member that shift was verified
-            if ($staffUserId) {
+            if (!$isManagerOwnReport && $staffUserId) {
                 notifications_create(
                     $pdo,
                     null,
                     $staffUserId,
                     'Shift Summary Verified',
-                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. Forwarded to Admin for cash handover confirmation.",
+                    "Manager {$authUser['name']} verified your {$report['shift']} Shift Summary for {$report['business_date']}. The cash handover was recorded separately.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
-
-            if (auth_user_can($pdo, 'General Ledger', 'post')) {
-                $drafts = $pdo->prepare("SELECT je.id FROM journal_entries je JOIN collections c ON c.id=je.source_id WHERE je.source_table='collections' AND je.status='Draft' AND c.daily_sales_report_id=? AND c.status='Posted' ORDER BY je.id FOR UPDATE");
-                $drafts->execute([$reportIdForAction]);
-                $postingIssues = [];
-                foreach ($drafts->fetchAll(PDO::FETCH_COLUMN) as $draftId) {
-                    $issue = gl_try_auto_post_source($pdo, (int)$draftId, $authUser);
-                    if ($issue !== null) $postingIssues[] = 'Entry ' . (int)$draftId . ': ' . $issue;
-                }
-                if ($postingIssues) $_SESSION['collections_ledger_notice'] = 'Shift checked. Some General Ledger drafts remain unposted: ' . implode(' | ', array_slice($postingIssues, 0, 3));
-            } elseif ($action === 'check_shift') {
-                $_SESSION['collections_ledger_notice'] = 'Shift checked. Its General Ledger drafts remain unposted; an Admin or Accounting user with General Ledger post permission must post them.';
-            }
-        } elseif ($action === 'confirm_cash') {
-            if ($report['status'] !== 'Checked' || empty($report['checked_by'])) {
-                throw new RuntimeException('Only a shift summary checked and verified by a Manager can be received by Admin.');
-            }
-            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Cash Received', cash_received_by=?, cash_handover_amount=?, cash_received_at=NOW() WHERE id=? AND status='Checked'");
-            $update->execute([$authUser['name'], $shiftCashAmount, $reportIdForAction]);
-            pi_audit($pdo, 'Confirm Shift Cash Received', 'daily_sales_reports', $reportIdForAction, [
-                'cash_amount' => $shiftCashAmount,
-                'checked_by' => $report['checked_by']
-            ]);
-
-            // Notify Manager
             notifications_create(
                 $pdo,
-                'Manager',
+                'Admin',
                 null,
-                'Cash Handover Confirmed',
-                "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for {$report['shift']} Shift on {$report['business_date']}.",
+                $isManagerOwnReport ? 'Manager Shift Summary Finalized' : 'Staff Shift Summary Verified',
+                $isManagerOwnReport
+                    ? "Manager {$authUser['name']} finalized their {$report['shift']} Shift Summary for {$report['business_date']}."
+                    : "Manager {$authUser['name']} verified the {$report['shift']} Shift Summary for {$report['business_date']}.",
                 "collections.php?report_id={$reportIdForAction}"
             );
 
-            // Notify Staff
+            $postingResult = collectionsPostCheckedReportDrafts($pdo, $reportIdForAction, $authUser);
+            if ($postingResult['issues']) {
+                $_SESSION['collections_ledger_notice'] = 'Shift verified. Some General Ledger drafts need attention: ' . implode(' | ', array_slice($postingResult['issues'], 0, 3));
+            } elseif ($postingResult['posted'] > 0) {
+                $_SESSION['collections_ledger_notice'] = 'Shift verified and collection journals were posted automatically to the General Ledger.';
+            }
+        } elseif ($action === 'confirm_cash') {
+            $verifierRoleStatement = $pdo->prepare("SELECT verifier_role.name FROM app_users verifier_user JOIN app_roles verifier_role ON verifier_role.id=verifier_user.role_id WHERE verifier_user.id=? LIMIT 1");
+            $verifierRoleStatement->execute([(int)($report['verified_by_user_id'] ?? 0)]);
+            if ($report['status'] !== 'Checked' || empty($report['verified_at']) || strcasecmp((string)$verifierRoleStatement->fetchColumn(), 'Manager') !== 0) {
+                throw new RuntimeException('Cash can only be recorded separately for a shift verified by a Manager.');
+            }
+            $update = $pdo->prepare("UPDATE daily_sales_reports SET cash_received_by=?, cash_handover_amount=?, cash_received_at=NOW() WHERE id=? AND status='Checked' AND cash_received_at IS NULL");
+            $update->execute([$authUser['name'], $shiftCashAmount, $reportIdForAction]);
+            if ($update->rowCount() !== 1) throw new RuntimeException('Cash receipt was already recorded. Reload the report.');
+            collectionsAuditShiftWorkflow($pdo, $authUser, $reportIdForAction, 'Record Shift Cash Receipt', [
+                'received_by' => $authUser['name'],
+                'received_at' => date('Y-m-d H:i:s'),
+                'cash_amount' => $shiftCashAmount,
+                'checked_by' => $report['checked_by'],
+                'verified_by_user_id' => $report['verified_by_user_id'],
+                'status' => 'Checked',
+            ]);
+
             if ($staffUserId) {
                 notifications_create(
                     $pdo,
                     null,
                     $staffUserId,
-                    'Cash Handover Confirmed',
-                    "Admin {$authUser['name']} confirmed receipt of ₱" . number_format($shiftCashAmount, 2) . " cash for your {$report['shift']} Shift on {$report['business_date']}.",
+                    'Cash Handover Received',
+                    "{$authUser['name']} recorded receipt of the cash for your {$report['shift']} Shift on {$report['business_date']}.",
                     "collections.php?report_id={$reportIdForAction}"
                 );
             }
+            notifications_create(
+                $pdo,
+                'Admin',
+                null,
+                'Cash Handover Received',
+                "{$authUser['name']} recorded receipt of cash for the {$report['shift']} Shift on {$report['business_date']}.",
+                "collections.php?report_id={$reportIdForAction}"
+            );
         } else {
             // return_shift
-            if ($report['status'] !== 'Submitted') throw new RuntimeException('Only a Submitted report can be returned.');
+            if (!in_array($report['status'], ['Submitted for Review', 'Submitted'], true)) {
+                throw new RuntimeException('Only a report submitted for review can be returned.');
+            }
             $auditReason = mb_substr($returnReason, 0, 1000);
             $updatedRemarks = trim((string)($report['remarks'] ?? ''));
             $returnNote = '[Returned by ' . $authUser['name'] . ': ' . $auditReason . ']';
             $updatedRemarks = $updatedRemarks === '' ? $returnNote : $updatedRemarks . "\n" . $returnNote;
-            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Open', checked_by=NULL, remarks=? WHERE id=? AND status='Submitted'");
-            $update->execute([$updatedRemarks, $reportIdForAction]);
-            pi_audit($pdo, 'Return Shift Report', 'daily_sales_reports', $reportIdForAction, ['reason' => $auditReason]);
+            $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Open', checked_by=NULL, verified_by_user_id=NULL, verified_at=NULL, remarks=? WHERE id=? AND status=?");
+            $update->execute([$updatedRemarks, $reportIdForAction, $report['status']]);
+            if ($update->rowCount() !== 1) throw new RuntimeException('The shift report could not be returned. Reload and try again.');
+            collectionsAuditShiftWorkflow($pdo, $authUser, $reportIdForAction, 'Return Shift Report', [
+                'returned_by' => $authUser['username'],
+                'returned_at' => date('Y-m-d H:i:s'),
+                'reason' => $auditReason,
+                'status' => 'Open',
+            ]);
 
             if ($staffUserId) {
                 notifications_create(
@@ -903,7 +1185,8 @@ if (
         $pdo->commit();
         $redirectParam = match($action) {
             'submit_shift' => '&submitted=1',
-            'check_shift' => '&checked=1',
+            'submit_manager_shift' => '&manager_submitted=1',
+            'check_shift' => '&accepted=1',
             'confirm_cash' => '&confirmed=1',
             'return_shift' => '&returned=1',
             default => ''
@@ -1023,9 +1306,9 @@ if (
 
             $_SESSION['collections_success_notice'] = 'Refund exception request submitted for Deposit ' . $dep['deposit_number'] . '. Awaiting Manager/Admin review.';
         } elseif ($gdAction === 'gd_review_refund') {
-            if (!$isManagerOrBusinessAdmin && !auth_user_can($pdo, 'Collections & Revenue', 'approve_refund') && !auth_user_can($pdo, 'Guest Deposits', 'approve_refund')) {
+            if (!auth_user_can($pdo, 'Collections & Revenue', 'approve_refund') && !auth_user_can($pdo, 'Guest Deposits', 'approve_refund')) {
                 http_response_code(403);
-                exit('Only authorized Managers and Administrators can review and approve refund exceptions.');
+                exit('You do not have permission to review and approve refund exceptions.');
             }
             $decision = trim((string)($_POST['decision'] ?? ''));
             $reviewNotes = trim((string)($_POST['review_notes'] ?? ''));
@@ -1071,9 +1354,9 @@ if (
                 $_SESSION['collections_success_notice'] = 'Refund exception request rejected. Standard non-refundable policy remains in effect.';
             }
         } elseif ($gdAction === 'gd_disburse_refund') {
-            if (!$isManagerOrBusinessAdmin) {
+            if (!auth_user_can($pdo, 'Guest Deposits', 'record_payment')) {
                 http_response_code(403);
-                exit('Only authorized Managers and Administrators can record and disburse cash/bank refund payouts.');
+                exit('You do not have permission to record and disburse refund payouts.');
             }
             $payoutAmount = filter_var($_POST['payout_amount'] ?? 0, FILTER_VALIDATE_FLOAT);
             $payoutMethod = trim((string)($_POST['payout_method'] ?? 'Cash'));
@@ -1159,7 +1442,7 @@ if (
             if (!is_array($row)) continue;
             $ctrl = trim((string)($row['control_number'] ?? ''));
             $cat = trim((string)($row['category'] ?? ''));
-            if ($cat === 'Café') $cat = 'Cafe';
+            $cat = canonicalRevenueCategory($cat);
             $cash = trim((string)($row['cash_amount'] ?? '0'));
             $card = trim((string)($row['card_amount'] ?? '0'));
             $online = trim((string)($row['online_amount'] ?? '0'));
@@ -1198,7 +1481,7 @@ if (
 
     if ($errorMessage === '' && !validDateValue($businessDate)) {
         $errorMessage = 'Please select a valid business date.';
-    } elseif ($errorMessage === '' && $currentReport === null && !in_array($shift, ['Opening', 'Closing'], true)) {
+    } elseif ($errorMessage === '' && !in_array($shift, ['Opening', 'Closing'], true)) {
         $errorMessage = 'Please select Opening or Closing.';
     }
 
@@ -1256,7 +1539,7 @@ if (
         foreach ($items as $itemIndex => $itemInput) {
             if (!is_array($itemInput)) continue;
             $cat = trim((string)($itemInput['category'] ?? ''));
-            if ($cat === 'Café') $cat = 'Cafe';
+            $cat = canonicalRevenueCategory($cat);
             $otherDesc = trim((string)($itemInput['other_revenue_description'] ?? ''));
             $itemAmtStr = trim((string)($itemInput['amount'] ?? ''));
 
@@ -1424,52 +1707,58 @@ if (
                     "SELECT id FROM daily_sales_reports
                      WHERE business_date = :business_date
                        AND shift = :shift
-                       AND prepared_by = :prepared_by
+                       AND (created_by_user_id = :created_by_user_id
+                            OR prepared_by = :prepared_by_username
+                            OR prepared_by = :prepared_by_name)
                        AND status = 'Open'
                      LIMIT 1 FOR UPDATE"
                 );
                 $existingOpenReport->execute([
                     ':business_date' => $businessDate,
                     ':shift' => $shift,
-                    ':prepared_by' => $authUser['username']
+                    ':created_by_user_id' => (int)$authUser['id'],
+                    ':prepared_by_username' => $authUser['username'],
+                    ':prepared_by_name' => $authUser['name'],
                 ]);
                 $openReportId = $existingOpenReport->fetchColumn();
 
                 if ($openReportId) {
                     $savedReportId = (int)$openReportId;
                     if ($isBusinessAdmin) {
-                        $pdo->prepare("UPDATE daily_sales_reports SET status='Cash Received', checked_by=?, cash_received_by=?, cash_received_at=NOW() WHERE id=? AND status='Open'")
+                        $pdo->prepare("UPDATE daily_sales_reports SET status='Checked', checked_by=?, cash_received_by=?, cash_received_at=NOW() WHERE id=? AND status='Open'")
                             ->execute(['Administrator (' . $authUser['name'] . ')', $authUser['name'], $savedReportId]);
                     }
                 } elseif ($isBusinessAdmin) {
                     $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, checked_by, cash_received_by, cash_received_at, status)
-                         VALUES (:business_date, :shift, :prepared_by, :checked_by, :cash_received_by, NOW(), :status)'
+                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, checked_by, cash_received_by, cash_received_at, remarks, status)
+                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, :checked_by, :cash_received_by, NOW(), NULL, :status)'
                     );
                     $createReport->execute([
                         ':business_date' => $businessDate,
                         ':shift' => $shift,
                         ':prepared_by' => $authUser['username'],
+                        ':created_by_user_id' => (int)$authUser['id'],
                         ':checked_by' => 'Administrator (' . $authUser['name'] . ')',
                         ':cash_received_by' => $authUser['name'],
-                        ':status' => 'Cash Received'
+                        ':status' => 'Checked'
                     ]);
                     $savedReportId = (int) $pdo->lastInsertId();
                 } else {
                     $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by)
-                         VALUES (:business_date, :shift, :prepared_by)'
+                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, remarks, status)
+                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, NULL, \'Open\')'
                     );
                     $createReport->execute([
                         ':business_date' => $businessDate,
                         ':shift' => $shift,
-                        ':prepared_by' => $authUser['username']
+                        ':prepared_by' => $authUser['username'],
+                        ':created_by_user_id' => (int)$authUser['id'],
                     ]);
                     $savedReportId = (int) $pdo->lastInsertId();
                 }
             } else {
                 $lockReport = $pdo->prepare(
-                    'SELECT business_date, shift, status, prepared_by
+                    'SELECT business_date, shift, status, prepared_by, created_by_user_id
                      FROM daily_sales_reports
                      WHERE id = :id
                      FOR UPDATE'
@@ -1480,14 +1769,35 @@ if (
                 if (!$lockedReport) {
                     throw new RuntimeException('Report could not be found.');
                 }
-                if ($isBusinessAdmin && (string)($lockedReport['prepared_by'] ?? '') !== (string)$authUser['username']) {
+                if ($isBusinessAdmin && !shiftReportIsOwnedByUser($lockedReport, $authUser)) {
                     throw new RuntimeException('Administrators cannot edit shift reports prepared by Staff.');
                 }
-                if (!$isBusinessAdmin && $lockedReport['status'] !== 'Open') {
-                    throw new RuntimeException('Only Open reports can be edited.');
+                $isStaffCorrectionOwner = $lockedReport['status'] === 'Returned for Correction'
+                    && auth_is_staff_role_name((string)$authUser['role'])
+                    && shiftReportIsOwnedByUser($lockedReport, $authUser);
+                if (
+                    auth_is_staff_or_manager_role_name((string)$authUser['role'])
+                    && !shiftReportIsOwnedByUser($lockedReport, $authUser)
+                ) {
+                    throw new RuntimeException('You can only edit your own shift reports.');
+                }
+                if (!$isBusinessAdmin && $lockedReport['status'] !== 'Open' && !$isStaffCorrectionOwner) {
+                    throw new RuntimeException('Only Open reports or your returned report can be edited.');
                 }
                 $businessDate = $lockedReport['business_date'];
-                $shift = $lockedReport['shift'];
+                if ($shift !== $lockedReport['shift']) {
+                    $updateReportShift = $pdo->prepare(
+                        'UPDATE daily_sales_reports SET shift = :shift WHERE id = :id AND status = :status'
+                    );
+                    $updateReportShift->execute([
+                        ':shift' => $shift,
+                        ':id' => $reportId,
+                        ':status' => $lockedReport['status'],
+                    ]);
+                    if ($updateReportShift->rowCount() !== 1) {
+                        throw new RuntimeException('The shift could not be updated. Reload the report and try again.');
+                    }
+                }
                 $savedReportId = (int) $reportId;
             }
 
@@ -1558,6 +1868,13 @@ if (
                 SET entry_date = :entry_date, description = :description
                 WHERE source_table = 'collections' AND source_id = :source_id AND status = 'Draft'
             ");
+            $findPostedJournal = $pdo->prepare("
+                SELECT id
+                FROM journal_entries
+                WHERE source_table = 'collections' AND source_id = ? AND status = 'Posted'
+                LIMIT 1
+                FOR UPDATE
+            ");
 
             $ledgerDraftCreated = false;
             $hasBalanceDue = false;
@@ -1603,6 +1920,10 @@ if (
                 $draftLabel = 'Collection ' . $ctrl . ' · ' . $primaryCat;
 
                 if ($existingId > 0) {
+                    $findPostedJournal->execute([$existingId]);
+                    if ($findPostedJournal->fetchColumn()) {
+                        throw new RuntimeException('This receipt already has a posted General Ledger entry and cannot be edited. Record a correcting transaction instead.');
+                    }
                     $updateParams = $params;
                     $updateParams[':id'] = $existingId;
                     $updateCollection->execute($updateParams);
@@ -1684,11 +2005,23 @@ if (
                 }
             }
 
+            $savedReportStatusStatement = $pdo->prepare('SELECT status FROM daily_sales_reports WHERE id = ?');
+            $savedReportStatusStatement->execute([$savedReportId]);
+            $savedReportStatus = (string)$savedReportStatusStatement->fetchColumn();
+            $postingResult = ['posted' => 0, 'issues' => []];
+            if ($savedReportStatus === 'Checked') {
+                $postingResult = collectionsPostCheckedReportDrafts($pdo, $savedReportId, $authUser);
+            }
+
             $pdo->commit();
-            if ($hasBalanceDue) {
-                $_SESSION['collections_ledger_notice'] = 'The receipt was saved with an outstanding balance. Under the existing General Ledger posting rule, its draft cannot be posted until payment equals the receipt total.';
+            if ($postingResult['issues']) {
+                $_SESSION['collections_ledger_notice'] = 'Receipt saved, but some General Ledger drafts need attention: ' . implode(' | ', array_slice($postingResult['issues'], 0, 3));
+            } elseif ($postingResult['posted'] > 0) {
+                $_SESSION['collections_ledger_notice'] = 'Receipt saved and its General Ledger journal was posted automatically.';
+            } elseif ($ledgerDraftCreated && $hasBalanceDue) {
+                $_SESSION['collections_ledger_notice'] = 'The receipt was saved with an outstanding balance. Mapped revenue is included provisionally in the P&L; its General Ledger journal will post after the shift is checked and the payment breakdown reconciles.';
             } elseif ($ledgerDraftCreated) {
-                $_SESSION['collections_ledger_notice'] = 'New collection receipts are queued as General Ledger drafts and will not affect the P&L until an authorized user posts them.';
+                $_SESSION['collections_ledger_notice'] = 'Receipt saved. Mapped revenue is included provisionally in the P&L; its balanced General Ledger journal will post automatically after the shift is checked.';
             }
             header('Location: collections.php?report_id=' . $savedReportId . '&saved=1');
             exit;
@@ -1722,13 +2055,17 @@ if (
     ($_POST['action'] ?? '') === 'create_shift'
 ) {
     $openAddModal = true;
+    if (!auth_is_staff_or_manager_role_name((string)$authUser['role'])) {
+        http_response_code(403);
+        exit('Only Staff and Managers can create shift reports.');
+    }
 
     $businessDate = trim($_POST['business_date'] ?? '');
     $shift = trim($_POST['shift'] ?? '');
     $department = null;
     $transactionDate = trim($_POST['transaction_date'] ?? '');
     $controlNumber = trim($_POST['control_number'] ?? '');
-    $revenueCategory = trim($_POST['revenue_category'] ?? '');
+    $revenueCategory = canonicalRevenueCategory(trim($_POST['revenue_category'] ?? ''));
     $otherDescription = trim($_POST['other_revenue_description'] ?? '');
     $remarks = trim($_POST['remarks'] ?? '');
     $amounts = [];
@@ -1801,14 +2138,18 @@ if (
                 "SELECT id FROM daily_sales_reports
                  WHERE business_date = :business_date
                    AND shift = :shift
-                   AND prepared_by = :prepared_by
+                   AND (created_by_user_id = :created_by_user_id
+                        OR prepared_by = :prepared_by_username
+                        OR prepared_by = :prepared_by_name)
                    AND status = 'Open'
                  LIMIT 1 FOR UPDATE"
             );
             $existingOpenReport->execute([
                 ':business_date' => $businessDate,
                 ':shift' => $shift,
-                ':prepared_by' => $authUser['username']
+                ':created_by_user_id' => (int)$authUser['id'],
+                ':prepared_by_username' => $authUser['username'],
+                ':prepared_by_name' => $authUser['name'],
             ]);
             $existingReportId = $existingOpenReport->fetchColumn();
 
@@ -1817,26 +2158,28 @@ if (
             } else {
                 if ($isBusinessAdmin) {
                     $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, checked_by, cash_received_by, cash_received_at, status)
-                         VALUES (:business_date, :shift, :prepared_by, :checked_by, :cash_received_by, NOW(), :status)'
+                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, checked_by, cash_received_by, cash_received_at, remarks, status)
+                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, :checked_by, :cash_received_by, NOW(), NULL, :status)'
                     );
                     $createReport->execute([
                         ':business_date' => $businessDate,
                         ':shift' => $shift,
                         ':prepared_by' => $authUser['username'],
+                        ':created_by_user_id' => (int)$authUser['id'],
                         ':checked_by' => 'Administrator (' . $authUser['name'] . ')',
                         ':cash_received_by' => $authUser['name'],
-                        ':status' => 'Cash Received'
+                        ':status' => 'Checked'
                     ]);
                 } else {
                     $createReport = $pdo->prepare(
-                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by)
-                         VALUES (:business_date, :shift, :prepared_by)'
+                        'INSERT INTO daily_sales_reports (business_date, shift, prepared_by, created_by_user_id, remarks, status)
+                         VALUES (:business_date, :shift, :prepared_by, :created_by_user_id, NULL, \'Open\')'
                     );
                     $createReport->execute([
                         ':business_date' => $businessDate,
                         ':shift' => $shift,
-                        ':prepared_by' => $authUser['username']
+                        ':prepared_by' => $authUser['username'],
+                        ':created_by_user_id' => (int)$authUser['id'],
                     ]);
                 }
                 $newReportId = (int) $pdo->lastInsertId();
@@ -1920,8 +2263,22 @@ if (
                 ]);
             }
 
+            $reportStatusStatement = $pdo->prepare('SELECT status FROM daily_sales_reports WHERE id = ?');
+            $reportStatusStatement->execute([$newReportId]);
+            $newReportStatus = (string)$reportStatusStatement->fetchColumn();
+            $postingResult = ['posted' => 0, 'issues' => []];
+            if ($newReportStatus === 'Checked') {
+                $postingResult = collectionsPostCheckedReportDrafts($pdo, $newReportId, $authUser);
+            }
+
             $pdo->commit();
-            $_SESSION['collections_ledger_notice'] = 'The collection is saved as a General Ledger draft and will not affect the P&L until an authorized user posts it.';
+            if ($postingResult['issues']) {
+                $_SESSION['collections_ledger_notice'] = 'Collection saved, but its General Ledger draft needs attention: ' . implode(' | ', array_slice($postingResult['issues'], 0, 3));
+            } elseif ($postingResult['posted'] > 0) {
+                $_SESSION['collections_ledger_notice'] = 'Collection saved and its General Ledger journal was posted automatically.';
+            } else {
+                $_SESSION['collections_ledger_notice'] = 'Collection saved. Mapped revenue is included provisionally in the P&L; its balanced General Ledger journal will post automatically after the shift is checked.';
+            }
             header('Location: collections.php?report_id=' . $newReportId . '&created=1');
             exit;
         } catch (RuntimeException $exception) {
@@ -1948,7 +2305,7 @@ if (
     $transactionDate = trim($_POST['transaction_date'] ?? '');
     $department = null;
     $controlNumber = trim($_POST['control_number'] ?? '');
-    $revenueCategory = trim($_POST['revenue_category'] ?? '');
+    $revenueCategory = canonicalRevenueCategory(trim($_POST['revenue_category'] ?? ''));
     $otherDescription = trim($_POST['other_revenue_description'] ?? '');
     $remarks = trim($_POST['remarks'] ?? '');
 
@@ -1967,8 +2324,20 @@ if (
 
     if ($currentReport === null) {
         $errorMessage = 'Please open an Opening or Closing Daily Sales Report before adding a collection.';
-    } elseif ($currentReport['status'] !== 'Open') {
-        $errorMessage = 'This Daily Sales Report is not open for new collections.';
+    } elseif (
+        !auth_is_staff_or_manager_role_name((string)$authUser['role'])
+        || !shiftReportIsOwnedByUser($currentReport, $authUser)
+    ) {
+        $errorMessage = 'You can only add collections to your own shift reports.';
+    } elseif (
+        $currentReport['status'] !== 'Open' &&
+        !(
+            $currentReport['status'] === 'Returned for Correction' &&
+            auth_is_staff_role_name((string)$authUser['role']) &&
+            shiftReportIsOwnedByUser($currentReport, $authUser)
+        )
+    ) {
+        $errorMessage = 'This Daily Sales Report is not open for new collections or corrections.';
     } elseif ($transactionDate !== $currentReport['business_date']) {
         $errorMessage = 'The transaction date must match the report business date.';
     }
@@ -2041,7 +2410,7 @@ if (
             $pdo->beginTransaction();
 
             $lockedReportStatement = $pdo->prepare(
-                "SELECT business_date, status
+                "SELECT business_date, status, prepared_by, created_by_user_id
                  FROM daily_sales_reports
                  WHERE id = :id
                  FOR UPDATE"
@@ -2054,9 +2423,18 @@ if (
                 $currentReport['status'] = $lockedReport['status'];
             }
 
-            if (!$lockedReport || $lockedReport['status'] !== 'Open') {
+            $isStaffCorrectionOwner = $lockedReport
+                && $lockedReport['status'] === 'Returned for Correction'
+                && auth_is_staff_role_name((string)$authUser['role'])
+                && shiftReportIsOwnedByUser($lockedReport, $authUser);
+            if (
+                !$lockedReport
+                || !auth_is_staff_or_manager_role_name((string)$authUser['role'])
+                || !shiftReportIsOwnedByUser($lockedReport, $authUser)
+                || ($lockedReport['status'] !== 'Open' && !$isStaffCorrectionOwner)
+            ) {
                 throw new RuntimeException(
-                    'This Daily Sales Report is no longer open for new collections.'
+                    'This Daily Sales Report is no longer open for new collections or corrections.'
                 );
             }
 
@@ -2139,7 +2517,7 @@ if (
             gl_create_source_draft($pdo, 'collections', $newCollectionId, $transactionDate, 'Collection ' . $controlNumber . ' · ' . $savedCategory, $authUser);
 
             $pdo->commit();
-            $_SESSION['collections_ledger_notice'] = 'The collection is saved as a General Ledger draft and will not affect the P&L until an authorized user posts it.';
+            $_SESSION['collections_ledger_notice'] = 'Collection saved. Mapped revenue is included provisionally in the P&L; its balanced General Ledger journal will post automatically after the shift is checked.';
             header(
                 'Location: collections.php?report_id='
                 . (int) $reportId
@@ -2199,20 +2577,37 @@ if (isset($_GET['saved']) && $_GET['saved'] === '1') {
         'color' => '#2563eb',
         'bg' => '#dbeafe'
     ];
-} elseif (isset($_GET['checked']) && $_GET['checked'] === '1') {
-    $successMessage = 'Shift report verified.';
+} elseif (isset($_GET['manager_submitted']) && $_GET['manager_submitted'] === '1') {
+    $actionSuccessModal = [
+        'title' => 'Shift Submitted for Finalization',
+        'message' => 'Your shift summary is ready for your verification. You can check and finalize it directly; it is not sent to Admin for approval.',
+        'icon' => '✓',
+        'color' => '#2563eb',
+        'bg' => '#dbeafe'
+    ];
+} elseif (isset($_GET['accepted']) && $_GET['accepted'] === '1') {
+    $successMessage = 'Shift report checked and verified by the Manager.';
     $actionSuccessModal = [
         'title' => 'Shift Summary Verified',
-        'message' => 'You have verified this shift summary. A notification has been sent to the Administrator to confirm physical cash handover.',
+        'message' => 'The shift summary is now Checked and visible to the Admin. Cash receipt is recorded separately.',
+        'icon' => '✓',
+        'color' => '#16a34a',
+        'bg' => '#dcfce7'
+    ];
+} elseif (isset($_GET['completed']) && $_GET['completed'] === '1') {
+    $successMessage = 'Your shift summary is Checked.';
+    $actionSuccessModal = [
+        'title' => 'Shift Summary Completed',
+        'message' => 'Your shift summary is now Checked. Cash receipt details are stored separately.',
         'icon' => '✓',
         'color' => '#16a34a',
         'bg' => '#dcfce7'
     ];
 } elseif (isset($_GET['confirmed']) && $_GET['confirmed'] === '1') {
-    $successMessage = 'Cash handover confirmed.';
+    $successMessage = 'Cash receipt recorded separately.';
     $actionSuccessModal = [
-        'title' => 'Cash Handover Confirmed',
-        'message' => 'Physical receipt of cash handover has been confirmed successfully.',
+        'title' => 'Cash Receipt Recorded',
+        'message' => 'The shift remains Checked; its cash receipt details were recorded separately.',
         'icon' => '✓',
         'color' => '#16a34a',
         'bg' => '#dcfce7'
@@ -2228,9 +2623,44 @@ if (isset($_GET['saved']) && $_GET['saved'] === '1') {
     ];
 }
 
+if ($actionSuccessModal === null && (
+    $successMessage !== ''
+    || $ledgerNotice !== ''
+)) {
+    $actionSuccessModal = [
+        'title' => 'Action Completed',
+        'message' => '',
+        'icon' => '✓',
+        'color' => '#16a34a',
+        'bg' => '#dcfce7'
+    ];
+}
+
+$successModalMessages = [];
+if ($successMessage !== '') {
+    $successModalMessages[] = $successMessage;
+} elseif ($actionSuccessModal !== null && $actionSuccessModal['message'] !== '') {
+    $successModalMessages[] = $actionSuccessModal['message'];
+}
+if ($ledgerNotice !== '') {
+    $successModalMessages[] = $ledgerNotice;
+}
+$successModalMessages = array_values(array_unique($successModalMessages));
+
 $openAddModal = $openAddModal || (
     $currentReport !== null
-    && ($isBusinessAdmin ? (string)($currentReport['prepared_by'] ?? '') === (string)$authUser['username'] : $currentReport['status'] === 'Open')
+    && (
+        (
+            auth_is_staff_or_manager_role_name((string)$authUser['role'])
+            && shiftReportIsOwnedByUser($currentReport, $authUser)
+            && $currentReport['status'] === 'Open'
+        )
+        || (
+            $currentReport['status'] === 'Returned for Correction'
+            && auth_is_staff_role_name((string)$authUser['role'])
+            && shiftReportIsOwnedByUser($currentReport, $authUser)
+        )
+    )
     && ((isset($_GET['add']) && $_GET['add'] === '1') || (isset($_GET['edit']) && $_GET['edit'] === '1'))
 );
 
@@ -2243,19 +2673,50 @@ $openAddModal = $openAddModal || (
 */
 
 try {
-    $reportListSql = 'SELECT id, business_date, shift, prepared_by, checked_by,
-                             cash_received_by, cash_received_at, cash_handover_amount, remarks, status
-                      FROM daily_sales_reports';
-    if (strcasecmp((string)$authUser['role'], 'Staff') === 0) {
-        $reportListSql .= ' WHERE prepared_by = :owner';
-        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
-        $reportListStatement->execute([':owner' => $authUser['username']]);
-    } elseif ($isBusinessAdmin) {
-        $reportListSql .= " WHERE status IN ('Submitted', 'Checked', 'Cash Received') OR prepared_by = :admin_owner";
-        $reportListStatement = $pdo->prepare($reportListSql . ' ORDER BY business_date DESC, id DESC');
-        $reportListStatement->execute([':admin_owner' => $authUser['username']]);
+    $reportListSql = 'SELECT r.id, r.business_date, r.shift, r.prepared_by, r.created_by_user_id,
+                             COALESCE(
+                                 (SELECT encoder.full_name FROM app_users encoder WHERE encoder.id = r.created_by_user_id LIMIT 1),
+                                 (SELECT encoder.full_name FROM app_users encoder WHERE encoder.username = r.prepared_by OR encoder.full_name = r.prepared_by LIMIT 1),
+                                 r.prepared_by
+                             ) AS prepared_by_name,
+                             r.submitted_at, r.checked_by, r.verified_by_user_id,
+                             (
+                                 SELECT COALESCE(
+                                     NULLIF(submitter.full_name, \'\'),
+                                     (
+                                         SELECT NULLIF(submitter_by_username.full_name, \'\')
+                                         FROM app_users submitter_by_username
+                                         WHERE submitter_by_username.username = CASE
+                                             WHEN JSON_VALID(al.details) THEN JSON_UNQUOTE(JSON_EXTRACT(al.details, \'$.submitted_by\'))
+                                             ELSE NULL
+                                         END
+                                         LIMIT 1
+                                     ),
+                                     NULLIF(SUBSTRING_INDEX(al.actor, \' [\', 1), \'\')
+                                 )
+                                 FROM audit_log al
+                                 LEFT JOIN app_users submitter ON submitter.id = al.user_id
+                                 WHERE al.entity = \'daily_sales_reports\'
+                                   AND al.record_id = r.id
+                                   AND al.action IN (
+                                       \'Submit Shift Report\',
+                                       \'Resubmit Shift Report for Manager Review\',
+                                       \'Submit Manager Shift for Finalization\'
+                                   )
+                                 ORDER BY al.created_at DESC, al.id DESC
+                                 LIMIT 1
+                             ) AS submitted_by_name,
+                             (SELECT verifier.full_name FROM app_users verifier WHERE verifier.id = r.verified_by_user_id LIMIT 1) AS verified_by_name,
+                             r.verified_at,
+                             r.cash_received_by, r.cash_received_at, r.cash_handover_amount, r.remarks, r.status
+                      FROM daily_sales_reports r';
+    $reportListOrder = ' ORDER BY r.business_date DESC, COALESCE(r.submitted_at, r.created_at) DESC, r.created_at DESC, r.id DESC';
+    $reportVisibility = shiftReportVisibilityFilter($authUser, $isBusinessAdmin);
+    if ($reportVisibility['sql'] !== '') {
+        $reportListStatement = $pdo->prepare($reportListSql . ' WHERE ' . $reportVisibility['sql'] . $reportListOrder);
+        $reportListStatement->execute($reportVisibility['params']);
     } else {
-        $reportListStatement = $pdo->query($reportListSql . ' ORDER BY business_date DESC, id DESC');
+        $reportListStatement = $pdo->query($reportListSql . $reportListOrder);
     }
     $shiftReports = $reportListStatement->fetchAll(PDO::FETCH_ASSOC);
 
@@ -2281,20 +2742,11 @@ try {
          LEFT JOIN daily_sales_reports r
             ON r.id = c.daily_sales_report_id
          ";
-    if (strcasecmp((string)$authUser['role'], 'Staff') === 0) {
-        $collectionsSql .= ' WHERE r.prepared_by = :owner OR (c.daily_sales_report_id IS NULL AND c.entered_by = :entered_by)';
+    $collectionVisibility = receiptSelectionVisibilityFilter($authUser, $isBusinessAdmin);
+    if ($collectionVisibility['sql'] !== '') {
+        $collectionsSql .= ' WHERE ' . $collectionVisibility['sql'];
         $collectionsStatement = $pdo->prepare($collectionsSql . ' ORDER BY c.transaction_date DESC, c.id DESC');
-        $collectionsStatement->execute([
-            ':owner' => $authUser['username'],
-            ':entered_by' => mb_substr($authUser['name'], 0, 50),
-        ]);
-    } elseif ($isBusinessAdmin) {
-        $collectionsSql .= " WHERE r.status IN ('Submitted', 'Checked', 'Cash Received') OR r.prepared_by = :admin_owner OR c.daily_sales_report_id IS NULL OR c.entered_by = :entered_by";
-        $collectionsStatement = $pdo->prepare($collectionsSql . ' ORDER BY c.transaction_date DESC, c.id DESC');
-        $collectionsStatement->execute([
-            ':admin_owner' => $authUser['username'],
-            ':entered_by' => mb_substr($authUser['name'], 0, 50),
-        ]);
+        $collectionsStatement->execute($collectionVisibility['params']);
     } else {
         $collectionsStatement = $pdo->query($collectionsSql . ' ORDER BY c.transaction_date DESC, c.id DESC');
     }
@@ -2484,7 +2936,6 @@ $registerSummary = [
     'paid_total' => 0.0,
     'balance_total' => 0.0,
 ];
-$revenueDepartmentTotals = [];
 $revenueCategoryTotals = [];
 
 $registerRevenueExpr = 'COALESCE((SELECT SUM(cri.amount) FROM collection_revenue_items cri WHERE cri.collection_id = c.id), c.amount)';
@@ -2499,7 +2950,7 @@ $revenueChartParams = [
     ':revenue_chart_start' => $revenueChartStart,
     ':revenue_chart_end' => $revenueChartEnd,
 ];
-$receiptVisibility = receiptSelectionVisibilityFilter($authUser);
+$receiptVisibility = receiptSelectionVisibilityFilter($authUser, $isBusinessAdmin);
 if ($receiptVisibility['sql'] !== '') {
     $registerWhere[] = $receiptVisibility['sql'];
     $registerParams += $receiptVisibility['params'];
@@ -2597,18 +3048,6 @@ $revenueChartWhereSql = implode(' AND ', $revenueChartWhere);
 $revenueChartFromSql = ' FROM collections c LEFT JOIN daily_sales_reports r ON r.id = c.daily_sales_report_id ';
 if (!$isDailyRegisterPartial && $revenueChartError === '') {
 try {
-    $revenueDepartmentExpr = "CASE WHEN LOWER(TRIM(c.department)) = 'front desk' THEN 'Reception' WHEN LOWER(TRIM(c.department)) IN ('kitchen', 'pantry/kitchen') THEN 'Pantry/Kitchen' ELSE COALESCE(NULLIF(c.department, ''), 'Not assigned') END";
-    $revenueDepartmentStatement = $pdo->prepare(
-        "SELECT {$revenueDepartmentExpr} AS department,
-                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total
-         {$revenueChartFromSql}
-         WHERE {$revenueChartWhereSql}
-         GROUP BY {$revenueDepartmentExpr}
-         ORDER BY department"
-    );
-    $revenueDepartmentStatement->execute($revenueChartParams);
-    $revenueDepartmentTotals = $revenueDepartmentStatement->fetchAll(PDO::FETCH_ASSOC);
-
     $itemCategoryExpr = revenueCategorySqlExpression('cri.category');
     $itemDisplayCategoryExpr = "CASE WHEN {$itemCategoryExpr} = 'Others' AND NULLIF(TRIM(cri.other_description), '') IS NOT NULL
                                      THEN CONCAT('Others: ', TRIM(cri.other_description)) ELSE {$itemCategoryExpr} END";
@@ -2647,7 +3086,6 @@ $sortRegisterChartTotals = static function (array $totals, string $labelKey): ar
     });
     return $totals;
 };
-$revenueDepartmentTotals = $sortRegisterChartTotals($revenueDepartmentTotals, 'department');
 $revenueCategoryTotals = $sortRegisterChartTotals($revenueCategoryTotals, 'category');
 
 $postValues = $_POST;
@@ -2696,18 +3134,18 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             foreach ($allRevenueItems[(int)$transaction['id']] as $ri) {
                 $categoryPayments = $ri['payments'] ?? [];
                 $items[] = [
-                    'category' => $ri['category'],
+                    'category' => canonicalRevenueCategory((string)$ri['category']),
                     'other_revenue_description' => $ri['other_description'] ?? '',
-                    'amount' => formatAmount($ri['amount']),
+                    'amount' => number_format((float)$ri['amount'], 2, '.', ''),
                     'payments' => $categoryPayments,
                 ];
             }
         } else {
-            $cat = $transaction['revenue_category'] === 'Café' ? 'Cafe' : $transaction['revenue_category'];
+            $cat = canonicalRevenueCategory((string)$transaction['revenue_category']);
             $items[] = [
                 'category' => $cat,
                 'other_revenue_description' => $transaction['other_revenue_description'] ?? '',
-                'amount' => formatAmount($transaction['amount']),
+                'amount' => number_format((float)$transaction['amount'], 2, '.', ''),
                 'payments' => [
                     'Cash' => (float)$transaction['cash_amount'],
                     'Card' => (float)$transaction['card_amount'],
@@ -2719,9 +3157,9 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
             'id' => (int)$transaction['id'],
             'control_number' => $ctrl,
             'items' => $items,
-            'cash_amount' => formatAmount($transaction['cash_amount']),
-            'card_amount' => formatAmount($transaction['card_amount']),
-            'online_amount' => formatAmount($transaction['online_amount']),
+            'cash_amount' => number_format((float)$transaction['cash_amount'], 2, '.', ''),
+            'card_amount' => number_format((float)$transaction['card_amount'], 2, '.', ''),
+            'online_amount' => number_format((float)$transaction['online_amount'], 2, '.', ''),
             'remarks' => $transaction['remarks'] ?? '',
         ];
     }
@@ -2733,13 +3171,12 @@ $dailyRegisterChartsMarkup = '';
 if ($canViewCollections) {
     ob_start();
     ?>
-    <section class="daily-register-charts-panel register-breakdown-grid" id="dailyRegisterCharts"
+    <section class="daily-register-charts-panel" id="dailyRegisterCharts"
         aria-label="Daily collection revenue charts">
         <?php if ($revenueChartError !== ''): ?>
             <p class="notice notice-error revenue-chart-error" role="alert"><?= escapeHtml($revenueChartError) ?></p>
         <?php endif; ?>
         <?= renderRegisterRevenueChart($revenueCategoryTotals, 'category', 'Revenue by Category', 'Revenue by category') ?>
-        <?= renderRegisterRevenueChart($revenueDepartmentTotals, 'department', 'Revenue by Department', 'Revenue by department') ?>
     </section>
     <?php
     $dailyRegisterChartsMarkup = (string)ob_get_clean();
@@ -2764,7 +3201,7 @@ if ($isRevenueChartsPartial) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261226_report05">
+    <link rel="stylesheet" href="css/collections.css?v=20261226_report12">
 </head>
 <body class="collections-page">
 
@@ -2781,20 +3218,20 @@ if ($isRevenueChartsPartial) {
             </div>
             <div class="header-actions">
                 <button type="button" class="btn btn-secondary" data-open-modal="reportsModal">Reports</button>
-                <?php if (auth_user_can($pdo, 'Collections & Revenue', 'add')): ?>
+                <?php if (
+                    auth_user_can($pdo, 'Collections & Revenue', 'add')
+                    && ($isBusinessAdmin || (
+                        auth_is_staff_or_manager_role_name((string)$authUser['role'])
+                        && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'add')
+                    ))
+                ): ?>
                     <button type="button" class="btn btn-primary" id="openAddCollectionModal"><?= $isBusinessAdmin ? '+ Add Revenue' : 'Create Daily Report' ?></button>
                 <?php endif; ?>
             </div>
         </header>
 
-        <?php if ($successMessage !== ''): ?>
-            <div class="notice notice-success" role="status"><?= escapeHtml($successMessage) ?></div>
-        <?php endif; ?>
         <?php if ($errorMessage !== ''): ?>
             <div class="notice notice-error" role="alert"><?= escapeHtml($errorMessage) ?></div>
-        <?php endif; ?>
-        <?php if ($ledgerNotice !== ''): ?>
-            <div class="notice notice-info" role="status"><?= escapeHtml($ledgerNotice) ?> Open General Ledger to review and post the remaining drafts.</div>
         <?php endif; ?>
 
         <nav class="collections-view-tabs" role="tablist" aria-label="Collections and revenue views">
@@ -2832,9 +3269,13 @@ if ($isRevenueChartsPartial) {
                     <label for="reportStatusFilter">Report status</label>
                     <select id="reportStatusFilter">
                         <option value="">All status</option>
-                        <option value="Open">Open</option>
-                        <option value="Submitted">Submitted</option>
-                        <option value="Cash Received">Cash Received</option>
+                        <?php if (auth_is_staff_or_manager_role_name((string)$authUser['role'])): ?>
+                            <option value="Open">Open</option>
+                        <?php endif; ?>
+                        <?php if (!$isBusinessAdmin): ?>
+                            <option value="Submitted">Submitted</option>
+                        <?php endif; ?>
+                        <option value="Checked">Checked</option>
                     </select>
                 </div>
                 <button type="button" class="btn btn-clear-filters" id="clearReportFilters">Clear filters</button>
@@ -2851,6 +3292,7 @@ if ($isRevenueChartsPartial) {
                             <th class="numeric">Cash</th>
                             <th class="numeric">Card</th>
                             <th class="numeric">Online</th>
+                            <th class="submitted-by-header">Submitted By</th>
                             <th>Transactions</th>
                         </tr>
                     </thead>
@@ -2864,13 +3306,21 @@ if ($isRevenueChartsPartial) {
                                 $totals = $reportTotals[$id];
                                 $transactions = $transactionsByReport[$id] ?? [];
                                 $initiallyExpanded = $selectedReportId === $id;
+                                $displayReportStatus = displayShiftReportStatus((string)$report['status'], (string)$authUser['role']);
+                                $submittedByName = trim((string)($report['submitted_by_name'] ?? ''));
+                                if ($submittedByName === '' && (
+                                    !empty($report['submitted_at'])
+                                    || in_array((string)$report['status'], ['Submitted for Review', 'Submitted', 'Checked', 'Cash Received', 'Returned for Correction'], true)
+                                )) {
+                                    $submittedByName = trim((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? ''));
+                                }
                                 ?>
                                 <tr class="report-row clickable-shift-row"
                                     data-report-row
                                     data-report-id="<?= $id ?>"
                                     data-date="<?= escapeHtml($report['business_date']) ?>"
                                     data-shift="<?= escapeHtml($report['shift']) ?>"
-                                    data-status="<?= escapeHtml($report['status']) ?>"
+                                    data-status="<?= escapeHtml($displayReportStatus) ?>"
                                     tabindex="0"
                                     role="button"
                                     aria-haspopup="dialog"
@@ -2879,18 +3329,12 @@ if ($isRevenueChartsPartial) {
                                     <td><?= escapeHtml($report['shift']) ?></td>
                                     <td>
                                         <?php
-                                        $reportStatusClass = match($report['status']) {
+                                        $reportStatusClass = match($displayReportStatus) {
                                             'Submitted' => 'status-report-submitted',
                                             'Checked' => 'status-report-checked',
-                                            'Cash Received' => 'status-report-cash-received',
                                             default => 'status-report-open'
                                         };
-                                        $reportStatusLabel = match($report['status']) {
-                                            'Submitted' => 'Submitted (Pending Review)',
-                                            'Checked' => 'Verified (Awaiting Cash)',
-                                            'Cash Received' => '✓ Cash Received',
-                                            default => 'Open'
-                                        };
+                                        $reportStatusLabel = $displayReportStatus;
                                         ?>
                                         <span class="status-pill <?= $reportStatusClass ?>"><?= escapeHtml($reportStatusLabel) ?></span>
                                     </td>
@@ -2898,7 +3342,8 @@ if ($isRevenueChartsPartial) {
                                     <td class="numeric"><?= formatAmount($totals['cash_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['card_amount']) ?></td>
                                     <td class="numeric"><?= formatAmount($totals['online_amount']) ?></td>
-                                    <td>
+                                    <td class="submitted-by-cell"><?= $submittedByName !== '' ? escapeHtml($submittedByName) : '—' ?></td>
+                                    <td class="shift-report-view-cell">
                                         <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn"
                                             data-open-shift-modal="<?= $id ?>"
                                             title="Click to view details and transactions">
@@ -2934,18 +3379,22 @@ if ($isRevenueChartsPartial) {
                 $id = (int) $report['id'];
                 $totals = $reportTotals[$id];
                 $transactions = $transactionsByReport[$id] ?? [];
-                $reportStatusClass = match($report['status']) {
+                $isReportOwner = shiftReportIsOwnedByUser($report, $authUser);
+                $wasReturnedToStaff = strpos((string)($report['remarks'] ?? ''), '[Returned by ') !== false;
+                $displayReportStatus = displayShiftReportStatus((string)$report['status'], (string)$authUser['role']);
+                $submittedByName = trim((string)($report['submitted_by_name'] ?? ''));
+                if ($submittedByName === '' && (
+                    !empty($report['submitted_at'])
+                    || in_array((string)$report['status'], ['Submitted for Review', 'Submitted', 'Checked', 'Cash Received', 'Returned for Correction'], true)
+                )) {
+                    $submittedByName = trim((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? ''));
+                }
+                $reportStatusClass = match($displayReportStatus) {
                     'Submitted' => 'status-report-submitted',
                     'Checked' => 'status-report-checked',
-                    'Cash Received' => 'status-report-cash-received',
                     default => 'status-report-open'
                 };
-                $reportStatusLabel = match($report['status']) {
-                    'Submitted' => 'Submitted (Pending Review)',
-                    'Checked' => 'Verified (Awaiting Cash)',
-                    'Cash Received' => '✓ Cash Received',
-                    default => 'Open'
-                };
+                $reportStatusLabel = $displayReportStatus;
                 ?>
                 <div class="modal shift-detail-modal" id="shiftModal_<?= $id ?>" role="dialog" aria-modal="true" aria-labelledby="shiftModalTitle_<?= $id ?>" aria-hidden="true">
                     <div class="modal-dialog modal-wide">
@@ -2962,8 +3411,24 @@ if ($isRevenueChartsPartial) {
                                     <div style="white-space: pre-line; margin-top: 4px;"><?= escapeHtml($report['remarks']) ?></div>
                                 </div>
                             <?php endif; ?>
+                            <div style="margin-bottom: 14px; font-size: 12px; color: var(--muted);">
+                                Prepared by <?= escapeHtml((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? 'Unknown')) ?>
+                                <?php if ($submittedByName !== ''): ?>
+                                    · Submitted by <?= escapeHtml($submittedByName) ?>
+                                <?php endif; ?>
+                                <?php if (!empty($report['submitted_at'])): ?>
+                                    · Submitted <?= escapeHtml((string)$report['submitted_at']) ?>
+                                <?php else: ?>
+                                    · Submission time not recorded
+                                <?php endif; ?>
+                            </div>
+                            <?php if ($report['status'] === 'Checked' && !empty($report['verified_at'])): ?>
+                                <div style="margin-bottom: 14px; font-size: 12px; color: var(--muted);">
+                                    Verified by <?= escapeHtml((string)($report['verified_by_name'] ?? $report['checked_by'] ?? 'Manager')) ?> on <?= escapeHtml((string)$report['verified_at']) ?>
+                                </div>
+                            <?php endif; ?>
 
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 20px;">
+                            <div class="shift-metrics-grid">
                                 <div class="shift-metric-card card-primary" style="padding: 12px 14px; background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 8px;">
                                     <div class="metric-label" style="font-family: 'Poppins', 'Segoe UI', sans-serif; font-size: 11px; color: var(--muted); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Total Revenue</div>
                                     <div class="metric-value" style="font-size: 27px; font-weight: 700; color: var(--primary); margin-top: 4px;"><?= formatAmount($totals['amount']) ?></div>
@@ -2999,7 +3464,6 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric">Online</th>
                                                 <th class="numeric">Total</th>
                                                 <th>Remarks</th>
-                                                <th>Status</th>
                                                 <th class="shift-actions-heading">Actions</th>
                                             </tr>
                                         </thead>
@@ -3008,10 +3472,7 @@ if ($isRevenueChartsPartial) {
                                                 <?php
                                                 $category = $transaction['revenue_category'] === 'Others'
                                                     ? ($transaction['other_revenue_description'] ?: 'Others')
-                                                    : $transaction['revenue_category'];
-                                                $transactionStatusClass = $transaction['status'] === 'Posted'
-                                                    ? 'status-posted'
-                                                    : 'status-cancelled';
+                                                    : canonicalRevenueCategory((string)$transaction['revenue_category']);
                                                 $isDeposit = ($transaction['revenue_category'] === 'Guest Deposit') ||
                                                              ($transaction['revenue_category'] === 'Room' && ($transaction['room_transaction_type'] ?? '') === 'Guest Deposit');
                                                 $gdRecord = $isDeposit ? ($guestDepositsByColId[(int)$transaction['id']] ?? ($guestDepositsByDepNum[$transaction['control_number']] ?? null)) : null;
@@ -3034,12 +3495,12 @@ if ($isRevenueChartsPartial) {
                                                         if (count($txItems) > 1): ?>
                                                             <div class="cat-breakdown-tags">
                                                                 <?php foreach ($txItems as $it): ?>
-                                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
+                                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : canonicalRevenueCategory((string)$it['category'])) ?>: <span class="cat-tag-amount"><?= formatAmount($it['amount']) ?></span></span>
                                                                 <?php endforeach; ?>
                                                             </div>
                                                         <?php else: ?>
                                                             <strong><?= escapeHtml($txItems
-                                                                ? ($txItems[0]['category'] === 'Others' ? ($txItems[0]['other_description'] ?: 'Others') : $txItems[0]['category'])
+                                                                ? ($txItems[0]['category'] === 'Others' ? ($txItems[0]['other_description'] ?: 'Others') : canonicalRevenueCategory((string)$txItems[0]['category']))
                                                                 : ($category === 'Multiple' ? 'Revenue breakdown unavailable' : $category)) ?></strong>
                                                         <?php endif; ?>
                                                         <?php if ($transaction['revenue_category'] === 'Room' && ($transaction['room_transaction_type'] ?? '') === 'Guest Deposit'): ?>
@@ -3061,35 +3522,22 @@ if ($isRevenueChartsPartial) {
                                                             <?php endif; ?>
                                                         </div>
                                                     </td>
-                                                    <td>
-                                                        <?php if ($isDeposit && $gdRecord): ?>
-                                                            <?php
-                                                            $badgeClass = match($gdRecord['status']) {
-                                                                'Service Earned' => 'status-report-checked',
-                                                                'Cancelled' => 'status-cancelled',
-                                                                'Refunded' => 'status-cancelled',
-                                                                default => ($gdRecord['refund_status'] === 'Pending Review' ? 'status-report-submitted' : ($gdRecord['refund_status'] === 'Approved' ? 'status-report-checked' : 'status-report-cash-received'))
-                                                            };
-                                                            $badgeLabel = match($gdRecord['status']) {
-                                                                'Service Earned' => '✓ Service Earned',
-                                                                'Cancelled' => 'Cancelled (Non-Refundable)',
-                                                                'Refunded' => '✓ Refunded',
-                                                                default => ($gdRecord['refund_status'] === 'Pending Review' ? '⏳ Refund Pending' : ($gdRecord['refund_status'] === 'Approved' ? '✓ Refund Approved' : 'Active Deposit'))
-                                                            };
-                                                            ?>
-                                                            <span class="status-pill <?= $badgeClass ?>"><?= escapeHtml($badgeLabel) ?></span>
-                                                        <?php else: ?>
-                                                            <span class="status-pill <?= $transactionStatusClass ?>"><?= escapeHtml($transaction['status']) ?></span>
-                                                        <?php endif; ?>
-                                                    </td>
                                                     <td class="shift-row-actions">
                                                         <?php if (
-                                                            $report['status'] === 'Open' &&
+                                                            (
+                                                                $report['status'] === 'Open' ||
+                                                                (
+                                                                    $report['status'] === 'Returned for Correction' &&
+                                                                    auth_is_staff_role_name((string)$authUser['role']) &&
+                                                                    $isReportOwner
+                                                                )
+                                                            ) &&
                                                             $transaction['status'] === 'Posted' &&
                                                             auth_user_can($pdo, 'Collections & Revenue', 'edit') &&
-                                                            (!$isBusinessAdmin || (string)($report['prepared_by'] ?? '') === (string)$authUser['username'])
+                                                            auth_is_staff_or_manager_role_name((string)$authUser['role']) &&
+                                                            $isReportOwner
                                                         ): ?>
-                                                            <a class="btn btn-secondary btn-sm" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor" aria-label="Edit receipt <?= escapeHtml($transaction['control_number']) ?>" title="Edit receipt <?= escapeHtml($transaction['control_number']) ?>">Edit</a>
+                                                            <a class="btn btn-primary btn-sm shift-transaction-edit-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor" aria-label="Edit receipt <?= escapeHtml($transaction['control_number']) ?>" title="Edit receipt <?= escapeHtml($transaction['control_number']) ?>">Edit</a>
                                                         <?php endif; ?>
                                                     </td>
                                                 </tr>
@@ -3100,62 +3548,104 @@ if ($isRevenueChartsPartial) {
                             <?php endif; ?>
 
                             <!-- Verification and Action Bar (Below Transactions) -->
-                            <div class="shift-footer-actions" style="margin-top: 18px; padding: 14px 16px; background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
-                                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+                            <div class="shift-footer-actions">
+                                <div class="shift-footer-status">
+                                    <?php if ($report['status'] === 'Returned for Correction'): ?>
+                                        <span class="status-pill status-report-open" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Open</span>
+                                    <?php endif; ?>
+                                    <?php if (in_array($report['status'], ['Submitted for Review', 'Submitted'], true)): ?>
+                                        <span class="status-pill status-report-submitted" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Submitted</span>
+                                        <?php if (!empty($report['cash_received_at'])): ?>
+                                            <span style="font-size: 12px; color: var(--muted);">Cash receipt recorded by <?= escapeHtml((string)($report['cash_received_by'] ?? '')) ?> on <?= escapeHtml((string)$report['cash_received_at']) ?></span>
+                                        <?php else: ?>
+                                            <span style="font-size: 12px; color: var(--muted);">Cash receipt not recorded</span>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
+                                    <?php if ($report['status'] === 'Checked'): ?>
+                                        <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Checked</span>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="shift-footer-controls">
                                     <?php if ($report['status'] === 'Open'): ?>
-                                        <?php if (!$isBusinessAdmin && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')): ?>
-                                            <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Submit this <?= escapeHtml($report['shift']) ?> Shift Summary with <?= formatAmount($totals['cash_amount']) ?> cash handover for review?');">
+                                        <?php if (
+                                            $isManager
+                                            && $isReportOwner
+                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')
+                                        ): ?>
+                                            <form method="post" action="collections.php" data-confirm-message="Submit your shift summary for your direct verification?">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                <input type="hidden" name="action" value="submit_shift">
+                                                <input type="hidden" name="action" value="submit_manager_shift">
                                                 <input type="hidden" name="report_id" value="<?= $id ?>">
                                                 <button type="submit" class="btn btn-primary btn-sm" style="font-weight: 600; padding: 6px 14px;">Submit Shift Summary</button>
                                             </form>
-                                        <?php endif; ?>
-                                    <?php endif; ?>
-
-                                    <?php if ($report['status'] === 'Submitted'): ?>
-                                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-                                            <span class="status-pill status-report-submitted" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">⏳ Submitted (Pending Review)</span>
-                                        </div>
-                                        <?php if ($isManagerOrBusinessAdmin
-                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
-                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'return')): ?>
-                                            <form method="post" action="collections.php" style="margin: 0; display: inline-flex;" onsubmit="return confirm('Verify and check this shift summary? A notification will be sent to Admin to confirm physical receipt of <?= formatAmount($totals['cash_amount']) ?> cash.');">
+                                        <?php elseif (
+                                            auth_is_staff_role_name((string)$authUser['role'])
+                                            && $isReportOwner
+                                            && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')
+                                        ): ?>
+                                            <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml(($wasReturnedToStaff ? 'Resubmit' : 'Submit') . ' this ' . (string)$report['shift'] . ' Shift Summary with ' . formatAmount($totals['cash_amount']) . ' cash for Manager review?') ?>">
                                                 <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                <input type="hidden" name="action" value="check_shift">
+                                                <input type="hidden" name="action" value="submit_shift">
                                                 <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                <button type="submit" class="btn btn-primary btn-sm" style="background: #174a83; font-weight: 600; padding: 6px 14px;">✓ Verify &amp; Check Details</button>
-                                            </form>
-                                            <form method="post" action="collections.php" style="margin: 0; display: inline-flex; align-items: center; gap: 8px;">
-                                                <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                <input type="hidden" name="action" value="return_shift">
-                                                <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                <input name="return_reason" type="text" maxlength="1000" placeholder="Reason to return to staff..." required style="padding: 6px 10px; border: 1.5px solid var(--border); border-radius: 6px; font-size: 12px; width: 230px;">
-                                                <button type="submit" class="btn btn-secondary btn-sm" style="color: #991b1b; border-color: #fca5a5; background: #fff5f5;">Return to Staff</button>
+                                                <button type="submit" class="btn btn-primary btn-sm" style="font-weight: 600; padding: 6px 14px;"><?= $wasReturnedToStaff ? 'Resubmit for Review' : 'Submit Shift Summary' ?></button>
                                             </form>
                                         <?php endif; ?>
                                     <?php endif; ?>
 
-                                    <?php if ($report['status'] === 'Checked'): ?>
-                                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-                                            <span class="status-pill status-report-checked" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Verified (Awaiting Cash)</span>
-                                        </div>
-                                        <?php if ($isBusinessAdmin): ?>
-                                            <form method="post" action="collections.php" style="margin: 0;" onsubmit="return confirm('Confirm that you have physically received <?= formatAmount($totals['cash_amount']) ?> cash handover from <?= escapeHtml($report['checked_by'] ?: 'Manager') ?> for this checked shift summary?');">
-                                                <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                <input type="hidden" name="action" value="confirm_cash">
-                                                <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                <button type="submit" class="btn btn-primary btn-sm" style="background: #166534; border-color: #166534; font-weight: 600; padding: 6px 14px;">
-                                                    ✓ Confirm Receipt of Checked Summary &amp; Cash (<?= formatAmount($totals['cash_amount']) ?>)
-                                                </button>
-                                            </form>
-                                        <?php endif; ?>
+                                    <?php if (
+                                        $report['status'] === 'Returned for Correction'
+                                        && auth_is_staff_role_name((string)$authUser['role'])
+                                        && $isReportOwner
+                                        && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'submit')
+                                    ): ?>
+                                        <form method="post" action="collections.php" data-confirm-message="Resubmit the corrected shift summary for Manager review?">
+                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
+                                            <input type="hidden" name="action" value="submit_shift">
+                                            <input type="hidden" name="report_id" value="<?= $id ?>">
+                                            <button type="submit" class="btn btn-primary btn-sm" style="font-weight: 600; padding: 6px 14px;">Resubmit for Review</button>
+                                        </form>
                                     <?php endif; ?>
 
-                                    <?php if ($report['status'] === 'Cash Received'): ?>
-                                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
-                                            <span class="status-pill status-report-cash-received" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">✓ Cash Received</span>
-                                        </div>
+                                    <?php if (
+                                        in_array($report['status'], ['Submitted for Review', 'Submitted'], true)
+                                        && $isManager
+                                        && strcasecmp((string)$authUser['role'], 'Manager') === 0
+                                        && !$isReportOwner
+                                        && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'return')
+                                    ): ?>
+                                        <form method="post" action="collections.php" class="shift-return-form">
+                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
+                                            <input type="hidden" name="action" value="return_shift">
+                                            <input type="hidden" name="report_id" value="<?= $id ?>">
+                                            <input name="return_reason" type="text" maxlength="1000" placeholder="Reason to return to staff..." required>
+                                            <button type="submit" class="btn btn-secondary btn-sm">Return to Staff</button>
+                                        </form>
+                                    <?php endif; ?>
+
+                                    <?php if (
+                                        in_array($report['status'], ['Submitted for Review', 'Submitted'], true)
+                                        && $isManager
+                                        && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
+                                    ): ?>
+                                        <form class="shift-check-form" method="post" action="collections.php" data-confirm-message="Verify this shift summary? Its status will become Checked.">
+                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
+                                            <input type="hidden" name="action" value="check_shift">
+                                            <input type="hidden" name="report_id" value="<?= $id ?>">
+                                            <button type="submit" class="btn btn-primary btn-sm" style="font-weight: 600; padding: 6px 14px;"><?= $isReportOwner ? 'Check and Finalize Own Shift' : 'Verify Shift (Mark Checked)' ?></button>
+                                        </form>
+                                    <?php endif; ?>
+
+                                    <?php if (
+                                        $report['status'] === 'Checked'
+                                        && $isManager
+                                        && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check')
+                                    ): ?>
+                                        <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml('Record receipt of ' . formatAmount($totals['cash_amount']) . ' cash for this previously reviewed shift?') ?>">
+                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
+                                            <input type="hidden" name="action" value="confirm_cash">
+                                            <input type="hidden" name="report_id" value="<?= $id ?>">
+                                            <button type="submit" class="btn btn-primary btn-sm" style="background: #166534; border-color: #166534; font-weight: 600; padding: 6px 14px;">Record Cash Receipt</button>
+                                        </form>
                                     <?php endif; ?>
                                 </div>
                             </div>
@@ -3190,7 +3680,7 @@ if ($isRevenueChartsPartial) {
                                 <?php
                                 $legacyCategory = $transaction['revenue_category'] === 'Others'
                                     ? ($transaction['other_revenue_description'] ?: 'Others')
-                                    : $transaction['revenue_category'];
+                                    : canonicalRevenueCategory((string)$transaction['revenue_category']);
                                 ?>
                                 <tr data-unlinked-row
                                     data-date="<?= escapeHtml($transaction['transaction_date']) ?>"
@@ -3208,7 +3698,7 @@ if ($isRevenueChartsPartial) {
                                         if (count($txItems) > 1): ?>
                                             <div class="cat-breakdown-tags">
                                                 <?php foreach ($txItems as $it): ?>
-                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : $it['category']) ?>: <?= formatAmount($it['amount']) ?></span>
+                                                    <span class="cat-tag"><?= escapeHtml($it['category'] === 'Others' ? ($it['other_description'] ?: 'Others') : canonicalRevenueCategory((string)$it['category'])) ?>: <?= formatAmount($it['amount']) ?></span>
                                                 <?php endforeach; ?>
                                             </div>
                                         <?php else: ?>
@@ -3301,7 +3791,7 @@ if ($isRevenueChartsPartial) {
                             <div class="filter-field">
                                 <label for="registerPaymentStatus">Payment status</label>
                                 <select id="registerPaymentStatus" name="register_payment_status">
-                                    <option value="">All statuses</option>
+                                    <option value="">All Status</option>
                                     <?php foreach (['Paid', 'Partially Paid', 'Unpaid'] as $paymentStatusOption): ?>
                                         <option value="<?= escapeHtml($paymentStatusOption) ?>" <?= $registerPaymentStatus === $paymentStatusOption ? 'selected' : '' ?>><?= escapeHtml($paymentStatusOption) ?></option>
                                     <?php endforeach; ?>
@@ -3349,7 +3839,6 @@ if ($isRevenueChartsPartial) {
                             <tr>
                                 <th>Control Number</th>
                                 <th>Revenue Breakdown</th>
-                                <th>Department</th>
                                 <th>Shift</th>
                                 <th class="numeric">Revenue Total</th>
                                 <th class="numeric">Total Paid</th>
@@ -3360,7 +3849,7 @@ if ($isRevenueChartsPartial) {
                         </thead>
                         <tbody>
                             <?php if (!$registerRows): ?>
-                                <tr><td colspan="9" class="empty-state">No receipts found for the selected filters.</td></tr>
+                                <tr><td colspan="8" class="empty-state">No receipts found for the selected filters.</td></tr>
                             <?php else: ?>
                                 <?php foreach ($registerRows as $registerRow): ?>
                                     <?php
@@ -3375,14 +3864,13 @@ if ($isRevenueChartsPartial) {
                                             <ul class="register-breakdown-inline">
                                                 <?php if ($registerItems): ?>
                                                     <?php foreach ($registerItems as $registerItem): ?>
-                                                        <li><span><?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : $registerItem['category']) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
+                                                        <li><span><?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : canonicalRevenueCategory((string)$registerItem['category'])) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
                                                     <?php endforeach; ?>
                                                 <?php else: ?>
-                                                    <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ?: 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
+                                                    <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ? canonicalRevenueCategory((string)$registerRow['revenue_category']) : 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
                                                 <?php endif; ?>
                                             </ul>
                                         </td>
-                                        <td><?= escapeHtml(displayCollectionDepartment($registerRow['department'] ?: 'Not assigned')) ?></td>
                                         <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
@@ -3424,6 +3912,11 @@ if ($isRevenueChartsPartial) {
             <input type="hidden" name="collection_id" id="selectedCollectionId" value="<?= $editingCollectionId !== null ? (int)$editingCollectionId : '' ?>">
 
             <div class="modal-header paper-report-heading">
+                <?php if ($currentReport !== null && $editingCollectionId !== null): ?>
+                    <button type="button" class="shift-editor-back-btn" data-return-shift-details="<?= (int)$currentReport['id'] ?>" aria-label="Back to Shift Details" title="Back to Shift Details">
+                        <span aria-hidden="true">&#8592;</span>
+                    </button>
+                <?php endif; ?>
                 <div>
                     <h2><?= $isBusinessAdmin ? 'Record Revenue &amp; Collections' : 'Daily Collections &amp; Revenue Report' ?></h2>
                 </div>
@@ -3446,14 +3939,11 @@ if ($isRevenueChartsPartial) {
                     </div>
                     <div class="form-field" id="shiftField">
                         <label for="shift">Shift</label>
-                        <select id="shift" name="shift" <?= $currentReport !== null ? 'disabled' : '' ?> required>
+                        <select id="shift" name="shift" required>
                             <option value="">Select shift</option>
                             <option value="Opening" <?= $editorShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
                             <option value="Closing" <?= $editorShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
                         </select>
-                        <?php if ($currentReport !== null): ?>
-                            <input type="hidden" name="shift" value="<?= escapeHtml($currentReport['shift']) ?>">
-                        <?php endif; ?>
                     </div>
                     <div class="form-field control-number-field">
                         <label for="control_number_input">Control Number</label>
@@ -3496,12 +3986,11 @@ if ($isRevenueChartsPartial) {
                                         <select class="bulk-payment-method" id="bulkPaymentMethod<?= $recIndex ?>" aria-label="Payment method to apply to all revenue categories">
                                             <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Mixed Payment">Mixed Payment</option>
                                         </select>
-                                        <button type="button" class="btn btn-secondary btn-sm btn-apply-payment-method">Apply</button>
                                     </div>
                                     <div class="receipt-items-header">
                                         <span>Revenue Category</span>
                                         <span style="text-align: right;">Amount (₱)</span>
-                                        <span>Payment Method</span>
+                                        <span class="payment-method-heading">Payment Method</span>
                                         <span></span>
                                     </div>
                                     <div class="receipt-items-list" data-items-for="<?= $recIndex ?>">
@@ -3536,8 +4025,8 @@ if ($isRevenueChartsPartial) {
                                                                value="<?= escapeHtml($item['amount']) ?>"
                                                                placeholder="-"
                                                                required>
-                                                        <small class="amount-validation-note" hidden>Please input amount.</small>
                                                     </div>
+                                                    <small class="amount-validation-note" hidden>Please input amount.</small>
                                                 </div>
                                                 <div class="category-payment-control">
                                                     <select class="category-payment-method" aria-label="Payment method for this revenue category">
@@ -3626,8 +4115,8 @@ if ($isRevenueChartsPartial) {
                                        value=""
                                        placeholder="-"
                                        required>
-                                <small class="amount-validation-note" hidden>Please input amount.</small>
                             </div>
+                            <small class="amount-validation-note" hidden>Please input amount.</small>
                         </div>
                         <div class="category-payment-control">
                             <select class="category-payment-method" aria-label="Payment method for this revenue category">
@@ -3655,12 +4144,11 @@ if ($isRevenueChartsPartial) {
                                     <select class="bulk-payment-method" aria-label="Payment method to apply to all revenue categories">
                                         <option value="Cash">Cash</option><option value="Card">Card</option><option value="Online">Online</option><option value="Mixed Payment">Mixed Payment</option>
                                     </select>
-                                    <button type="button" class="btn btn-secondary btn-sm btn-apply-payment-method">Apply</button>
                                 </div>
                                 <div class="receipt-items-header">
                                     <span>Revenue Category</span>
                                     <span style="text-align: right;">Amount (₱)</span>
-                                    <span>Payment Method</span>
+                                    <span class="payment-method-heading">Payment Method</span>
                                     <span></span>
                                 </div>
                                 <div class="receipt-items-list" data-items-for="__REC_INDEX__">
@@ -3876,7 +4364,7 @@ if ($isRevenueChartsPartial) {
                         <h4 style="font-size: 15px; font-weight: 700; color: #166534; margin: 0 0 4px;">Accommodation Service Delivered</h4>
                         <p style="font-size: 13px; color: #15803d; margin: 0 0 10px;">The guest has checked in. This reclassifies the downpayment from liability (Account 2020) to earned Room Revenue (Account 4020).</p>
                     </div>
-                    <form method="post" action="collections.php" style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;" onsubmit="return confirm('Apply this guest downpayment to earned Room Revenue (Account 4020)?');">
+                    <form method="post" action="collections.php" style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;" data-confirm-message="Apply this guest downpayment to earned Room Revenue (Account 4020)?">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_service_earned">
                         <input type="hidden" name="deposit_id" id="gdmSeDepositId" value="">
@@ -3895,7 +4383,7 @@ if ($isRevenueChartsPartial) {
                 <div id="gdmPanelCancel" style="display: none; background: #fffbeb; border: 1.5px solid #fde047; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
                     <h4 style="font-size: 15px; font-weight: 700; color: #854d0e; margin: 0 0 4px;">Ordinary Reservation Cancellation (Standard Non-Refundable Policy)</h4>
                     <p style="font-size: 13px; color: #92400e; margin: 0 0 10px;">Under resort policy, ordinary guest cancellations are strictly non-refundable. Funds are retained on record and zero cash movement occurs.</p>
-                    <form method="post" action="collections.php" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;" onsubmit="return confirm('Confirm cancellation of this reservation under standard non-refundable policy?');">
+                    <form method="post" action="collections.php" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;" data-confirm-message="Confirm cancellation of this reservation under standard non-refundable policy?">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_cancel">
                         <input type="hidden" name="deposit_id" id="gdmCancelDepositId" value="">
@@ -3960,7 +4448,7 @@ if ($isRevenueChartsPartial) {
                         <div style="margin-top: 4px; color: #475569;">Reason: <span id="gdmRevReason">—</span></div>
                     </div>
 
-                    <?php if ($isManagerOrBusinessAdmin || auth_user_can($pdo, 'Collections & Revenue', 'approve_refund')): ?>
+                    <?php if (auth_user_can($pdo, 'Guest Deposits', 'approve_refund') || auth_user_can($pdo, 'Collections & Revenue', 'approve_refund')): ?>
                     <form method="post" action="collections.php" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_review_refund">
@@ -4001,8 +4489,8 @@ if ($isRevenueChartsPartial) {
                     <h4 style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 4px;">Disburse Actual Refund Payout</h4>
                     <p style="font-size: 13px; color: #475569; margin: 0 0 12px;">This registers the actual payment handed to or transferred to the guest. Automatically records Dr 2020 (Guest Deposits) / Cr Cash/Bank in the General Ledger.</p>
                     
-                    <?php if ($isManagerOrBusinessAdmin): ?>
-                    <form method="post" action="collections.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;" onsubmit="return confirm('Disburse this refund payout and create the General Ledger payment entry?');">
+                    <?php if (auth_user_can($pdo, 'Guest Deposits', 'record_payment')): ?>
+                    <form method="post" action="collections.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;" data-confirm-message="Disburse this refund payout and create the General Ledger payment entry?">
                         <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                         <input type="hidden" name="action" value="gd_disburse_refund">
                         <input type="hidden" name="deposit_id" id="gdmPayDepositId" value="">
@@ -4051,15 +4539,37 @@ if ($isRevenueChartsPartial) {
     </div>
 </div>
 
+<div class="modal shift-confirmation-modal" id="actionConfirmationModal" role="alertdialog" aria-modal="true"
+    aria-labelledby="actionConfirmationTitle" aria-describedby="actionConfirmationMessage" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-header">
+            <div>
+                <h2 id="actionConfirmationTitle">Confirm Action</h2>
+                <p>Please review this action before continuing.</p>
+            </div>
+            <button type="button" class="modal-close" data-action-confirm-cancel aria-label="Cancel">×</button>
+        </div>
+        <div class="modal-body">
+            <p id="actionConfirmationMessage"></p>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-action-confirm-cancel>Cancel</button>
+            <button type="button" class="btn btn-primary" id="actionConfirmationConfirm">Continue</button>
+        </div>
+    </div>
+</div>
+
 <?php if ($actionSuccessModal): ?>
-<div class="modal show feedback-modal" id="feedbackSuccessModal" role="dialog" aria-modal="true">
+<div class="modal show feedback-modal" id="feedbackSuccessModal" role="dialog" aria-modal="true"
+    data-auto-dismiss-ms="300" data-dismiss-fade-ms="300">
     <div class="modal-dialog" style="max-width: 440px; text-align: center; padding: 28px 24px; border-radius: 14px; background: #fff; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1);">
         <div style="width: 58px; height: 58px; border-radius: 50%; background: <?= $actionSuccessModal['bg'] ?>; color: <?= $actionSuccessModal['color'] ?>; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; font-size: 28px; font-weight: 700;">
             <?= $actionSuccessModal['icon'] ?>
         </div>
         <h3 style="font-size: 19px; font-weight: 700; color: #0f172a; margin: 0 0 8px;"><?= escapeHtml($actionSuccessModal['title']) ?></h3>
-        <p style="color: #64748b; font-size: 14px; line-height: 1.5; margin: 0 0 22px;"><?= escapeHtml($actionSuccessModal['message']) ?></p>
-        <button type="button" class="btn btn-primary" data-close-modal style="width: 100%; padding: 10px; font-weight: 600; border-radius: 8px; cursor: pointer;">Got it</button>
+        <?php foreach ($successModalMessages as $messageIndex => $message): ?>
+            <p role="status" style="color: #64748b; font-size: 14px; line-height: 1.5; margin: <?= $messageIndex === count($successModalMessages) - 1 ? '0' : '0 0 8px' ?>;"><?= escapeHtml($message) ?></p>
+        <?php endforeach; ?>
     </div>
 </div>
 <?php endif; ?>
@@ -4078,6 +4588,6 @@ if ($isRevenueChartsPartial) {
 <?php endif; ?>
 
 <script src="js/plain_report_print.js?v=20261226_standard01"></script>
-<script src="js/collections.js?v=20261226_report05" defer></script>
+<script src="js/collections.js?v=20261226_report10" defer></script>
 </body>
 </html>

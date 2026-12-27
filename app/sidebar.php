@@ -6,17 +6,15 @@ $currentPage = basename($_SERVER['PHP_SELF']);
 $currentTab = str_replace('_', '-', trim((string)($_GET['tab'] ?? '')));
 $sidebarUser = isset($pdo) ? auth_current_user($pdo) : null;
 $sidebarIsItSuperAdmin = $sidebarUser !== null && auth_is_it_super_admin($pdo, $sidebarUser);
-$sidebarIsTinManager = $sidebarUser !== null && auth_is_tin_manager($sidebarUser);
+$sidebarIsManager = $sidebarUser !== null && auth_user_is_manager($sidebarUser);
 $sidebarCanSaveAndQuit = $sidebarUser !== null && auth_can_save_and_quit($pdo, $sidebarUser);
 $sidebarCanAccessSettings = $sidebarUser !== null
     && (
-        $sidebarIsItSuperAdmin
-        || $sidebarIsTinManager
-        || (strcasecmp((string)$sidebarUser['role'], 'Admin') === 0
-            && auth_user_can($pdo, 'Settings', 'view')
-            && auth_user_can($pdo, 'User Accounts', 'view'))
+        auth_user_can($pdo, 'Settings', 'view')
+        || auth_user_can($pdo, 'User Accounts', 'view')
+        || auth_user_can($pdo, 'User Accounts', 'manage_permissions')
     );
-$sidebarCanAccessBackups = $sidebarIsItSuperAdmin || $sidebarIsTinManager;
+$sidebarCanAccessBackups = $sidebarIsItSuperAdmin || $sidebarIsManager;
 
 $icons = [
     'waves' => '<path d="M2 6c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 12c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/><path d="M2 18c1.5 0 1.5 2 3 2s1.5-2 3-2 1.5 2 3 2 1.5-2 3-2 1.5 2 3 2 1.5-2 3-2"/>',
@@ -100,7 +98,6 @@ $menuItems = [
         'module' => 'General Ledger',
         'permission' => 'manage_mappings',
         'active_tab' => 'posting-mappings',
-        'it_only' => true
     ],
     [
         'label' => 'Financial Reports',
@@ -168,7 +165,6 @@ $menuItems = [
             <?php
             $isAccountSettingsItem = ($item['section'] ?? '') === 'account_settings';
             if ($isAccountSettingsItem && $sidebarUser === null) continue;
-            if (!empty($item['it_only']) && !$sidebarIsItSuperAdmin) continue;
             $canView = $isAccountSettingsItem || ($sidebarUser !== null && auth_user_can($pdo, $item['module'], $item['permission']));
             if (!$isAccountSettingsItem && !$canView && !empty($item['alternate']) && $sidebarUser !== null) {
                 if (is_array($item['alternate'])) {
@@ -185,7 +181,7 @@ $menuItems = [
             if (!$canView) continue;
             if ($isAccountSettingsItem) {
                 $item['label'] = $sidebarCanAccessSettings
-                    ? ($sidebarIsItSuperAdmin ? 'IT Settings' : ($sidebarIsTinManager ? 'Settings & Security' : 'Settings & User Accounts'))
+                    ? ($sidebarIsItSuperAdmin ? 'IT Settings' : 'Settings & User Accounts')
                     : 'My Profile';
                 $item['url'] = $sidebarCanAccessSettings ? 'settings.php' : 'settings.php#section-profile';
             }

@@ -44,7 +44,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // Modal Helpers
     function openModal(modal) {
         if (!modal) return;
-        if (['createPoModal', 'quickAddInventoryModal'].includes(modal.id)) {
+        if (['createPoModal', 'quickAddInventoryModal', 'receiveItemsModal'].includes(modal.id)) {
             modal.dataset.cleanState = getModalState(modal);
         }
         modal.classList.add('show');
@@ -68,7 +68,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     function requestModalClose(modal) {
         if (!modal) return;
-        if (['createPoModal', 'quickAddInventoryModal'].includes(modal.id) && modal.dataset.cleanState !== getModalState(modal)) {
+        if (['createPoModal', 'quickAddInventoryModal', 'receiveItemsModal'].includes(modal.id) && modal.dataset.cleanState !== getModalState(modal)) {
             closeConfirmTarget = modal;
             openModal(closeConfirmModal);
             return;
@@ -91,7 +91,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.modal').forEach(function (modal) {
         modal.addEventListener('click', function (e) {
-            if (modal === closeConfirmModal) return;
+            if (modal === closeConfirmModal || modal.id === 'receiveItemsModal') return;
             if (e.target === modal) requestModalClose(modal);
         });
     });
@@ -637,6 +637,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const receiptKeyInput = document.getElementById('rcvReceiptKey');
     const receiptPoNumber = document.getElementById('rcvPoNumberDisplay');
     const receiptTransactionDate = document.getElementById('rcvDateDisplay');
+    const addReceiptGroupButton = document.getElementById('addReceiptGroupBtn');
     let receiptGroupCounter = 0;
     let receiptItems = [];
     let receiptDefaultSupplier = '';
@@ -675,15 +676,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 total += amount;
             }
         });
-        const amountPaid = group.querySelector('.rcv-group-amount-paid');
-        if (amountPaid) {
-            const paymentChoice = group.querySelector('.rcv-payment-choice')?.value || '';
-            const isPaid = paymentChoice === 'paid';
-            amountPaid.required = isPaid;
-            validatePaidAmount(amountPaid, total);
-        }
         group.querySelector('.rcv-group-total').textContent = formatMoney(total);
         group.querySelector('.rcv-group-count').textContent = count + (count === 1 ? ' item selected' : ' items selected');
+        const paymentMethod = group.querySelector('select[name$="[payment_method]"]');
+        if (paymentMethod) paymentMethod.required = count > 0;
 
         let allTotal = 0;
         receiptGroupsContainer.querySelectorAll('.rcv-group').forEach(function (receiptGroup) {
@@ -811,66 +807,22 @@ document.addEventListener('DOMContentLoaded', function () {
         invoiceFile.accept = '.pdf,.jpg,.jpeg,.png,.webp';
         const receiptDate = field('datetime-local', key + '_receipt_date', groupMeta('receipt_date'), receiptLocalDateTime());
         receiptDate.dataset.groupRequired = 'true';
-        const paymentChoice = document.createElement('select');
-        paymentChoice.id = key + '_payment_choice';
-        paymentChoice.name = groupMeta('payment_choice');
-        paymentChoice.required = true;
-        paymentChoice.dataset.groupRequired = 'true';
-        paymentChoice.className = 'rcv-payment-choice';
-        [
-            ['', 'Choose a payment status'],
-            ['paid', 'Paid'],
-            ['unpaid', 'Unpaid']
-        ].forEach(function (optionData) {
-            const option = document.createElement('option');
-            option.value = optionData[0];
-            option.textContent = optionData[1];
-            paymentChoice.appendChild(option);
-        });
         const paymentMethod = document.createElement('select');
         paymentMethod.id = key + '_payment_method';
         paymentMethod.name = groupMeta('payment_method');
         paymentMethod.required = false;
         paymentMethod.dataset.groupRequired = 'true';
-        ['Cash', 'Card', 'Online'].forEach(function (method) {
-            paymentMethod.add(new Option(method, method));
+        [
+            ['Cash', 'Cash'],
+            ['Card', 'Card'],
+            ['Online', 'Online']
+        ].forEach(function (choice) {
+            const option = document.createElement('option');
+            option.value = choice[0];
+            option.textContent = choice[1];
+            paymentMethod.appendChild(option);
         });
-        paymentMethod.value = 'Cash';
-        const paymentMethodField = addField('Payment Method *', paymentMethod);
-        paymentMethodField.hidden = true;
-        const amountPaid = field('text', key + '_amount_paid', groupMeta('amount_paid'), '');
-        amountPaid.className = 'rcv-group-amount-paid';
-        amountPaid.inputMode = 'decimal';
-        amountPaid.pattern = '\\d{1,12}(?:\\.\\d{1,2})?';
-        amountPaid.maxLength = 15;
-        amountPaid.placeholder = 'Enter amount paid';
-        amountPaid.autocomplete = 'off';
-        amountPaid.required = false;
-        amountPaid.dataset.groupRequired = 'true';
-        amountPaid.addEventListener('input', function () {
-            const selectedRows = Array.from(group.querySelectorAll('.rcv-item-select:checked'));
-            const totalCost = selectedRows.reduce(function (sum, checkbox) {
-                return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
-            }, 0);
-            validatePaidAmount(amountPaid, totalCost);
-        });
-        const paymentDetails = document.createElement('div');
-        paymentDetails.className = 'rcv-payment-details';
-        paymentDetails.hidden = true;
-        const amountField = addField('Amount Already Paid (₱)', amountPaid);
-        paymentDetails.append(amountField);
-        let previousPaymentStatus = '';
-        paymentChoice.addEventListener('change', function () {
-            const status = paymentChoice.value;
-            const isPaid = status === 'paid';
-            if (status !== 'paid' && previousPaymentStatus === 'paid') amountPaid.value = '';
-            previousPaymentStatus = status;
-            paymentMethodField.hidden = !isPaid;
-            paymentMethod.required = isPaid;
-            paymentDetails.hidden = !isPaid;
-            amountPaid.required = isPaid;
-            updateReceiptGroupSummary(group);
-        });
+        paymentMethod.selectedIndex = -1;
         const remarks = document.createElement('textarea');
         remarks.id = key + '_remarks';
         remarks.name = groupMeta('remarks');
@@ -878,16 +830,18 @@ document.addEventListener('DOMContentLoaded', function () {
         remarks.placeholder = 'Optional receipt remarks';
 
         const metadata = document.createElement('div');
-        metadata.className = 'rcv-group-meta';
+        metadata.className = 'rcv-group-meta rcv-group-required-meta';
         metadata.append(
             addField('Actual Supplier / Store Name *', supplier),
+            addField('Receipt Date & Time *', receiptDate),
+            addField('Payment Method', paymentMethod)
+        );
+        const optionalMetadata = document.createElement('div');
+        optionalMetadata.className = 'rcv-group-meta rcv-group-optional-meta';
+        optionalMetadata.append(
             addField('Invoice / Receipt Number', invoice),
             addField('Invoice Date (optional)', invoiceDate),
             addField('Receipt / Invoice Scan (optional; max 5MB)', invoiceFile, 'rcv-group-field rcv-group-upload'),
-            addField('Receipt Date & Time *', receiptDate),
-            addField('Has this purchase already been paid?', paymentChoice),
-            paymentMethodField,
-            paymentDetails,
             addField('Remarks (optional)', remarks, 'rcv-group-field rcv-group-remarks')
         );
 
@@ -956,7 +910,7 @@ document.addEventListener('DOMContentLoaded', function () {
             itemTitle.append(itemName, unit);
 
             const status = document.createElement('span');
-            status.className = 'status-pill status-draft';
+            status.className = 'status-pill status-pending-approval';
             status.textContent = 'Pending';
 
             const orderedCell = document.createElement('td');
@@ -971,6 +925,7 @@ document.addEventListener('DOMContentLoaded', function () {
             quantityInput.className = 'rcv-group-quantity';
             quantityInput.step = '0.001';
             quantityInput.min = '0.001';
+            quantityInput.placeholder = '-';
             quantityInput.disabled = true;
             quantityInput.setAttribute('aria-label', 'Quantity received for ' + (item.item_name || 'item'));
             const costInput = field('number', key + '_cost_' + itemId, '', '');
@@ -1042,18 +997,17 @@ document.addEventListener('DOMContentLoaded', function () {
         total.querySelector('strong').textContent = '₱0.00';
         const receiptDetails = document.createElement('details');
         receiptDetails.className = 'rcv-receipt-details';
-        receiptDetails.open = true;
         const detailsSummary = document.createElement('summary');
-        detailsSummary.textContent = 'Receipt Details';
-        receiptDetails.append(detailsSummary, metadata);
-        group.append(header, itemList, total, receiptDetails);
+        detailsSummary.textContent = 'Optional Receipt Details';
+        receiptDetails.append(detailsSummary, optionalMetadata);
+        group.append(header, metadata, itemList, total, receiptDetails);
         receiptGroupsContainer.appendChild(group);
         refreshReceiptGroupDisplayOrder();
         syncReceiptAssignmentOptions();
         return group;
     }
 
-    document.getElementById('addReceiptGroupBtn')?.addEventListener('click', function () {
+    addReceiptGroupButton?.addEventListener('click', function () {
         const activeGroup = receiptGroupsContainer.querySelector('.rcv-group-active');
         const selectedItems = activeGroup ? activeGroup.querySelectorAll('.rcv-item-select:checked') : [];
         if (activeGroup && selectedItems.length === 0) {
@@ -1066,6 +1020,12 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!supplier.value.trim() || !receiptDate.value) {
                 alert('Enter the supplier/store name and receipt date & time before adding another group.');
                 (supplier.value.trim() ? receiptDate : supplier).focus();
+                return;
+            }
+            const paymentMethod = activeGroup.querySelector('[name$="[payment_method]"]');
+            if (!paymentMethod.value) {
+                alert('Choose a payment method for each supplier receipt before adding another group.');
+                paymentMethod.focus();
                 return;
             }
             for (const checkbox of selectedItems) {
@@ -1082,25 +1042,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     cost.focus();
                     return;
                 }
-            }
-            const amountPaid = activeGroup.querySelector('.rcv-group-amount-paid');
-            const paymentChoice = activeGroup.querySelector('.rcv-payment-choice');
-            if (!paymentChoice.value) {
-                alert('Choose whether this purchase has already been paid before adding another receipt group.');
-                paymentChoice.focus();
-                return;
-            }
-            if (paymentChoice.value === 'paid') {
-                const totalCost = Array.from(selectedItems).reduce(function (sum, checkbox) {
-                    return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
-                }, 0);
-                validatePaidAmount(amountPaid, totalCost);
-            }
-            if (paymentChoice.value === 'paid' && (!amountPaid.value || !amountPaid.checkValidity())) {
-                alert('Enter an Amount Paid that does not exceed this receipt group total.');
-                amountPaid.focus();
-                amountPaid.reportValidity();
-                return;
             }
             activeGroup.dataset.completed = 'true';
         }
@@ -1141,8 +1082,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
                     receiptDefaultSupplier = String((data.po || {}).supplier_name || button.dataset.supplier || '').trim();
                     createReceiptGroup(receiptDefaultSupplier);
+                    receiptModal.dataset.cleanState = getModalState(receiptModal);
                     receiptSubmitButton.disabled = false;
-                    receiptSubmitButton.textContent = 'Confirm Goods Receipt';
+                    receiptSubmitButton.textContent = 'Confirm';
                 })
                 .catch(function (error) {
                     const message = document.createElement('p');
@@ -1194,29 +1136,20 @@ document.addEventListener('DOMContentLoaded', function () {
         const invalidGroup = Array.from(receiptGroupsContainer.querySelectorAll('.rcv-group')).find(function (group) {
             const selected = group.querySelectorAll('.rcv-item-select:checked');
             if (selected.length === 0) return false;
-            const amountPaid = group.querySelector('.rcv-group-amount-paid');
-            const paymentChoice = group.querySelector('.rcv-payment-choice');
-            const totalCost = Array.from(selected).reduce(function (sum, checkbox) {
-                return sum + (Number(checkbox.closest('.rcv-item-row').querySelector('.rcv-group-cost').value) || 0);
-            }, 0);
-            validatePaidAmount(amountPaid, totalCost);
             return !group.querySelector('[name$="[supplier_name]"]').value.trim()
                 || !group.querySelector('[name$="[receipt_date]"]').value
-                || !paymentChoice.value
-                || (paymentChoice.value === 'paid' && (!amountPaid.value || !amountPaid.checkValidity()));
+                || !group.querySelector('[name$="[payment_method]"]').value;
         });
         if (invalidGroup) {
             event.preventDefault();
-            alert('Choose the payment status and complete the payment details shown for each receipt group that contains items.');
-            const amountPaid = invalidGroup.querySelector('.rcv-group-amount-paid');
-            if (invalidGroup.querySelector('.rcv-payment-choice')?.value === 'paid' && !amountPaid.checkValidity()) {
-                amountPaid.focus();
-                amountPaid.reportValidity();
-            } else {
-                invalidGroup.querySelector('.rcv-payment-choice')?.focus();
-            }
+            alert('Enter the supplier/store name, receipt date & time, and payment method for each receipt group that contains items.');
+            const supplier = invalidGroup.querySelector('[name$="[supplier_name]"]');
+            const receiptDate = invalidGroup.querySelector('[name$="[receipt_date]"]');
+            const paymentMethod = invalidGroup.querySelector('[name$="[payment_method]"]');
+            (supplier.value.trim() ? (receiptDate.value ? paymentMethod : receiptDate) : supplier).focus();
             return;
         }
+        receiptForm.dataset.submitting = 'true';
         receiptSubmitButton.disabled = true;
         receiptSubmitButton.textContent = 'Recording Goods Receipt...';
     });
@@ -1371,7 +1304,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
                     let html = '';
 
-                    // 1. Order Info Banner (Clean native styling with separate labels and values)
+                    // 1. Order heading and info banner
                     let statusPillClass = 'status-draft';
                     const st = po.status;
                     if (st === 'Pending') statusPillClass = 'status-pending-approval';
@@ -1381,15 +1314,19 @@ document.addEventListener('DOMContentLoaded', function () {
                     else if (st === 'Closed') statusPillClass = 'status-draft';
                     else if (st === 'Cancelled' || st === 'Rejected') statusPillClass = 'status-rejected';
 
-                    html += '<div class="order-info-banner">';
-                    html += '<div><span class="label">PO Number</span><strong>' + escapeHtml(po.po_number) + '</strong></div>';
+                    html += '<div class="po-details-heading">';
+                    html += '<div class="order-info-po-number"><span class="label">PO Number</span><strong>' + escapeHtml(po.po_number) + '</strong></div>';
+                    html += '<div class="order-info-status"><span class="label">Current Status</span><div><span class="status-pill ' + statusPillClass + '">' + escapeHtml(po.status) + '</span></div></div>';
+                    html += '</div>';
+                    html += '<div class="order-info-banner order-info-banner-compact">';
+                    html += '<div class="order-info-meta-row">';
                     html += '<div><span class="label">Date Created</span><strong>' + escapeHtml(formatDisplayDate(po.created_at || po.order_date)) + '</strong></div>';
                     html += '<div><span class="label">Original Supplier</span><strong>' + escapeHtml(po.display_supplier || '—') + '</strong></div>';
                     html += '<div><span class="label">Encoded By / Created By</span><strong>' + escapeHtml(po.created_by || '—') + '</strong></div>';
                     if (canViewFinancials) {
-                        html += '<div><span class="label">Total Cost</span><strong>' + (po.grand_total_display || '—') + '</strong></div>';
+                        html += '<div><span class="label">Total Cost</span><strong>' + escapeHtml(po.grand_total_display || '—') + '</strong></div>';
                     }
-                    html += '<div><span class="label">Current Status</span><div><span class="status-pill ' + statusPillClass + '">' + escapeHtml(po.status) + '</span></div></div>';
+                    html += '</div>';
                     html += '</div>';
 
                     // Closed Order Banner
@@ -1401,46 +1338,37 @@ document.addEventListener('DOMContentLoaded', function () {
                         html += '<div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;"><strong>Order Notes:</strong> ' + po.remarks + '</div>';
                     }
 
-                    const pendingItems = items.filter(function (item) {
-                        return item.is_pending_receivable === true;
-                    });
+                    const pendingItems = Array.isArray(data.pending_items) ? data.pending_items : [];
+                    if (pendingItems.length > 0) {
+                        html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Received Items</h3>';
+                        html += '<div class="table-wrap"><table class="data-table"><thead><tr>';
+                        html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received / Qty Pending</th><th>Status</th><th class="numeric">Actual Line Total / PO Line Total</th>';
+                        html += '</tr></thead><tbody>';
+                        pendingItems.forEach(function (it) {
+                            const orderedQty = it.quantity_ordered === null || it.quantity_ordered === ''
+                                ? null
+                                : parseFloat(it.quantity_ordered);
+                            const receivedQty = parseFloat(it.quantity_received || 0);
+                            const pendingQty = it.remaining_qty !== null && it.remaining_qty !== undefined
+                                ? it.remaining_qty
+                                : null;
+                            const itemStatus = it.is_cancelled
+                                ? 'Cancelled'
+                                : (receivedQty > 0.0001 ? 'Partially Received' : 'Pending');
+                            const itemStatusClass = itemStatus === 'Partially Received'
+                                ? 'status-partially-received'
+                                : (itemStatus === 'Cancelled' ? 'status-rejected' : 'status-pending-approval');
 
-                    html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Received Items</h3>';
-                    html += '<div class="table-wrap"><table class="data-table"><thead><tr>';
-                    html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received / Qty Pending</th><th>Status</th><th class="numeric">Actual Line Total / PO Line Total</th>';
-                    html += '</tr></thead><tbody>';
-                    if (items.length === 0) {
-                        html += '<tr><td colspan="5" class="empty-state">This purchase order has no items.</td></tr>';
-                    } else if (pendingItems.length === 0) {
-                        html += '<tr><td colspan="5" class="empty-state">All ordered quantities have been received or cancelled.</td></tr>';
+                            html += '<tr>';
+                            html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
+                            html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
+                            html += '<td class="numeric"><strong>' + formatQty(receivedQty) + ' / ' + formatQty(pendingQty) + '</strong></td>';
+                            html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
+                            html += '<td class="numeric">' + (canViewFinancials ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
+                            html += '</tr>';
+                        });
+                        html += '</tbody></table></div>';
                     }
-                    items.forEach(function (it) {
-                        const orderedQty = it.quantity_ordered === null || it.quantity_ordered === ''
-                            ? null
-                            : parseFloat(it.quantity_ordered);
-                        const receivedQty = parseFloat(it.quantity_received || 0);
-                        const cancelledQty = parseFloat(it.quantity_cancelled || 0);
-                        const pendingQty = it.remaining_qty !== null && it.remaining_qty !== undefined
-                            ? it.remaining_qty
-                            : null;
-                        const itemStatus = it.is_cancelled
-                            ? 'Cancelled'
-                            : (receivedQty > 0.0001
-                                ? (pendingQty !== null && pendingQty > 0.0001 ? 'Partially Received' : 'Received')
-                                : 'Pending');
-                        const itemStatusClass = itemStatus === 'Received' ? 'status-fully-received'
-                            : (itemStatus === 'Partially Received' ? 'status-partially-received'
-                                : (itemStatus === 'Cancelled' ? 'status-rejected' : 'status-pending-approval'));
-
-                        html += '<tr>';
-                        html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
-                        html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
-                        html += '<td class="numeric"><strong>' + formatQty(receivedQty) + ' / ' + formatQty(pendingQty) + '</strong></td>';
-                        html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
-                        html += '<td class="numeric">' + (canViewFinancials ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
-                        html += '</tr>';
-                    });
-                    html += '</tbody></table></div>';
 
                     // 3. Goods Delivery & Receiving History (Full Audit Trail & Approval Actions)
                     html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 18px 0 8px 0; font-weight: 700;">Delivery &amp; Receiving History (' + receipts.length + ')</h3>';
@@ -1482,6 +1410,9 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (initialAmountPaid <= 0.009 && r.payment_status === 'Paid') {
                                 initialAmountPaid = receiptTotal;
                             }
+                            const receiptPaymentRecorded = (r.supplier_payments || []).some(function (payment) {
+                                return payment.remarks === 'Paid at receipt confirmation';
+                            });
                             const amountPaid = canViewFinancials && r.total_paid !== null && r.total_paid !== undefined
                                 ? parseFloat(r.total_paid || 0)
                                 : initialAmountPaid;
@@ -1495,7 +1426,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             if (amountPaid > 0.009 && canViewFinancials) {
                                 html += '<div class="description-sub">Total paid: ' + formatMoney(amountPaid) + '</div>';
                             }
-                            if (initialAmountPaid > 0.009 && canViewFinancials) {
+                            if (initialAmountPaid > 0.009 && canViewFinancials && !receiptPaymentRecorded) {
                                 html += '<div class="description-sub">At receiving: ' + formatMoney(initialAmountPaid) + ' via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
                                 if (r.payment_account_name) html += '<div class="description-sub">Account: ' + escapeHtml(r.payment_account_name) + '</div>';
                                 if (r.payment_reference) html += '<div class="description-sub">Reference: ' + escapeHtml(r.payment_reference) + '</div>';
@@ -1504,7 +1435,9 @@ document.addEventListener('DOMContentLoaded', function () {
                                 html += '<div class="description-sub">Supplier payment ' + escapeHtml(payment.payment_reference || '') + ': '
                                     + formatMoney(parseFloat(payment.amount || 0)) + ' via ' + escapeHtml(payment.payment_method || '') + ' · '
                                     + escapeHtml(formatDisplayDate(payment.payment_date || ''));
-                                if (payment.remarks) html += ' · ' + escapeHtml(payment.remarks);
+                                if (payment.remarks && payment.remarks !== 'Paid at receipt confirmation') {
+                                    html += ' · ' + escapeHtml(payment.remarks);
+                                }
                                 html += '</div>';
                             });
                             if (canRecordSupplierPayments && parseFloat(r.payable_remaining || 0) > 0.009) {
@@ -1609,6 +1542,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // PRINT PENDING ITEMS (read-only consolidated purchasing checklist)
     // =========================================================================
     const printPendingItemsBtn = document.getElementById('btnPrintPendingItems');
+    const printPendingItemsLabel = document.getElementById('printPendingItemsLabel');
     if (printPendingItemsBtn) {
         const escapeReportHtml = function (value) {
             return String(value === null || value === undefined ? '' : value)
@@ -1654,9 +1588,9 @@ document.addEventListener('DOMContentLoaded', function () {
             if (printPendingItemsBtn.disabled) return;
             if (printPendingItemsController) printPendingItemsController.abort();
             printPendingItemsController = new AbortController();
-            const originalLabel = printPendingItemsBtn.textContent;
+            const originalLabel = printPendingItemsLabel?.textContent || 'Print PO';
             printPendingItemsBtn.disabled = true;
-            printPendingItemsBtn.textContent = 'Preparing…';
+            if (printPendingItemsLabel) printPendingItemsLabel.textContent = 'Preparing…';
 
             fetch('purchases.php?api=pending_purchase_items', {
                 method: 'GET',
@@ -1690,7 +1624,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 })
                 .finally(function () {
                     printPendingItemsBtn.disabled = false;
-                    printPendingItemsBtn.textContent = originalLabel;
+                    if (printPendingItemsLabel) printPendingItemsLabel.textContent = originalLabel;
                 });
         });
     }

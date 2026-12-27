@@ -9,13 +9,15 @@ require_once __DIR__ . '/../app/user_security_pins.php';
 
 $authUser = auth_require_login($pdo);
 $currentUser = pi_current_user();
-$isAdmin = strcasecmp((string)($authUser['role'] ?? ''), 'Admin') === 0;
+$isBusinessAdmin = auth_is_designated_business_admin($pdo, $authUser);
 $isItSuperAdmin = auth_is_it_super_admin($pdo, $authUser);
-$isTinManager = auth_is_tin_manager($authUser);
-$canViewUserAccounts = auth_user_can($pdo, 'User Accounts', 'view')
-    && ($isAdmin || $isItSuperAdmin || $isTinManager);
-$canManageSettings = $isAdmin || $isItSuperAdmin || $isTinManager;
-$canAccessBackups = $isItSuperAdmin || $isTinManager;
+$isManager = auth_user_is_manager($authUser);
+$canViewUserAccounts = auth_user_can($pdo, 'User Accounts', 'view');
+$canManagePermissions = auth_user_can($pdo, 'User Accounts', 'manage_permissions');
+$canManageSettings = auth_user_can($pdo, 'Settings', 'view')
+    || $canViewUserAccounts
+    || $canManagePermissions;
+$canAccessBackups = $isItSuperAdmin || $isManager;
 
 if (isset($_GET['download_backup_id'])) {
     if (!$canAccessBackups) {
@@ -186,11 +188,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
             }
             if (!preg_match('/^[A-Za-z0-9_.-]{3,80}$/', $newUsername)) {
                 throw new RuntimeException('Username must be 3–80 characters and contain only letters, digits, dots, dashes, or underscores.');
-            }
-
-            // Preserve Manager security-PIN username binding for Tin.
-            if (auth_is_tin_manager($authUser) && strcasecmp($newUsername, 'tin') !== 0) {
-                throw new RuntimeException('Tin’s Manager username is linked to security PIN controls and cannot be changed here.');
             }
 
             $dupStmt = $pdo->prepare('SELECT id FROM app_users WHERE LOWER(username) = LOWER(?) AND id <> ? LIMIT 1');
@@ -514,7 +511,7 @@ if (!$canManageSettings) {
     exit;
 }
 
-$modules = ['Dashboard','Collections & Revenue','Daily Sales / Shift Summary','Purchase & Payables','Inventory','Expenses','General Ledger','Chart of Accounts','Financial Reports','Audit Log','Reports','Payroll','User Accounts','Settings'];
+$modules = ['Dashboard','Collections & Revenue','Daily Sales / Shift Summary','Guest Deposits','Purchase & Payables','Inventory','Expenses','General Ledger','Chart of Accounts','Financial Reports','Audit Log','Reports','Payroll','User Accounts','Settings'];
 $permissions = ['view','add','edit','delete','export'];
 $accessLevels = [
     'none' => [],
@@ -526,12 +523,16 @@ $accessLevels = [
 ];
 $additionalPermissionChoices = [
     'Daily Sales / Shift Summary' => ['submit' => 'Submit', 'check' => 'Check', 'return' => 'Return for correction'],
-    'Inventory' => ['stock_in' => 'Record stock in', 'stock_out' => 'Record stock out', 'adjust_stock' => 'Adjust stock'],
+    'Collections & Revenue' => ['approve_refund' => 'Approve refunds'],
+    'Guest Deposits' => ['approve_refund' => 'Approve refunds'],
+    'Inventory' => ['stock_in' => 'Record stock in', 'stock_out' => 'Record stock out', 'adjust_stock' => 'Adjust stock', 'manage_catalog' => 'Manage inventory catalog'],
     'Purchase & Payables' => ['receive_delivery' => 'Receive delivery', 'approve_excess_delivery' => 'Approve excess delivery'],
     'Expenses' => ['void' => 'Void expense'],
-    'General Ledger' => ['post' => 'Post journal', 'reverse' => 'Reverse journal', 'manage_mappings' => 'Manage mappings'],
+    'General Ledger' => ['post' => 'Post journal', 'reverse' => 'Reverse journal'],
     'Chart of Accounts' => ['manage_accounts' => 'Manage accounts'],
     'Audit Log' => ['view_audit_log' => 'View audit log'],
+    'User Accounts' => ['manage_users' => 'Manage user accounts', 'manage_permissions' => 'Manage permissions', 'reset_password' => 'Reset passwords', 'deactivate' => 'Deactivate users'],
+    'Settings' => ['save_and_quit' => 'Save & Quit'],
 ];
 $messages = [];
 $error = '';
@@ -549,7 +550,7 @@ if (!$schemaReady) {
 
 $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
 $pinExists = is_string($pinRow) && $pinRow !== '';
-$managerPinState = $isTinManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
+$managerPinState = $isManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 $verifyPin = static function () use ($pinExists, $pinRow): void {
     if (!$pinExists) {
         throw new RuntimeException('Admin Security PIN has not been set yet. Please set an Admin PIN in the section below first.');
@@ -559,13 +560,9 @@ $verifyPin = static function () use ($pinExists, $pinRow): void {
         throw new RuntimeException('Admin PIN verification failed. Incorrect PIN entered.');
     }
 };
-$verifyAdminMutation = static function () use ($isAdmin, $isItSuperAdmin, $verifyPin): void {
-    if ($isAdmin) {
+$verifyAdminMutation = static function () use ($isBusinessAdmin, $verifyPin): void {
+    if ($isBusinessAdmin) {
         $verifyPin();
-        return;
-    }
-    if (!$isItSuperAdmin) {
-        throw new RuntimeException('Only an authorized administrator may modify accounts or permissions.');
     }
 };
 
@@ -576,25 +573,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         'set_pin' => ['Settings', 'edit'],
         'save_permissions' => ['User Accounts', 'manage_permissions'],
         'rename_role' => ['User Accounts', 'manage_permissions'],
-        'save_user' => ['User Accounts', 'manage_users'],
-        'toggle_status' => ['User Accounts', 'manage_users'],
-        'reset_password' => ['User Accounts', 'manage_users'],
-        'unlock_user' => ['User Accounts', 'manage_users'],
-        'delete_user' => ['User Accounts', 'manage_users'],
+        'save_user' => ['User Accounts', (int)($_POST['id'] ?? 0) > 0 ? 'edit' : 'add'],
+        'save_user_permissions' => ['User Accounts', 'manage_permissions'],
+        'toggle_status' => ['User Accounts', 'deactivate'],
+        'reset_password' => ['User Accounts', 'reset_password'],
+        'unlock_user' => ['User Accounts', 'edit'],
+        'delete_user' => ['User Accounts', 'delete'],
         'update_backup_settings' => ['Settings', 'edit'],
         'toggle_maintenance' => ['IT Maintenance & Recovery Center', 'manage_maintenance'],
         'verify_legacy_backups' => ['Database Backup & Restore', 'manage_backup_retention'],
     ][$action] ?? null;
 
-    $managerActions = ['reset_password', 'change_manager_pin', 'create_backup', 'restore_backup'];
-    if ($isTinManager && !in_array($action, $managerActions, true)) {
-        auth_deny_access($pdo, 'Access denied. Tin may view user accounts and backups, reset passwords with her Security PIN, and manage her own PIN only.');
-    }
-
     if ($action === 'change_manager_pin') {
-        if (!$isTinManager) {
+        if (!$isManager) {
             http_response_code(403);
-            exit('Only Tin may change her own Security PIN.');
+            exit('Only a Manager may change their own Security PIN.');
         }
     } elseif ($action === 'recover_manager_pin') {
         if (!$isItSuperAdmin) {
@@ -626,9 +619,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         exit('Unsupported settings action.');
     }
 
-    if ($action === 'reset_password' && $isTinManager) {
-        auth_require_permission($pdo, 'User Accounts', 'reset_password');
-    } elseif (!in_array($action, ['change_manager_pin', 'recover_manager_pin', 'create_backup', 'restore_backup'], true)) {
+    if (!in_array($action, ['change_manager_pin', 'recover_manager_pin', 'create_backup', 'restore_backup'], true)) {
         auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
     }
 
@@ -643,10 +634,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             );
             $messages[] = 'Your Security PIN has been changed successfully.';
         } elseif ($action === 'recover_manager_pin') {
-            $temporaryManagerPin = user_security_provision_manager_pin($pdo, $authUser);
-            $messages[] = 'Tin’s one-time Security PIN: ' . $temporaryManagerPin . '. It will be required to set a new PIN on first use.';
+            $targetManagerId = filter_var($_POST['target_user_id'] ?? null, FILTER_VALIDATE_INT);
+            if (!$targetManagerId || $targetManagerId < 1) {
+                throw new RuntimeException('Choose an active Manager account.');
+            }
+            $targetManager = $pdo->prepare("SELECT full_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE u.id=? AND u.status='Active' AND r.name='Manager' LIMIT 1");
+            $targetManager->execute([$targetManagerId]);
+            $targetManagerName = $targetManager->fetchColumn();
+            if (!is_string($targetManagerName)) {
+                throw new RuntimeException('The selected active Manager account was not found.');
+            }
+            $temporaryManagerPin = user_security_provision_manager_pin($pdo, $authUser, (int)$targetManagerId);
+            $messages[] = 'One-time Security PIN for ' . $targetManagerName . ': ' . $temporaryManagerPin . '. It must be changed on first use.';
         } elseif ($action === 'set_pin') {
-            if (!$isAdmin) {
+            if (!$isBusinessAdmin) {
                 throw new RuntimeException('Only the Business Administrator may change the shared business PIN.');
             }
             if ($pinExists) {
@@ -672,7 +673,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $roleId = (int)($_POST['role_id'] ?? 0);
             $roleQ = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleQ->execute([$roleId]); $roleName = $roleQ->fetchColumn();
             if (!$roleName) throw new RuntimeException('Choose a valid role.');
-            if (in_array($roleName, ['Admin', 'IT Super Admin'], true)) {
+            if ($roleName === 'IT Super Admin' || ($roleName === 'Admin' && !$isBusinessAdmin && !$isItSuperAdmin)) {
                 throw new RuntimeException('Protected system role permissions cannot be edited here.');
             }
             $pdo->beginTransaction();
@@ -680,35 +681,118 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $insert = $pdo->prepare('INSERT INTO app_role_permissions (role_id,module_name,permission_name) VALUES (?,?,?)');
             foreach ((array)($_POST['access'] ?? []) as $module => $level) {
                 if (!in_array($module, $modules, true) || !is_string($level) || !isset($accessLevels[$level])) continue;
-                if ($module === 'User Accounts') continue;
-                foreach ($accessLevels[$level] as $permission) $insert->execute([$roleId,$module,$permission]);
+                foreach ($accessLevels[$level] as $permission) {
+                    if ($module === 'User Accounts' && $permission === 'delete' && ($isManager || $roleName === 'Manager')) continue;
+                    if ($isManager && !auth_user_has_permission($pdo, $authUser, $module, $permission)) {
+                        throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
+                    }
+                    $insert->execute([$roleId,$module,$permission]);
+                }
             }
             foreach ((array)($_POST['extra_permissions'] ?? []) as $module => $submitted) {
                 if (!isset($additionalPermissionChoices[$module]) || !is_array($submitted)) continue;
                 foreach (array_keys($additionalPermissionChoices[$module]) as $permission) {
-                    if (
-                        in_array($permission, $submitted, true)
-                        && !($roleName === 'Manager' && in_array($permission, ['view_audit_log', 'manage_users', 'manage_permissions'], true))
-                    ) {
+                    if (in_array($permission, $submitted, true)) {
+                        if ($isManager && ($permission === 'deactivate' || !auth_user_has_permission($pdo, $authUser, $module, $permission))) {
+                            throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
+                        }
                         $insert->execute([$roleId, $module, $permission]);
                     }
                 }
             }
             if ($roleName === 'Manager') {
-                $pdo->prepare("
-                    INSERT INTO app_role_permissions (role_id, module_name, permission_name)
-                    VALUES (?, 'User Accounts', 'view'), (?, 'User Accounts', 'reset_password')
-                ")->execute([$roleId, $roleId]);
-                $pdo->prepare("
-                    DELETE FROM app_role_permissions
-                    WHERE role_id = ? AND (
-                        module_name IN ('Settings', 'Audit Log')
-                        OR permission_name IN ('manage_users', 'manage_permissions', 'view_audit_log')
-                    )
-                ")->execute([$roleId]);
+                $pdo->prepare("DELETE FROM app_role_permissions WHERE role_id = ? AND module_name = 'User Accounts' AND permission_name IN ('delete', 'deactivate')")->execute([$roleId]);
             }
+            $grantCountQuery = $pdo->prepare('SELECT COUNT(*) FROM app_role_permissions WHERE role_id = ?');
+            $grantCountQuery->execute([$roleId]);
+            pi_audit($pdo, 'Role Permissions Updated', 'app_role_permissions', $roleId, [
+                'role' => $roleName,
+                'grant_count' => (int)$grantCountQuery->fetchColumn(),
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
             $pdo->commit();
             $messages[] = 'Role permissions updated.';
+        } elseif ($action === 'save_user_permissions') {
+            $verifyAdminMutation();
+            $targetId = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
+            $mode = (string)($_POST['permission_mode'] ?? '');
+            if (!$targetId || $targetId < 1 || !in_array($mode, ['inherit', 'custom'], true)) {
+                throw new RuntimeException('Choose a valid user and permission mode.');
+            }
+            if ($targetId === (int)$authUser['id']) {
+                throw new RuntimeException('You cannot change your own permission override.');
+            }
+
+            $targetQuery = $pdo->prepare("
+                SELECT u.id, u.role_id, r.name AS role_name, p.account_type
+                FROM app_users u
+                JOIN app_roles r ON r.id = u.role_id
+                LEFT JOIN app_protected_accounts p ON p.user_id = u.id
+                WHERE u.id = ?
+                LIMIT 1
+            ");
+            $targetQuery->execute([$targetId]);
+            $target = $targetQuery->fetch(PDO::FETCH_ASSOC);
+            if (!$target) {
+                throw new RuntimeException('User account not found.');
+            }
+            if (!empty($target['account_type']) || $target['role_name'] === 'IT Super Admin') {
+                throw new RuntimeException('Protected administrator permissions cannot be changed here.');
+            }
+
+            $requested = [];
+            if ($mode === 'custom') {
+                foreach ((array)($_POST['user_permissions'] ?? []) as $module => $submitted) {
+                    if (!in_array($module, $modules, true) || !is_array($submitted)) {
+                        continue;
+                    }
+                    $knownPermissions = array_merge($permissions, array_keys($additionalPermissionChoices[$module] ?? []));
+                    foreach ($submitted as $permission) {
+                        if (!is_string($permission) || !in_array($permission, $knownPermissions, true)) {
+                            throw new RuntimeException('An unsupported permission was submitted.');
+                        }
+                        if ($isManager && !auth_user_has_permission($pdo, $authUser, $module, $permission)) {
+                            throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
+                        }
+                        if (
+                            $module === 'User Accounts'
+                            && in_array($permission, ['delete', 'deactivate'], true)
+                            && ($isManager || $target['role_name'] === 'Manager')
+                        ) {
+                            throw new RuntimeException('Manager accounts cannot receive user deactivation or deletion permissions.');
+                        }
+                        $requested[$module][$permission] = true;
+                    }
+                }
+            } elseif ($isManager) {
+                $roleGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+                $roleGrants->execute([(int)$target['role_id']]);
+                foreach ($roleGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+                    if (!auth_user_has_permission($pdo, $authUser, (string)$grant['module_name'], (string)$grant['permission_name'])) {
+                        throw new RuntimeException('Managers cannot assign a role that grants permissions they do not have themselves.');
+                    }
+                }
+            }
+
+            $pdo->beginTransaction();
+            $pdo->prepare("
+                INSERT INTO app_user_permission_modes (user_id, mode, updated_by, updated_at)
+                VALUES (?, ?, ?, NOW())
+                ON DUPLICATE KEY UPDATE mode = VALUES(mode), updated_by = VALUES(updated_by), updated_at = NOW()
+            ")->execute([$targetId, $mode, (int)$authUser['id']]);
+            $pdo->prepare('DELETE FROM app_user_permissions WHERE user_id = ?')->execute([$targetId]);
+            $insertGrant = $pdo->prepare('INSERT INTO app_user_permissions (user_id, module_name, permission_name) VALUES (?, ?, ?)');
+            foreach ($requested as $module => $grants) {
+                foreach (array_keys($grants) as $permission) {
+                    $insertGrant->execute([$targetId, $module, $permission]);
+                }
+            }
+            pi_audit($pdo, 'User Permissions Updated', 'app_user_permissions', $targetId, [
+                'permission_mode' => $mode,
+                'grant_count' => array_sum(array_map('count', $requested)),
+                'role' => $target['role_name'],
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+            $pdo->commit();
+            $messages[] = 'User-specific permission settings updated.';
         } elseif ($action === 'rename_role') {
             $verifyAdminMutation();
             $roleId = filter_var($_POST['role_id'] ?? null, FILTER_VALIDATE_INT);
@@ -723,7 +807,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             if (!is_string($oldRoleName) || $oldRoleName === '') {
                 throw new RuntimeException('Choose a valid role.');
             }
-            if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin'], true)) {
+            if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)) {
                 throw new RuntimeException('Core system roles cannot be renamed.');
             }
             if (
@@ -765,31 +849,70 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             if ($roleName === 'IT Super Admin') {
                 throw new RuntimeException('IT Super Admin accounts can only be provisioned or transferred through the protected IT workflow.');
             }
+            if ($isManager && $roleName === 'Admin') {
+                throw new RuntimeException('Managers cannot assign the protected Admin role.');
+            }
 
             $existing = null;
             if ($id) {
-                $q = $pdo->prepare('SELECT u.id,u.full_name AS name,u.role_id,u.status,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
+                $q = $pdo->prepare('SELECT u.id,u.full_name AS name,u.username,u.role_id,u.status,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
                 $q->execute([$id]);
                 $existing = $q->fetch(PDO::FETCH_ASSOC);
                 if (!$existing) throw new RuntimeException('User account not found.');
+                if (isset($_POST['status']) && (string)$_POST['status'] !== (string)$existing['status']) {
+                    throw new RuntimeException('Account status must be changed using the separately authorized activate/deactivate action.');
+                }
+                $status = (string)$existing['status'];
             }
 
             if (!empty($existing['account_type'])) {
                 throw new RuntimeException('Protected administrator accounts cannot be changed through standard user editing.');
             }
-            if ($existing && $existing['name'] === 'Admin' && ($roleName !== 'Admin' || $status !== 'Active')) {
-                throw new RuntimeException('An Admin account cannot be demoted or deactivated.');
+            if ($existing && $isManager && ($existing['name'] === 'Admin' || $id === (int)$authUser['id'])) {
+                throw new RuntimeException('Managers cannot edit protected Admin accounts or their own account here.');
+            }
+            if ($existing && (int)$existing['role_id'] !== $roleId) {
+                auth_require_permission($pdo, 'User Accounts', 'manage_permissions');
+                if ($isManager) {
+                    $roleGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+                    $roleGrants->execute([$roleId]);
+                    foreach ($roleGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+                        if (!auth_user_has_permission($pdo, $authUser, (string)$grant['module_name'], (string)$grant['permission_name'])) {
+                            throw new RuntimeException('Managers cannot assign a role that grants permissions they do not have themselves.');
+                        }
+                    }
+                }
             }
 
             if ($existing) {
-                try {
-                    $pdo->prepare('UPDATE app_users SET full_name=?,username=?,role_id=?,status=?,failed_login_attempts=0,locked_until=NULL WHERE id=?')->execute([$name,$username,$roleId,$status,$id]);
-                } catch (Throwable) {
-                    $pdo->prepare('UPDATE app_users SET full_name=?,username=?,role_id=?,status=? WHERE id=?')->execute([$name,$username,$roleId,$status,$id]);
+                $pdo->beginTransaction();
+                $pdo->prepare('UPDATE app_users SET full_name=?,username=?,role_id=? WHERE id=?')->execute([$name,$username,$roleId,$id]);
+                if (
+                    $existing['name'] !== $name
+                    || (string)$existing['username'] !== $username
+                    || (int)$existing['role_id'] !== $roleId
+                ) {
+                    pi_audit($pdo, 'User Account Updated', 'app_users', $id, [
+                        'old_full_name' => $existing['name'],
+                        'new_full_name' => $name,
+                        'old_username' => $existing['username'],
+                        'new_username' => $username,
+                        'old_role_id' => (int)$existing['role_id'],
+                        'new_role_id' => $roleId,
+                    ], $authUser['name'] . ' [' . $authUser['role'] . ']');
                 }
+                $pdo->commit();
                 if ($id === (int)$authUser['id']) $_SESSION['user_name'] = $name;
                 $messages[] = "User account '{$username}' updated successfully.";
             } else {
+                auth_require_permission($pdo, 'User Accounts', 'manage_permissions');
+                $roleGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+                $roleGrants->execute([$roleId]);
+                foreach ($roleGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+                    if ($isManager && !auth_user_has_permission($pdo, $authUser, (string)$grant['module_name'], (string)$grant['permission_name'])) {
+                        throw new RuntimeException('Managers cannot assign a role that grants permissions they do not have themselves.');
+                    }
+                }
                 $password = (string)($_POST['password'] ?? '');
                 $passwordConfirm = (string)($_POST['password_confirm'] ?? '');
                 if (strlen($password) < 8) {
@@ -799,6 +922,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                     throw new RuntimeException('Temporary password and confirm password do not match.');
                 }
                 $newHash = password_hash($password, PASSWORD_DEFAULT);
+                $pdo->beginTransaction();
                 $pdo->prepare('INSERT INTO app_users(full_name,username,password_hash,role_id,status,must_change_password,failed_login_attempts) VALUES(?,?,?,?,?,1,0)')->execute([$name,$username,$newHash,$roleId,$status]);
                 $newUserId = (int)$pdo->lastInsertId();
 
@@ -809,6 +933,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                     'must_change_password' => 1
                 ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
+                $pdo->commit();
                 $messages[] = "New user account '{$username}' created successfully. The user will be required to change their temporary password upon first login.";
             }
         } elseif ($action === 'toggle_status') {
@@ -828,14 +953,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
 
             $newStatus = ($target['status'] === 'Active') ? 'Inactive' : 'Active';
-            try {
-                $pdo->prepare("UPDATE app_users SET status=?, failed_login_attempts=0, locked_until=NULL WHERE id=?")->execute([$newStatus, $id]);
-            } catch (Throwable) {
-                $pdo->prepare("UPDATE app_users SET status=? WHERE id=?")->execute([$newStatus, $id]);
-            }
+            $pdo->beginTransaction();
+            $pdo->prepare("UPDATE app_users SET status=?, failed_login_attempts=0, locked_until=NULL WHERE id=?")->execute([$newStatus, $id]);
+            pi_audit($pdo, 'User Account Status Changed', 'app_users', $id, [
+                'target_username' => $target['username'],
+                'old_status' => $target['status'],
+                'new_status' => $newStatus,
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+            $pdo->commit();
             $messages[] = "User '{$target['username']}' status changed to {$newStatus}.";
         } elseif ($action === 'reset_password') {
-            if ($isTinManager) {
+            if ($isManager) {
                 user_security_verify_pin(
                     $pdo,
                     $authUser,
@@ -853,6 +981,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $targetUser = $targetQ->fetch(PDO::FETCH_ASSOC);
             if (!$targetUser) {
                 throw new RuntimeException('User account not found.');
+            }
+            if ($isManager && $id === (int)$authUser['id']) {
+                throw new RuntimeException('Use the secure personal password-change workflow to update your own password.');
             }
             if ($targetUser['role_name'] === 'IT Super Admin') {
                 throw new RuntimeException('The designated IT Super Admin cannot be reset from User Accounts.');
@@ -900,14 +1031,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         } elseif ($action === 'delete_user') {
             $verifyAdminMutation();
             $id = (int)($_POST['id'] ?? 0);
-            $q = $pdo->prepare('SELECT r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
+            $q = $pdo->prepare('SELECT u.username,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
             $q->execute([$id]);
             $target = $q->fetch(PDO::FETCH_ASSOC);
             if (!$target) throw new RuntimeException('User account not found.');
             if (!empty($target['account_type']) || in_array($target['name'], ['Admin', 'IT Super Admin'], true)) {
                 throw new RuntimeException('Protected administrator accounts cannot be deleted.');
             }
+            $pdo->beginTransaction();
+            pi_audit($pdo, 'User Account Deleted', 'app_users', $id, [
+                'username' => $target['username'] ?? null,
+                'role' => $target['name'],
+            ], $authUser['name'] . ' [' . $authUser['role'] . ']');
             $pdo->prepare('DELETE FROM app_users WHERE id=?')->execute([$id]);
+            $pdo->commit();
             $messages[] = 'User account deleted successfully.';
         } elseif ($action === 'create_backup') {
             $result = backup_create_sql_dump($pdo, 'Manual', $authUser['name'] . ' [' . $authUser['role'] . ']', (int)$authUser['id']);
@@ -1012,7 +1149,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
 
             $pinVerified = false;
-            if ($isTinManager) {
+            if ($isManager) {
                 $pinVerified = user_security_verify_pin(
                     $pdo,
                     $authUser,
@@ -1038,7 +1175,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
     }
     $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
     $pinExists = is_string($pinRow) && $pinRow !== '';
-    $managerPinState = $isTinManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
+    $managerPinState = $isManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 }
 
 $roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
@@ -1052,8 +1189,31 @@ if ($selectedRoleId) {
     foreach ($q as $row) $savedPermissions[$row['module_name']][$row['permission_name']] = true;
 }
 $users = $canViewUserAccounts
-    ? $pdo->query("SELECT u.id,u.full_name,u.username,u.role_id,u.status,u.failed_login_attempts,u.locked_until,r.name AS role_name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE r.name <> 'IT Super Admin' AND COALESCE(p.account_type, '') <> 'it_super_admin' ORDER BY u.id DESC")->fetchAll(PDO::FETCH_ASSOC)
+    ? $pdo->query("SELECT u.id,u.full_name,u.username,u.role_id,u.status,u.failed_login_attempts,u.locked_until,r.name AS role_name,p.account_type,pm.mode AS permission_mode FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id LEFT JOIN app_user_permission_modes pm ON pm.user_id=u.id ORDER BY u.id DESC")->fetchAll(PDO::FETCH_ASSOC)
     : [];
+$userPermissionGrants = [];
+$rolePermissionGrants = [];
+$userPermissionGrantsForUi = [];
+if ($canViewUserAccounts) {
+    $userGrantQuery = $pdo->query('SELECT user_id, module_name, permission_name FROM app_user_permissions');
+    foreach ($userGrantQuery->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+        $userPermissionGrants[(int)$grant['user_id']][(string)$grant['module_name']][] = (string)$grant['permission_name'];
+    }
+    $roleGrantQuery = $pdo->query('SELECT role_id, module_name, permission_name FROM app_role_permissions');
+    foreach ($roleGrantQuery->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+        $rolePermissionGrants[(int)$grant['role_id']][(string)$grant['module_name']][] = (string)$grant['permission_name'];
+    }
+    foreach ($users as &$listedUser) {
+        $listedId = (int)$listedUser['id'];
+        if (!in_array($listedUser['permission_mode'], ['inherit', 'custom'], true)) {
+            $listedUser['permission_mode'] = isset($userPermissionGrants[$listedId]) ? 'custom' : 'inherit';
+        }
+        $userPermissionGrantsForUi[$listedId] = $listedUser['permission_mode'] === 'custom'
+            ? ($userPermissionGrants[$listedId] ?? [])
+            : ($rolePermissionGrants[(int)$listedUser['role_id']] ?? []);
+    }
+    unset($listedUser);
+}
 $maintenanceEnabled = (string)$pdo->query("
     SELECT setting_value FROM app_security_settings
     WHERE setting_key = 'maintenance_mode_enabled' LIMIT 1
@@ -1139,7 +1299,8 @@ function settings_access_level(array $saved, string $module): string {
     $map = [
         '[]'=>'none', '["view"]'=>'view', '["add","view"]'=>'add',
         '["add","edit","view"]'=>'edit', '["export","view"]'=>'export',
-        '["add","delete","edit","export","view"]'=>'full'
+        '["add","delete","edit","export","view"]'=>'full',
+        '["add","edit","export","view"]'=>'full'
     ];
     $key = json_encode($values);
     return $map[$key] ?? 'none';
@@ -1147,12 +1308,12 @@ function settings_access_level(array $saved, string $module): string {
 
 $requestedSectionParam = strtolower(trim((string)($_GET['section'] ?? $_GET['tab'] ?? '')));
 if (
-    $isTinManager
-    && (in_array($requestedSectionParam, ['roles', 'section-roles', 'maintenance', 'section-maintenance'], true) || isset($_GET['role']))
+    !$canManagePermissions
+    && (in_array($requestedSectionParam, ['roles', 'section-roles'], true) || isset($_GET['role']))
 ) {
-    auth_deny_access($pdo, 'Access denied. You do not have permission to manage roles, permissions, or IT maintenance settings.');
+    auth_deny_access($pdo, 'Access denied. You do not have permission to manage roles or permissions.');
 }
-if ($isAdmin && !$isItSuperAdmin && in_array($requestedSectionParam, ['maintenance', 'section-maintenance'], true)) {
+if (!$isItSuperAdmin && in_array($requestedSectionParam, ['maintenance', 'section-maintenance'], true)) {
     auth_deny_access($pdo, 'Access denied. IT Maintenance is restricted to the designated IT Super Admin.');
 }
 
@@ -1252,7 +1413,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 User Accounts
                             </a>
                         <?php endif; ?>
-                        <?php if ($isAdmin || $isItSuperAdmin): ?>
+                        <?php if ($canManagePermissions): ?>
                             <a href="#section-roles" class="settings-nav-link" data-nav-target="section-roles">
                                 Roles &amp; Permissions
                             </a>
@@ -1287,7 +1448,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 </div>
                                 <h2 id="settingsErrorTitle" style="color: #0f172a; margin-bottom: 8px;">
                                     <?= stripos($error, 'PIN') !== false
-                                        ? ($isTinManager ? 'Security PIN Verification Failed' : 'Admin Security PIN Invalid')
+                                        ? ($isManager ? 'Security PIN Verification Failed' : 'Admin Security PIN Invalid')
                                         : 'Action Notice' ?>
                                 </h2>
                                 <p id="settingsErrorMessage" style="color: #475569; font-size: 14px; margin-bottom: 22px; line-height: 1.5;">
@@ -1295,7 +1456,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 </p>
                                 <div class="pin-dialog-actions" style="justify-content: center;">
                                     <button type="button" class="btn btn-primary" id="settingsErrorCloseBtn" style="min-width: 150px;">
-                                        <?= (stripos($error, 'Current Admin PIN') !== false || ($isTinManager && stripos($error, 'PIN') !== false))
+                                        <?= (stripos($error, 'Current Admin PIN') !== false || ($isManager && stripos($error, 'PIN') !== false))
                                             ? 'Try Again'
                                             : ((stripos($error, 'PIN') !== false) ? 'Change Admin PIN' : 'OK, Got It') ?>
                                     </button>
@@ -1314,7 +1475,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <h2 class="settings-tab-title">Security &amp; PIN</h2>
 
                         <!-- Card 1: Admin Security PIN -->
-                        <?php if ($isAdmin): ?>
+                        <?php if ($isBusinessAdmin): ?>
                         <div class="settings-section" id="admin-pin-section">
                             <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN</h3>
                             <p class="settings-small">
@@ -1391,7 +1552,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         </div>
                         <?php endif; ?>
 
-                        <?php if ($isTinManager): ?>
+                        <?php if ($isManager): ?>
                             <div class="settings-section" id="manager-pin-section">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">My Security PIN</h3>
                                 <?php if ($managerPinState === null): ?>
@@ -1429,11 +1590,19 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                         <?php if ($isItSuperAdmin): ?>
                             <div class="settings-section" id="manager-pin-recovery">
-                                <h3 class="profile-card-title" style="margin-bottom: 6px;">Tin’s Security PIN Recovery</h3>
-                                <p class="settings-small">Provision or recover Tin’s PIN. A one-time PIN is shown only in this IT-only session and must be changed on first use.</p>
-                                <form method="post" onsubmit="return confirm('Issue a new one-time PIN and invalidate Tin’s current PIN?');">
+                                <h3 class="profile-card-title" style="margin-bottom: 6px;">Manager Security PIN Recovery</h3>
+                                <p class="settings-small">Provision or recover an active Manager’s PIN. The one-time PIN is shown only in this IT-only session and must be changed on first use.</p>
+                                <form method="post" onsubmit="return confirm('Issue a new one-time PIN and invalidate the selected Manager’s current PIN?');">
                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                     <input type="hidden" name="action" value="recover_manager_pin">
+                                    <label>
+                                        Manager account
+                                        <select name="target_user_id" required>
+                                            <?php foreach ($pdo->query("SELECT u.id, u.full_name FROM app_users u JOIN app_roles r ON r.id=u.role_id WHERE r.name='Manager' AND u.status='Active' ORDER BY u.full_name")->fetchAll(PDO::FETCH_ASSOC) as $managerAccount): ?>
+                                                <option value="<?= (int)$managerAccount['id'] ?>"><?= settings_h($managerAccount['full_name']) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </label>
                                     <button class="btn btn-secondary" type="submit">Issue One-Time PIN</button>
                                 </form>
                             </div>
@@ -1448,7 +1617,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <h2 class="settings-tab-title">User Accounts</h2>
                                 <p class="settings-small" style="margin: 0;">Authorized administrator, manager, and staff accounts with system access.</p>
                             </div>
-                            <?php if ($isAdmin || $isItSuperAdmin): ?>
+                            <?php if (auth_user_can($pdo, 'User Accounts', 'add')): ?>
                                 <button type="button" class="btn btn-primary" id="openAddUserBtn">+ Add User Account</button>
                             <?php endif; ?>
                         </div>
@@ -1470,8 +1639,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                             $isTargetAdmin = ($u['role_name'] === 'Admin');
                             $isTargetProtected = !empty($u['account_type']) || $u['role_name'] === 'IT Super Admin';
                             $canResetTarget = $u['role_name'] !== 'IT Super Admin'
-                                && (!$isTinManager || (int)$u['id'] !== (int)$authUser['id']);
-                            $canManageTarget = ($isAdmin || $isItSuperAdmin) && !$isTargetProtected;
+                                && auth_user_can($pdo, 'User Accounts', 'reset_password')
+                                && (!$isManager || (int)$u['id'] !== (int)$authUser['id']);
+                            $canManageTarget = auth_user_can($pdo, 'User Accounts', 'edit')
+                                && !$isTargetProtected
+                                && (!$isManager || ($u['role_name'] !== 'Admin' && (int)$u['id'] !== (int)$authUser['id']));
+                            $canDeactivateTarget = auth_user_can($pdo, 'User Accounts', 'deactivate')
+                                && !$isTargetProtected
+                                && !($isTargetAdmin && $u['status'] === 'Active');
+                            $canDeleteTarget = auth_user_can($pdo, 'User Accounts', 'delete')
+                                && !$isTargetProtected
+                                && !$isTargetAdmin;
+                            $canEditPermissionsTarget = $canManagePermissions
+                                && !$isTargetProtected
+                                && (int)$u['id'] !== (int)$authUser['id'];
                             $isLocked = auth_is_user_locked_out($u['locked_until'] ?? null);
                             $lockRemaining = $isLocked ? auth_lockout_remaining_minutes($u['locked_until'] ?? null) : 0;
                         ?>
@@ -1491,7 +1672,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     <?php endif; ?>
                                 </td>
                                 <td style="text-align: right;">
-                                    <?php if ($canResetTarget || ($canManageTarget && ($isLocked || !$isTargetAdmin))): ?>
+                                    <?php if ($canResetTarget || $canManageTarget || ($canManageTarget && $isLocked) || $canDeactivateTarget || $canDeleteTarget || $canEditPermissionsTarget): ?>
                                     <div class="user-action-dropdown">
                                         <button type="button" class="btn btn-secondary btn-sm user-action-trigger" aria-haspopup="true" aria-expanded="false">
                                             <span>Options</span>
@@ -1528,6 +1709,15 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                             </button>
                                             <?php endif; ?>
 
+                                            <?php if ($canEditPermissionsTarget): ?>
+                                            <button type="button" class="user-action-item js-edit-user-permissions"
+                                                    data-id="<?= (int)$u['id'] ?>"
+                                                    data-mode="<?= settings_h($u['permission_mode']) ?>"
+                                                    data-permissions="<?= settings_h(json_encode($userPermissionGrantsForUi[(int)$u['id']] ?? [], JSON_UNESCAPED_UNICODE)) ?>">
+                                                <span>Permissions</span>
+                                            </button>
+                                            <?php endif; ?>
+
                                             <!-- Reset Password button -->
                                             <?php if ($canResetTarget): ?>
                                                 <button type="button" class="user-action-item js-reset-pass"
@@ -1538,13 +1728,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                 </button>
                                             <?php endif; ?>
 
-                                            <?php if ($canManageTarget && $canResetTarget): ?>
+                                            <?php if (($canManageTarget && $isLocked) && $canResetTarget): ?>
                                                 <div class="user-action-divider"></div>
                                             <?php endif; ?>
 
                                             <!-- Deactivate / Activate button with PIN protection -->
-                                            <?php if ($canManageTarget): ?>
-                                            <form method="post" class="js-pin-protected-form" data-action-desc="<?= $u['status'] === 'Active' ? 'deactivating account for ' . settings_h($u['username']) : 'activating account for ' . settings_h($u['username']) ?>" style="margin: 0;">
+                                            <?php if ($canDeactivateTarget): ?>
+                                            <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="<?= $u['status'] === 'Active' ? 'deactivating account for ' . settings_h($u['username']) : 'activating account for ' . settings_h($u['username']) ?>" style="margin: 0;">
                                                 <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                 <input type="hidden" name="action" value="toggle_status">
                                                 <input type="hidden" name="id" value="<?= $u['id'] ?>">
@@ -1562,8 +1752,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                             <?php endif; ?>
 
                                             <!-- Delete User button (non-admin accounts only) -->
-                                            <?php if ($canManageTarget && !$isTargetAdmin): ?>
-                                                <form method="post" class="js-pin-protected-form" data-action-desc="deleting user account '<?= settings_h($u['username']) ?>'" style="margin: 0;">
+                                            <?php if ($canDeleteTarget): ?>
+                                                <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="deleting user account '<?= settings_h($u['username']) ?>'" style="margin: 0;">
                                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                     <input type="hidden" name="action" value="delete_user">
                                                     <input type="hidden" name="id" value="<?= $u['id'] ?>">
@@ -1589,7 +1779,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         <?php endif; ?>
 
         <!-- Section 4: Roles & Permissions Matrix -->
-        <?php if ($isAdmin || $isItSuperAdmin): ?>
+        <?php if ($canManagePermissions): ?>
         <section class="settings-page-section" id="section-roles">
             <div class="settings-tab-header-row">
                 <div>
@@ -1609,8 +1799,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     </label>
                 </form>
             </div>
-            <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin'], true)): ?>
-                <form method="post" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
+            <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)): ?>
+                <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                     <input type="hidden" name="action" value="rename_role">
                     <input type="hidden" name="tab" value="roles">
@@ -1633,7 +1823,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <strong>IT Super Admin:</strong> Protected technical role. Its capabilities are fixed and cannot be edited in this matrix.
                     </div>
                 <?php else: ?>
-                    <form method="post" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
+                    <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
                         <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                         <input type="hidden" name="action" value="save_permissions">
                         <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
@@ -1651,27 +1841,25 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     <tr>
                                         <td><strong><?= settings_h($module) ?></strong></td>
                                         <td>
-                                            <?php if ($module === 'User Accounts'): ?>
-                                                <span class="settings-small"><?= $selectedRoleName === 'Manager' ? 'Tin may view accounts and reset passwords with her personal Security PIN only. All other user-management actions are prohibited.' : 'User-account capabilities are controlled by dedicated server-side safeguards.' ?></span>
-                                            <?php else: ?>
-                                                <select name="access[<?= settings_h($module) ?>]" style="min-width: 160px;">
-                                                    <?php foreach (['none'=>'No Access','view'=>'View Only','add'=>'View & Add','edit'=>'View & Edit','export'=>'View & Export','full'=>'Full Access'] as $value => $label): ?>
-                                                        <option value="<?= $value ?>" <?= settings_access_level($savedPermissions, $module) === $value ? 'selected' : '' ?>>
-                                                            <?= $label ?>
-                                                        </option>
+                                            <select name="access[<?= settings_h($module) ?>]" style="min-width: 160px;">
+                                                <?php foreach (['none'=>'No Access','view'=>'View Only','add'=>'View & Add','edit'=>'View & Edit','export'=>'View & Export','full'=>'Full Access'] as $value => $label): ?>
+                                                    <option value="<?= $value ?>" <?= settings_access_level($savedPermissions, $module) === $value ? 'selected' : '' ?>>
+                                                        <?= $label ?>
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
+                                            <?php if (isset($additionalPermissionChoices[$module])): ?>
+                                                <div class="settings-extra-permissions">
+                                                    <span>Additional operational permissions:</span>
+                                                    <?php foreach ($additionalPermissionChoices[$module] as $permission => $label): ?>
+                                                        <label>
+                                                            <input type="checkbox" name="extra_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>"
+                                                                <?= isset($savedPermissions[$module][$permission]) ? 'checked' : '' ?>
+                                                                <?= ($isManager && $module === 'User Accounts' && $permission === 'deactivate') ? 'disabled' : '' ?>>
+                                                            <?= settings_h($label) ?>
+                                                        </label>
                                                     <?php endforeach; ?>
-                                                </select>
-                                                <?php if (isset($additionalPermissionChoices[$module])): ?>
-                                                    <div class="settings-extra-permissions">
-                                                        <span>Additional operational permissions:</span>
-                                                        <?php foreach ($additionalPermissionChoices[$module] as $permission => $label): ?>
-                                                            <label>
-                                                                <input type="checkbox" name="extra_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>" <?= isset($savedPermissions[$module][$permission]) ? 'checked' : '' ?>>
-                                                                <?= settings_h($label) ?>
-                                                            </label>
-                                                        <?php endforeach; ?>
-                                                    </div>
-                                                <?php endif; ?>
+                                                </div>
                                             <?php endif; ?>
                                         </td>
                                     </tr>
@@ -1781,7 +1969,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                     Backup Now
                                 </button>
                             </form>
-                            <button type="button" class="btn btn-secondary btn-sm" id="openRestoreBackupBtn" style="flex: 1; justify-content: center; color: #dc2626; border-color: #fca5a5; min-height: 34px;" <?= empty($availableSuccessfulBackups) || ($isTinManager && ($managerPinState === null || !empty($managerPinState['must_change']))) ? 'disabled' : '' ?>>
+                            <button type="button" class="btn btn-secondary btn-sm" id="openRestoreBackupBtn" style="flex: 1; justify-content: center; color: #dc2626; border-color: #fca5a5; min-height: 34px;" <?= empty($availableSuccessfulBackups) || ($isManager && ($managerPinState === null || !empty($managerPinState['must_change']))) ? 'disabled' : '' ?>>
                                 Restore Database
                             </button>
                         </div>
@@ -1929,7 +2117,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     </main>
 </div>
 
-<?php if ($isAdmin || $isItSuperAdmin): ?>
+<?php if (auth_user_can($pdo, 'User Accounts', 'add') || auth_user_can($pdo, 'User Accounts', 'edit')): ?>
 <!-- Modal: Add New User -->
 <div class="modal" id="addUserModal" role="dialog" aria-modal="true" aria-labelledby="addUserTitle">
     <div class="modal-dialog">
@@ -1941,7 +2129,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="addUserForm" class="js-pin-protected-form" data-action-desc="creating a new user account">
+        <form method="post" id="addUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="creating a new user account">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
 
@@ -1995,7 +2183,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <label for="addRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="addRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <?php if ($role['name'] !== 'IT Super Admin'): ?>
+                                <?php if ($role['name'] !== 'IT Super Admin' && (!$isManager || $role['name'] !== 'Admin')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
                             <?php endforeach; ?>
@@ -2031,7 +2219,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="editUserForm" class="js-pin-protected-form" data-action-desc="updating user account details">
+        <form method="post" id="editUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating user account details">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
             <input type="hidden" name="id" id="editUserId" value="">
@@ -2052,7 +2240,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <label for="editRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="editRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <?php if ($role['name'] !== 'IT Super Admin'): ?>
+                                <?php if ($role['name'] !== 'IT Super Admin' && (!$isManager || $role['name'] !== 'Admin')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
                             <?php endforeach; ?>
@@ -2061,7 +2249,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                     <div class="form-field full-width">
                         <label for="editStatus">Status <span style="color: var(--danger);">*</span></label>
-                        <select name="status" id="editStatus" required>
+                        <select name="status" id="editStatus" required disabled>
                             <option value="Active">Active</option>
                             <option value="Inactive">Inactive</option>
                         </select>
@@ -2078,6 +2266,63 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 </div>
 <?php endif; ?>
 
+<?php if ($canManagePermissions): ?>
+<div class="modal" id="userPermissionsModal" role="dialog" aria-modal="true" aria-labelledby="userPermissionsTitle">
+    <div class="modal-dialog" style="max-width: 900px;">
+<div class="modal-header">
+    <div>
+        <h2 id="userPermissionsTitle">User Permission Overrides</h2>
+        <p id="userPermissionsSubtitle">Choose whether this account inherits its role permissions or uses a custom allowlist.</p>
+    </div>
+    <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
+</div>
+<form method="post" id="userPermissionsForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating a user permission override">
+    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+    <input type="hidden" name="action" value="save_user_permissions">
+    <input type="hidden" name="tab" value="users">
+    <input type="hidden" name="user_id" id="permissionUserId" value="">
+    <div class="modal-body">
+        <div class="form-field" style="max-width: 360px; margin-bottom: 16px;">
+            <label for="permissionMode">Permission source</label>
+            <select name="permission_mode" id="permissionMode">
+                <option value="inherit">Inherit role permissions</option>
+                <option value="custom">Custom user permissions</option>
+            </select>
+        </div>
+        <div class="settings-notice" id="permissionModeHint">Inherited users receive the current permissions assigned to their role.</div>
+        <div id="userPermissionControls" class="settings-table-wrap" style="max-height: 52vh; overflow: auto;">
+            <?php foreach ($modules as $module): ?>
+                <fieldset style="border: 1px solid #e2e8f0; border-radius: 8px; margin: 0 0 10px; padding: 10px 12px;">
+                    <legend style="padding: 0 6px; font-weight: 700; color: #1e293b;"><?= settings_h($module) ?></legend>
+                    <div class="settings-extra-permissions" style="margin: 0; border: 0; padding: 0; background: transparent;">
+                        <?php foreach ($permissions as $permission): ?>
+                            <label>
+                                <input type="checkbox" name="user_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>">
+                                <?= settings_h(ucfirst($permission)) ?>
+                            </label>
+                        <?php endforeach; ?>
+                        <?php foreach ($additionalPermissionChoices[$module] ?? [] as $permission => $label): ?>
+                            <label>
+                                <input type="checkbox" name="user_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>"
+                                    data-permission-locked="<?= ($isManager && $module === 'User Accounts' && in_array($permission, ['delete', 'deactivate'], true)) ? '1' : '0' ?>"
+                                    <?= ($isManager && $module === 'User Accounts' && in_array($permission, ['delete', 'deactivate'], true)) ? 'disabled' : '' ?>>
+                                <?= settings_h($label) ?>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+                </fieldset>
+            <?php endforeach; ?>
+        </div>
+    </div>
+    <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save User Permissions</button>
+    </div>
+</form>
+    </div>
+</div>
+<?php endif; ?>
+
 <!-- Modal: Reset Password -->
 <div class="modal" id="resetPasswordModal" role="dialog" aria-modal="true" aria-labelledby="resetPasswordTitle">
     <div class="modal-dialog">
@@ -2089,7 +2334,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="resetPasswordForm" class="<?= $isAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="resetting password">
+        <form method="post" id="resetPasswordForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="resetting password">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="reset_password">
             <input type="hidden" name="id" id="resetUserId" value="">
@@ -2105,7 +2350,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     <div style="font-size: 13px; color: #7c2d12; margin-top: 4px;">A unique temporary password will be generated and displayed after the reset succeeds.</div>
                 </div>
 
-                <?php if ($isTinManager): ?>
+                <?php if ($isManager): ?>
                     <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
                         <div class="settings-notice settings-error" role="status">Set your provisioned one-time PIN to a personal PIN before resetting passwords.</div>
                     <?php else: ?>
@@ -2123,7 +2368,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary" <?= $isTinManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>Reset Password</button>
+                <button type="submit" class="btn btn-primary" <?= $isManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>Reset Password</button>
             </div>
         </form>
     </div>
@@ -2313,7 +2558,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     </div>
                 </div>
 
-                <?php if ($isTinManager): ?>
+                <?php if ($isManager): ?>
                     <div class="form-field full-width" style="margin-bottom: 14px;">
                         <label for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
                         <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
@@ -2333,7 +2578,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;" <?= $isTinManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>
+                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;" <?= $isManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>
                     ⚠️ Confirm &amp; Restore Live Database
                 </button>
             </div>
@@ -2440,16 +2685,45 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             document.getElementById('editRoleId').value = btn.dataset.roleId;
             document.getElementById('editStatus').value = btn.dataset.status;
 
-            // If target is Admin, cannot change status or role away from Admin
-            const roleSelect = document.getElementById('editRoleId');
             const statusSelect = document.getElementById('editStatus');
-            if (btn.dataset.roleName === 'Admin') {
-                statusSelect.disabled = true;
-            } else {
-                statusSelect.disabled = false;
-            }
+            statusSelect.disabled = true;
 
             openModal(editUserModal);
+        });
+    });
+
+    const userPermissionsModal = document.getElementById('userPermissionsModal');
+    const permissionMode = document.getElementById('permissionMode');
+    const permissionControls = document.getElementById('userPermissionControls');
+    const permissionModeHint = document.getElementById('permissionModeHint');
+    const updatePermissionMode = () => {
+        const inherited = !permissionMode || permissionMode.value === 'inherit';
+        if (permissionControls) {
+            permissionControls.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+                input.disabled = inherited || input.dataset.permissionLocked === '1';
+            });
+        }
+        if (permissionModeHint) {
+            permissionModeHint.textContent = inherited
+                ? 'Inherited users receive the current permissions assigned to their role.'
+                : 'Custom permissions replace the role grants. Unchecked permissions will be denied.';
+        }
+    };
+    if (permissionMode) permissionMode.addEventListener('change', updatePermissionMode);
+    document.querySelectorAll('.js-edit-user-permissions').forEach((button) => {
+        button.addEventListener('click', () => {
+            const form = document.getElementById('userPermissionsForm');
+            if (!form || !permissionMode || !permissionControls) return;
+            document.getElementById('permissionUserId').value = button.dataset.id || '';
+            permissionMode.value = button.dataset.mode === 'custom' ? 'custom' : 'inherit';
+            const selected = JSON.parse(button.dataset.permissions || '{}');
+            permissionControls.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+                const module = input.name.match(/^user_permissions\[([^\]]+)\]/);
+                const grants = module ? selected[module[1]] || [] : [];
+                input.checked = Array.isArray(grants) && grants.includes(input.value);
+            });
+            updatePermissionMode();
+            openModal(userPermissionsModal);
         });
     });
 

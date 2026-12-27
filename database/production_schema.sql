@@ -53,7 +53,7 @@ CREATE TABLE `app_roles` (
 CREATE TABLE `app_role_permissions` (
   `role_id` int(10) unsigned NOT NULL,
   `module_name` varchar(80) NOT NULL,
-  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password','reset_password') NOT NULL,
+  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','manage_catalog','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
   PRIMARY KEY (`role_id`,`module_name`,`permission_name`),
   CONSTRAINT `fk_app_permissions_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -67,6 +67,19 @@ CREATE TABLE `app_user_permissions` (
   PRIMARY KEY (`user_id`,`module_name`,`permission_name`),
   KEY `idx_user_permissions_module` (`module_name`,`permission_name`),
   CONSTRAINT `fk_app_user_permissions_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Table: app_user_permission_modes
+
+CREATE TABLE `app_user_permission_modes` (
+  `user_id` int(10) unsigned NOT NULL,
+  `mode` enum('inherit','custom') NOT NULL DEFAULT 'inherit',
+  `updated_by` int(10) unsigned DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`user_id`),
+  KEY `idx_user_permission_modes_updated_by` (`updated_by`),
+  CONSTRAINT `fk_user_permission_modes_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_user_permission_modes_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- Table: app_security_settings
@@ -233,16 +246,24 @@ CREATE TABLE `daily_sales_reports` (
   `business_date` date NOT NULL,
   `shift` enum('Opening','Closing') NOT NULL,
   `prepared_by` varchar(100) DEFAULT NULL,
+  `created_by_user_id` int(10) unsigned DEFAULT NULL,
+  `submitted_at` datetime DEFAULT NULL,
   `checked_by` varchar(100) DEFAULT NULL,
+  `verified_by_user_id` int(10) unsigned DEFAULT NULL,
+  `verified_at` datetime DEFAULT NULL,
   `cash_received_by` varchar(100) DEFAULT NULL,
   `cash_received_at` datetime DEFAULT NULL,
   `cash_handover_amount` decimal(12,2) DEFAULT NULL,
   `remarks` text DEFAULT NULL,
-  `status` enum('Open','Submitted','Checked','Cash Received') NOT NULL DEFAULT 'Open',
+  `status` enum('Open','Submitted','Checked','Returned for Correction') NOT NULL DEFAULT 'Open',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
-  KEY `idx_business_date_shift` (`business_date`,`shift`)
+  KEY `idx_business_date_shift` (`business_date`,`shift`),
+  KEY `idx_daily_sales_created_by` (`created_by_user_id`),
+  KEY `idx_daily_sales_verified_by` (`verified_by_user_id`),
+  CONSTRAINT `fk_daily_sales_created_by` FOREIGN KEY (`created_by_user_id`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT `fk_daily_sales_verified_by` FOREIGN KEY (`verified_by_user_id`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- Table: database_backups

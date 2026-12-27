@@ -124,6 +124,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let inventorySearchController = null;
     let inventorySearchRequestId = 0;
     let refreshInventoryTableRows = function () {};
+    let refreshInventorySelectionScope = function () {};
 
     function showInventorySearchFailure(message) {
         const tableBody = inventoryTable?.querySelector('tbody');
@@ -188,6 +189,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 currentPagination.replaceWith(document.importNode(nextPagination, true));
             }
 
+            inventoryTable.dataset.filteredItems = nextTable.dataset.filteredItems || '[]';
+            inventoryTable.dataset.selectionStorageKey = nextTable.dataset.selectionStorageKey || '';
+            refreshInventorySelectionScope();
             refreshInventoryTableRows();
             window.history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
         } catch (error) {
@@ -343,6 +347,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const editProdActive = document.getElementById('editProdActive');
     const editProdRemarks = document.getElementById('editProdRemarks');
     const editUnitWarning = document.getElementById('editUnitWarning');
+    const startInventoryEditButton = document.getElementById('btnStartInventoryEdit');
     const editSelectedItemButton = document.getElementById('btnEditSelectedItem');
     const deleteSelectedItemButton = document.getElementById('btnDeleteSelectedItem');
     const cancelSelectedItemsButton = document.getElementById('btnCancelSelectedItems');
@@ -350,6 +355,49 @@ document.addEventListener('DOMContentLoaded', function () {
     const inventoryTableToolbar = document.getElementById('inventoryTableToolbar');
     const selectVisibleItems = document.getElementById('selectVisibleInventoryItems');
     let inventoryRowCheckboxes = [];
+    let inventorySelectionMode = inventoryTable?.dataset.selectionMode === 'true';
+    let allFilteredItems = [];
+    let allFilteredItemsById = new Map();
+    const selectedInventoryItemsById = new Map();
+    let selectionStorageKey = inventoryTable?.dataset.selectionStorageKey || '';
+
+    function restoreInventorySelectionScope() {
+        try {
+            allFilteredItems = JSON.parse(inventoryTable?.dataset.filteredItems || '[]');
+            if (!Array.isArray(allFilteredItems)) throw new Error('The filtered inventory item list is invalid.');
+        } catch (error) {
+            allFilteredItems = [];
+            console.error('Unable to read the filtered inventory item list.', error);
+            showInventoryToast('Unable to prepare inventory selection. Refresh the page and try again.');
+        }
+        allFilteredItemsById = new Map(allFilteredItems.map(function (item) {
+            return [String(item.id), item];
+        }));
+        selectionStorageKey = inventoryTable?.dataset.selectionStorageKey || '';
+        selectedInventoryItemsById.clear();
+        if (selectionStorageKey) {
+            try {
+                const savedSelection = JSON.parse(window.sessionStorage.getItem(selectionStorageKey) || '[]');
+                if (!Array.isArray(savedSelection)) throw new Error('Saved inventory selection is invalid.');
+                savedSelection.forEach(function (item) {
+                    const id = String(item?.id || '');
+                    if (/^[1-9][0-9]*$/.test(id) && allFilteredItemsById.has(id)) {
+                        selectedInventoryItemsById.set(id, allFilteredItemsById.get(id));
+                    }
+                });
+            } catch (error) {
+                console.error('Unable to restore the inventory selection.', error);
+                try {
+                    window.sessionStorage.removeItem(selectionStorageKey);
+                } catch (storageError) {
+                    console.error('Unable to clear the invalid inventory selection.', storageError);
+                }
+            }
+        }
+        if (selectedInventoryItemsById.size > 0) inventorySelectionMode = true;
+    }
+    refreshInventorySelectionScope = restoreInventorySelectionScope;
+    restoreInventorySelectionScope();
     const editItemForm = document.getElementById('editItemForm');
     const editItemSubmitButton = document.getElementById('btnSubmitEditItem');
     const deleteItemModal = document.getElementById('deleteItemModal');
@@ -393,8 +441,18 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
-    function selectedInventoryCheckboxes() {
-        return inventoryRowCheckboxes.filter(function (checkbox) { return checkbox.checked; });
+    function selectedInventoryItems() {
+        return Array.from(selectedInventoryItemsById.values());
+    }
+
+    function persistInventorySelection() {
+        if (!selectionStorageKey) return;
+        try {
+            window.sessionStorage.setItem(selectionStorageKey, JSON.stringify(selectedInventoryItems()));
+        } catch (error) {
+            console.error('Unable to save the inventory selection across pages.', error);
+            showInventoryToast('Your selection could not be saved for pagination. Keep this page open while editing or deleting items.');
+        }
     }
 
     function renderDeleteItemSummary(items, totalCount) {
@@ -421,60 +479,110 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function updateInventorySelection() {
-        const selected = selectedInventoryCheckboxes();
-        const hasSingleSelection = selected.length === 1;
-        if (inventoryTableToolbar) inventoryTableToolbar.hidden = selected.length === 0;
+        const selected = selectedInventoryItems();
+        const selectedCount = selected.length;
+        if (selectedCount > 0) inventorySelectionMode = true;
+        inventoryTable?.classList.toggle('inventory-selection-mode', inventorySelectionMode);
+        if (inventoryTableToolbar) inventoryTableToolbar.hidden = false;
+        if (startInventoryEditButton) startInventoryEditButton.hidden = inventorySelectionMode;
+        const hasSingleSelection = selectedCount === 1;
         if (editSelectedItemButton) {
-            editSelectedItemButton.hidden = !hasSingleSelection;
+            editSelectedItemButton.hidden = !inventorySelectionMode || !hasSingleSelection;
             editSelectedItemButton.disabled = !hasSingleSelection;
         }
         if (deleteSelectedItemButton) {
-            deleteSelectedItemButton.hidden = selected.length === 0;
-            deleteSelectedItemButton.disabled = selected.length === 0 || selected.length > 500;
+            deleteSelectedItemButton.hidden = !inventorySelectionMode || selectedCount === 0;
+            deleteSelectedItemButton.disabled = selectedCount === 0 || selectedCount > 500;
         }
         if (cancelSelectedItemsButton) {
-            cancelSelectedItemsButton.hidden = selected.length === 0;
-            cancelSelectedItemsButton.disabled = selected.length === 0;
+            cancelSelectedItemsButton.hidden = !inventorySelectionMode;
+            cancelSelectedItemsButton.disabled = false;
         }
         if (selectionFeedback) {
-            if (selected.length === 1) selectionFeedback.textContent = '1 item selected.';
-            else if (selected.length > 1) selectionFeedback.textContent = selected.length + ' items selected.';
-            else selectionFeedback.textContent = '';
+            if (!inventorySelectionMode) selectionFeedback.textContent = '';
+            else if (selectedCount === 0) selectionFeedback.textContent = 'Select one item to edit.';
+            else if (selectedCount === 1) selectionFeedback.textContent = '1 item selected.';
+            else if (selectedCount > 500) selectionFeedback.textContent = selectedCount + ' items selected; delete is limited to 500 at a time.';
+            else if (!deleteSelectedItemButton) selectionFeedback.textContent = selectedCount + ' items selected; select one item to edit.';
+            else selectionFeedback.textContent = selectedCount + ' items selected.';
         }
 
         inventoryRowCheckboxes.forEach(function (checkbox) {
             const row = checkbox.closest('.inventory-item-row');
+            checkbox.checked = selectedInventoryItemsById.has(checkbox.value);
             row?.classList.toggle('inventory-row-selected', checkbox.checked);
         });
 
         if (selectVisibleItems) {
-            const selectedCount = selected.length;
-            selectVisibleItems.checked = inventoryRowCheckboxes.length > 0 && selectedCount === inventoryRowCheckboxes.length;
-            selectVisibleItems.indeterminate = selectedCount > 0 && selectedCount < inventoryRowCheckboxes.length;
+            const selectedFilteredCount = allFilteredItems.reduce(function (count, item) {
+                return count + (selectedInventoryItemsById.has(String(item.id)) ? 1 : 0);
+            }, 0);
+            selectVisibleItems.checked = allFilteredItems.length > 0 && selectedFilteredCount === allFilteredItems.length;
+            selectVisibleItems.indeterminate = selectedFilteredCount > 0 && selectedFilteredCount < allFilteredItems.length;
+            selectVisibleItems.disabled = allFilteredItems.length === 0;
         }
+        persistInventorySelection();
     }
 
     function bindInventoryCheckboxes() {
         inventoryRowCheckboxes = Array.from(document.querySelectorAll('.inventory-row-select'));
         inventoryRowCheckboxes.forEach(function (checkbox) {
-            checkbox.addEventListener('change', updateInventorySelection);
+            const itemId = checkbox.value;
+            const row = checkbox.closest('.inventory-item-row');
+            if (checkbox.checked && row && !selectedInventoryItemsById.has(itemId)) {
+                selectedInventoryItemsById.set(itemId, {
+                    id: itemId,
+                    name: row.dataset.itemName || '',
+                    code: row.dataset.itemCode || ''
+                });
+            }
+            checkbox.checked = selectedInventoryItemsById.has(itemId);
+            if (checkbox.dataset.selectionBound !== 'true') {
+                checkbox.dataset.selectionBound = 'true';
+                checkbox.addEventListener('change', function () {
+                    if (checkbox.checked && row) {
+                        selectedInventoryItemsById.set(itemId, {
+                            id: itemId,
+                            name: row.dataset.itemName || '',
+                            code: row.dataset.itemCode || ''
+                        });
+                        inventorySelectionMode = true;
+                    } else {
+                        selectedInventoryItemsById.delete(itemId);
+                    }
+                    updateInventorySelection();
+                });
+            }
         });
         updateInventorySelection();
     }
 
     selectVisibleItems?.addEventListener('change', function () {
-        inventoryRowCheckboxes.forEach(function (checkbox) { checkbox.checked = selectVisibleItems.checked; });
-        updateInventorySelection();
-    });
-
-    cancelSelectedItemsButton?.addEventListener('click', function () {
-        inventoryRowCheckboxes.forEach(function (checkbox) { checkbox.checked = false; });
-        if (selectVisibleItems) {
-            selectVisibleItems.checked = false;
-            selectVisibleItems.indeterminate = false;
+        if (selectVisibleItems.checked) {
+            allFilteredItems.forEach(function (item) {
+                selectedInventoryItemsById.set(String(item.id), item);
+            });
+            inventorySelectionMode = true;
+        } else {
+            selectedInventoryItemsById.clear();
         }
         updateInventorySelection();
     });
+
+    startInventoryEditButton?.addEventListener('click', function () {
+        inventorySelectionMode = true;
+        updateInventorySelection();
+        inventoryRowCheckboxes[0]?.focus();
+    });
+
+    cancelSelectedItemsButton?.addEventListener('click', function () {
+        selectedInventoryItemsById.clear();
+        inventorySelectionMode = false;
+        updateInventorySelection();
+        startInventoryEditButton?.focus();
+    });
+
+    bindInventoryCheckboxes();
 
     function loadEditItem(itemId) {
         return fetch('inventory.php?api=get_item&id=' + encodeURIComponent(itemId))
@@ -517,16 +625,14 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     editSelectedItemButton?.addEventListener('click', function () {
-        const selected = selectedInventoryCheckboxes();
+        const selected = selectedInventoryItems();
         if (selected.length !== 1) {
             updateInventorySelection();
             return;
         }
 
-        const checkbox = selected[0];
-        const row = checkbox.closest('.inventory-item-row');
-        const itemId = checkbox.value;
-        if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
+        const itemId = String(selected[0].id);
+        if (!/^[1-9][0-9]*$/.test(itemId)) {
             showInventoryToast('The selected inventory item is no longer available. Refresh the list and select it again.');
             return;
         }
@@ -542,25 +648,26 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     deleteSelectedItemButton?.addEventListener('click', function () {
-        const selected = selectedInventoryCheckboxes();
+        const selected = selectedInventoryItems();
         if (selected.length === 0 || selected.length > 500) {
             updateInventorySelection();
             return;
         }
 
-        const selectedItems = [];
-        for (const checkbox of selected) {
-            const row = checkbox.closest('.inventory-item-row');
-            const itemId = checkbox.value;
-            if (!/^[1-9][0-9]*$/.test(itemId) || !row || row.dataset.itemId !== itemId) {
+        const selectedItems = selected.map(function (item) {
+            const itemId = String(item.id);
+            if (!/^[1-9][0-9]*$/.test(itemId)) {
                 showInventoryToast('A selected inventory item is no longer available. Refresh the list and select it again.');
-                return;
+                return null;
             }
-            selectedItems.push({
+            return {
                 id: itemId,
-                code: row.dataset.itemCode || '',
-                name: row.dataset.itemName || ''
-            });
+                code: item.code || '',
+                name: item.name || ''
+            };
+        });
+        if (selectedItems.some(function (item) { return item === null; })) {
+            return;
         }
 
         deleteItemId.value = selectedItems.length === 1 ? selectedItems[0].id : '';
@@ -596,13 +703,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     if (deleteItemModal?.dataset.reopen === 'true') {
-        const restoredItems = selectedInventoryCheckboxes().map(function (checkbox) {
-            const row = checkbox.closest('.inventory-item-row');
-            return {
-                code: row?.dataset.itemCode || '',
-                name: row?.dataset.itemName || ''
-            };
-        });
+        const restoredItems = selectedInventoryItems();
         const restoredCount = deleteItemIdsContainer?.querySelectorAll('input[name="item_ids[]"]').length || restoredItems.length;
         renderDeleteItemSummary(restoredItems, restoredCount);
         openModal(deleteItemModal);
@@ -618,6 +719,9 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         editItemForm.dataset.submitting = 'true';
+        selectedInventoryItemsById.delete(String(editItemId.value || ''));
+        inventorySelectionMode = false;
+        persistInventorySelection();
         if (editItemSubmitButton) {
             editItemSubmitButton.disabled = true;
             editItemSubmitButton.textContent = 'Saving…';
@@ -679,6 +783,9 @@ document.addEventListener('DOMContentLoaded', function () {
             // Deletion successful: close modal and reload page to reflect deletion and flash message
             closeModal(deleteItemModal);
             deleteItemForm.dataset.submitting = 'false';
+            selectedInventoryItemsById.clear();
+            inventorySelectionMode = false;
+            persistInventorySelection();
             window.location.reload();
         })
         .catch(function (error) {
@@ -832,7 +939,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     // =========================================================================
-    // ITEM PURCHASE & MOVEMENT HISTORY MODAL (Dual-Tab)
+    // INVENTORY ITEM HISTORY MODAL
     // =========================================================================
     const itemHistoryModal = document.getElementById('itemHistoryModal');
     const itemHistoryBody = document.getElementById('itemHistoryBody');
@@ -893,17 +1000,82 @@ document.addEventListener('DOMContentLoaded', function () {
                     stockBadge = '<span class="status-pill status-draft" style="background:#fef3c7; color:#92400e;">Low Stock</span>';
                 }
 
-                let latestCostDisplay = '—';
-                let latestSupplierDisplay = 'No purchase records';
-                if (purchases.length > 0) {
-                    const latest = purchases[0];
-                    if (latest.unit_cost !== null && latest.unit_cost !== undefined && latest.unit_cost !== '') {
-                        latestCostDisplay = formatMoney(latest.unit_cost);
-                    } else {
-                        latestCostDisplay = '<span style="color:#64748b; font-size:13px; font-weight:500;">Not priced</span>';
+                const purchaseByReceipt = new Map(purchases.map(function (purchase) {
+                    return [String(purchase.receipt_id), purchase];
+                }));
+                const movementCountsByReceipt = new Map();
+                movements.forEach(function (movement) {
+                    if (movement.receipt_id === null || movement.receipt_id === undefined) return;
+                    const receiptId = String(movement.receipt_id);
+                    movementCountsByReceipt.set(receiptId, (movementCountsByReceipt.get(receiptId) || 0) + 1);
+                });
+                const movementReceiptIds = new Set();
+                const historyRows = movements.map(function (movement) {
+                    const receiptId = movement.receipt_id === null || movement.receipt_id === undefined
+                        ? ''
+                        : String(movement.receipt_id);
+                    const purchase = receiptId ? purchaseByReceipt.get(receiptId) : null;
+                    if (receiptId) movementReceiptIds.add(receiptId);
+                    const quantityAdded = Number(movement.quantity_added) || 0;
+                    const quantityRemoved = Number(movement.quantity_removed) || 0;
+                    const quantity = Math.max(quantityAdded, quantityRemoved);
+                    const unitCost = movement.unit_cost !== null && movement.unit_cost !== undefined && movement.unit_cost !== ''
+                        ? movement.unit_cost
+                        : (purchase ? purchase.unit_cost : null);
+                    let totalCost = movement.total_cost !== null && movement.total_cost !== undefined && movement.total_cost !== ''
+                        ? movement.total_cost
+                        : null;
+                    if (totalCost === null && purchase && movementCountsByReceipt.get(receiptId) === 1) {
+                        totalCost = purchase.total_cost;
+                    } else if (totalCost === null && unitCost !== null && unitCost !== '') {
+                        totalCost = quantity * Number(unitCost);
                     }
-                    latestSupplierDisplay = (latest.supplier_name || 'Store / Market') + ' · ' + formatDateTime12h(latest.receipt_date || '');
-                }
+                    return {
+                        id: Number(movement.id) || 0,
+                        date: movement.movement_date,
+                        movement_type: movement.movement_type,
+                        quantity_added: quantityAdded,
+                        quantity_removed: quantityRemoved,
+                        resulting_balance: movement.resulting_balance,
+                        unit_cost: unitCost,
+                        total_cost: totalCost,
+                        supplier_name: purchase ? purchase.supplier_name : '',
+                        po_number: purchase ? purchase.po_number : '',
+                        receipt_reference: purchase ? purchase.receipt_reference : '',
+                        reference_no: movement.reference_no,
+                        department: movement.department,
+                        reason: movement.reason,
+                        remarks: movement.remarks,
+                        recorded_by: movement.created_by || (purchase ? purchase.received_by : ''),
+                        is_purchase: Boolean(purchase)
+                    };
+                });
+                purchases.forEach(function (purchase) {
+                    const receiptId = String(purchase.receipt_id);
+                    if (movementReceiptIds.has(receiptId)) return;
+                    historyRows.push({
+                        id: 0,
+                        date: purchase.receipt_date,
+                        movement_type: 'purchase_received',
+                        quantity_added: Number(purchase.quantity_received) || 0,
+                        quantity_removed: 0,
+                        resulting_balance: null,
+                        unit_cost: purchase.unit_cost,
+                        total_cost: purchase.total_cost,
+                        supplier_name: purchase.supplier_name,
+                        po_number: purchase.po_number,
+                        receipt_reference: purchase.receipt_reference,
+                        reference_no: purchase.receipt_reference,
+                        department: '',
+                        reason: '',
+                        remarks: '',
+                        recorded_by: purchase.received_by,
+                        is_purchase: true
+                    });
+                });
+                historyRows.sort(function (a, b) {
+                    return String(b.date || '').localeCompare(String(a.date || '')) || b.id - a.id;
+                });
 
                 let html = '';
 
@@ -928,123 +1100,85 @@ document.addEventListener('DOMContentLoaded', function () {
                 html += '  </div>';
                 html += '</div>';
 
-                // Segmented Tabs Bar
-                html += '<div class="ih-tabs-bar">';
-                html += '  <button type="button" class="ih-tab-btn tab-btn active" data-tab="tabPurchases">';
-                html += '    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>';
-                html += '    <span>Purchase Price History</span>';
-                html += '    <span class="ih-tab-count">' + purchases.length + '</span>';
-                html += '  </button>';
-                html += '  <button type="button" class="ih-tab-btn tab-btn" data-tab="tabMovements">';
-                html += '    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>';
-                html += '    <span>Stock Movement Logs</span>';
-                html += '    <span class="ih-tab-count">' + movements.length + '</span>';
-                html += '  </button>';
-                html += '</div>';
-
-                // Tab 1: Purchase History Tab
-                html += '<div class="tab-pane active" id="tabPurchases">';
-                if (purchases.length === 0) {
-                    html += '<div class="ih-empty-state">';
-                    html += '  <div class="ih-empty-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg></div>';
-                    html += '  <h4>No Purchase Receipts Recorded</h4>';
-                    html += '  <p>When physical purchase orders for this item are delivered and received, their total costs and supplier information will be logged here.</p>';
-                    html += '</div>';
+                if (historyRows.length === 0) {
+                    html += '<div class="ih-empty-state"><h4>No Inventory History Recorded</h4><p>Stock movements and accepted purchase receipts for this item will appear here.</p></div>';
                 } else {
-                    html += '<div class="table-wrap"><table class="data-table ih-table"><thead><tr>';
-                    html += '<th>Date Received</th><th>Supplier / Vendor</th><th class="numeric">Qty Received</th><th class="numeric">Total Cost</th><th>Received By</th>';
+                    html += '<div class="table-wrap"><table class="data-table ih-table ih-history-table"><thead><tr>';
+                    html += '<th>Date &amp; Time</th><th>Movement / Details</th><th class="numeric">Quantity Change</th><th class="numeric">Unit / Total Cost</th><th class="numeric">Resulting Balance</th>';
                     html += '</tr></thead><tbody>';
 
-                    purchases.forEach(function (p) {
-                        const rawTotal = (p.total_cost !== null && p.total_cost !== undefined && p.total_cost !== '')
-                            ? p.total_cost
-                            : ((p.line_total !== null && p.line_total !== undefined && p.line_total !== '')
-                                ? p.line_total
-                                : (p.unit_cost !== null && p.unit_cost !== undefined && p.unit_cost !== '' ? (parseFloat(p.quantity_received) * parseFloat(p.unit_cost)) : null));
-
-                        const totalDisplay = (rawTotal !== null && rawTotal !== undefined && rawTotal !== '')
-                            ? '<strong style="color: #065f46; font-size: 13.5px;">' + formatMoney(rawTotal) + '</strong>'
-                            : '<span class="muted-text" style="font-size: 11.5px; font-style: italic;">Not priced</span>';
-
-                        html += '<tr>';
-                        html += '<td><span style="font-weight: 600; color: #1e293b;">' + formatDateTime12h(p.receipt_date) + '</span></td>';
-                        html += '<td><strong style="color: var(--primary);">' + escapeHtml(p.supplier_name) + '</strong></td>';
-                        html += '<td class="numeric"><strong>' + formatQty(p.quantity_received) + '</strong></td>';
-                        html += '<td class="numeric">' + totalDisplay + '</td>';
-                        html += '<td><span style="color: #475569; font-size: 12px;">' + escapeHtml(p.received_by || '—') + '</span></td>';
-                        html += '</tr>';
-                    });
-
-                    html += '</tbody></table></div>';
-                }
-                html += '</div>';
-
-                // Tab 2: Stock Movement Logs
-                html += '<div class="tab-pane" id="tabMovements">';
-                if (movements.length === 0) {
-                    html += '<div class="ih-empty-state">';
-                    html += '  <div class="ih-empty-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg></div>';
-                    html += '  <h4>No Stock Movements Recorded</h4>';
-                    html += '  <p>Manual stock adjustments, inventory receipts, and station consumptions for this item will be logged here.</p>';
-                    html += '</div>';
-                } else {
-                    html += '<div class="table-wrap"><table class="data-table ih-table"><thead><tr>';
-                    html += '<th>Date &amp; Time</th><th>Movement Type</th><th class="numeric">Quantity</th><th class="numeric">Resulting Balance</th><th>Recorded By</th>';
-                    html += '</tr></thead><tbody>';
-
-                    movements.forEach(function (m) {
-                        const isPositive = Number(m.quantity_added) > 0;
-                        const qtyVal = isPositive ? m.quantity_added : (m.quantity_removed || m.quantity_deducted);
-                        const qtyText = isPositive 
-                            ? '<span style="color: #166534; font-weight: 700;">+' + formatQty(qtyVal) + '</span>' 
-                            : '<span style="color: #b91c1c; font-weight: 700;">-' + formatQty(qtyVal) + '</span>';
-
+                    historyRows.forEach(function (entry) {
                         let typeBadge = 'status-draft';
-                        let typeName = m.movement_type;
-                        if (m.movement_type === 'purchase_received' || m.movement_type === 'Purchase Receipt') {
+                        let typeName = entry.movement_type || 'Inventory Movement';
+                        if (typeName === 'purchase_received' || typeName === 'Purchase Receipt') {
                             typeBadge = 'status-fully-received';
                             typeName = 'Purchase Received';
-                        } else if (m.movement_type === 'Stock In' || m.movement_type === 'Opening Stock' || m.movement_type === 'Positive Adjustment') {
+                        } else if (['Stock In', 'Opening Stock', 'Positive Adjustment', 'Correction: Stock In'].includes(typeName)) {
                             typeBadge = 'status-approved';
-                        } else if (m.movement_type === 'stock_out' || m.movement_type === 'Stock Out' || m.movement_type === 'Negative Adjustment') {
+                        } else if (['stock_out', 'Stock Out', 'Negative Adjustment', 'Correction: Stock Out'].includes(typeName)) {
                             typeBadge = 'status-rejected';
-                            if (m.movement_type === 'stock_out') typeName = 'Stock Out';
-                        } else if (m.movement_type === 'Reversal') {
+                            if (typeName === 'stock_out') typeName = 'Stock Out';
+                        } else if (typeName === 'Reversal') {
                             typeBadge = 'status-warning';
                         }
 
-                        const balDisplay = (m.resulting_balance !== null && m.resulting_balance !== undefined)
-                            ? '<span style="font-weight: 600; color: #0f172a;">' + formatQty(m.resulting_balance) + '</span>'
+                        const added = Number(entry.quantity_added) || 0;
+                        const removed = Number(entry.quantity_removed) || 0;
+                        let quantityHtml = '<span class="muted-text">—</span>';
+                        if (added > 0 && removed > 0) {
+                            quantityHtml = '<span style="color:#166534;font-weight:700;">+' + formatQty(added, item.unit) + '</span>'
+                                + '<br><span style="color:#b91c1c;font-weight:700;">-' + formatQty(removed, item.unit) + '</span>';
+                        } else if (added > 0) {
+                            quantityHtml = '<span style="color:#166534;font-weight:700;">+' + formatQty(added, item.unit) + '</span>';
+                        } else if (removed > 0) {
+                            quantityHtml = '<span style="color:#b91c1c;font-weight:700;">-' + formatQty(removed, item.unit) + '</span>';
+                        }
+
+                        const detailParts = [];
+                        if (entry.supplier_name) detailParts.push(entry.supplier_name);
+                        if (entry.po_number) detailParts.push(entry.po_number);
+                        const reference = entry.reference_no || entry.receipt_reference;
+                        if (reference) detailParts.push('Ref ' + reference);
+                        if (!entry.is_purchase && entry.department) detailParts.push(entry.department);
+                        if (!entry.is_purchase && entry.reason) detailParts.push(entry.reason);
+                        if (!entry.is_purchase && entry.remarks) detailParts.push(entry.remarks);
+                        const detailHtml = detailParts.length
+                            ? '<span class="ih-history-detail">' + detailParts.map(escapeHtml).join(' · ') + '</span>'
+                            : '';
+                        const recordedByHtml = entry.recorded_by
+                            ? '<span class="ih-history-detail">Recorded by ' + escapeHtml(entry.recorded_by) + '</span>'
+                            : '';
+
+                        const costParts = [];
+                        if (entry.unit_cost !== null && entry.unit_cost !== undefined && entry.unit_cost !== '') {
+                            costParts.push('<span>Unit ' + formatMoney(entry.unit_cost) + '</span>');
+                        }
+                        if (entry.total_cost !== null && entry.total_cost !== undefined && entry.total_cost !== '') {
+                            costParts.push('<strong>' + formatMoney(entry.total_cost) + '</strong>');
+                        } else if (entry.is_purchase) {
+                            costParts.push('<span class="muted-text">Not priced</span>');
+                        }
+                        const costHtml = costParts.length ? costParts.join('<br>') : '<span class="muted-text">—</span>';
+                        const balanceHtml = entry.resulting_balance !== null && entry.resulting_balance !== undefined
+                            ? '<strong>' + formatQty(entry.resulting_balance, item.unit) + '</strong>'
                             : '<span class="muted-text">—</span>';
 
                         html += '<tr>';
-                        html += '<td><span style="font-size: 12px; color: #334155;">' + formatDateTime12h(m.movement_date) + '</span></td>';
-                        html += '<td><span class="status-pill ' + typeBadge + '">' + typeName + '</span></td>';
-                        html += '<td class="numeric">' + qtyText + '</td>';
-                        html += '<td class="numeric">' + balDisplay + '</td>';
-                        html += '<td><span style="font-size: 12px; color: #475569;">' + (m.created_by || '—') + '</span></td>';
+                        html += '<td>' + formatDateTime12h(entry.date) + '</td>';
+                        html += '<td><span class="status-pill ' + typeBadge + '">' + escapeHtml(typeName) + '</span>' + detailHtml + recordedByHtml + '</td>';
+                        html += '<td class="numeric">' + quantityHtml + '</td>';
+                        html += '<td class="numeric">' + costHtml + '</td>';
+                        html += '<td class="numeric">' + balanceHtml + '</td>';
                         html += '</tr>';
                     });
 
                     html += '</tbody></table></div>';
                 }
-                html += '</div>';
 
                 itemHistoryBody.innerHTML = html;
-
-                // Tab switching
-                itemHistoryBody.querySelectorAll('.tab-btn').forEach(function (tb) {
-                    tb.addEventListener('click', function () {
-                        itemHistoryBody.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.remove('active'); });
-                        itemHistoryBody.querySelectorAll('.tab-pane').forEach(function (p) { p.classList.remove('active'); });
-                        tb.classList.add('active');
-                        const target = itemHistoryBody.querySelector('#' + tb.dataset.tab);
-                        if (target) target.classList.add('active');
-                    });
-                });
             })
             .catch(function () {
-                itemHistoryBody.innerHTML = '<div class="empty-state" style="color: #b91c1c; font-weight: 600;">Failed to load item price history.</div>';
+                itemHistoryBody.innerHTML = '<div class="empty-state" style="color: #b91c1c; font-weight: 600;">Failed to load item inventory history.</div>';
             });
     }
 
@@ -1064,20 +1198,14 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Keep the item-name history control intact while making the rest of each row editable.
+    // The row opens item details; edits are only started from the Edit Item control.
     function bindInventoryClickableRows() {
         document.querySelectorAll('.inventory-item-row').forEach(function (row) {
             row.addEventListener('click', function (event) {
                 if (event.target.closest('button, a, input, select, textarea, label, [role="button"]')) return;
                 const itemId = row.dataset.itemId;
                 if (!itemId) return;
-                if (row.dataset.editable !== 'true') {
-                    openItemHistory(itemId);
-                    return;
-                }
-                loadEditItem(itemId).catch(function (error) {
-                    showInventoryToast(error.message || 'Unable to load this inventory item.');
-                });
+                openItemHistory(itemId);
             });
         });
     }
@@ -1215,7 +1343,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const catSelect = document.getElementById('repCat');
         const statSelect = document.getElementById('repStat');
         const selectedCat = catSelect ? catSelect.options[catSelect.selectedIndex]?.text || 'All Categories' : 'All Categories';
-        const selectedStat = statSelect ? statSelect.options[statSelect.selectedIndex]?.text || 'All Statuses' : 'All Statuses';
+        const selectedStat = statSelect ? statSelect.options[statSelect.selectedIndex]?.text || 'All Status' : 'All Status';
         const rowCount = document.querySelectorAll('#invReportBody tr:not(:has(.empty-state))').length;
         const safeFilters = ((generatedInvFilters.category || 'All_Categories') + '_' + (generatedInvFilters.status || 'All_Statuses')).replace(/[^a-zA-Z0-9_-]+/g, '_');
         const dateToken = new Date().toISOString().slice(0, 10);
@@ -1329,7 +1457,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const columnName = number => String.fromCharCode(64 + number);
         let sheetRows = '<row r="1">' + xmlTextCell('A1', 'KATUNGGAN COVE RESORT - INVENTORY STOCK SHEET & COUNT REPORT', 1) + '</row>';
         sheetRows += '<row r="2">' + xmlTextCell('A2', 'Generated: ' + new Date().toLocaleDateString('en-PH')) + '</row>';
-        sheetRows += '<row r="3">' + xmlTextCell('A3', 'Category: ' + (generatedInvFilters.category || 'All Categories')) + xmlTextCell('B3', 'Status: ' + (generatedInvFilters.status || 'All Statuses')) + '</row>';
+        sheetRows += '<row r="3">' + xmlTextCell('A3', 'Category: ' + (generatedInvFilters.category || 'All Categories')) + xmlTextCell('B3', 'Status: ' + (generatedInvFilters.status || 'All Status')) + '</row>';
         sheetRows += '<row r="5">' + headers.map((header, index) => xmlTextCell(columnName(index + 1) + '5', header, 1)).join('') + '</row>';
         invRows.forEach(function (row, index) {
             const rowNumber = index + 6;

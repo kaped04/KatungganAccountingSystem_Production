@@ -15,16 +15,14 @@ require_once __DIR__ . '/../app/pagination.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Purchase & Payables', 'view');
 $currentUser = pi_current_user();
-$isAdmin = auth_is_business_or_designated_it_admin($pdo, $authUser);
-$isStaff = strcasecmp((string)$authUser['role'], 'Staff') === 0;
-$canViewPurchaseFinancials = !$isStaff && auth_user_can($pdo, 'Financial Reports', 'view');
+$canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
 // Creating purchase orders requires add permission; receiving and cancelling follow page access.
 $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
 $canRecordSupplierPayments = $canViewPurchaseFinancials && $canCreatePo;
-$canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'view');
-$canApproveExcess = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
-$canClosePo = $isAdmin && auth_user_can($pdo, 'Purchase & Payables', 'delete');
-$canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'view');
+$canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'receive_delivery');
+$canApproveExcess = auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
+$canClosePo = auth_user_can($pdo, 'Purchase & Payables', 'delete');
+$canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'edit');
 $successMessage = '';
 $errorMessage = '';
 
@@ -383,7 +381,10 @@ if (isset($_GET['api'])) {
                     $r['supplier_payments'] = $supplierPaymentsStmt->fetchAll(PDO::FETCH_ASSOC);
                     $supplierPaymentsTotal = array_sum(array_map(
                         static fn(array $payment): float => (float)$payment['amount'],
-                        $r['supplier_payments']
+                        array_filter(
+                            $r['supplier_payments'],
+                            static fn(array $payment): bool => ($payment['remarks'] ?? '') !== 'Paid at receipt confirmation'
+                        )
                     ));
                     $receiptPaid = (float)($r['amount_paid'] ?? 0);
                     if (($r['payment_status'] ?? null) === 'Paid' && $receiptPaid <= 0.009) {
@@ -466,24 +467,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $poNumberLockAcquired = false;
 
     $requiredPermission = [
-        'receive_items' => ['Purchase & Payables', 'view'],
+        'receive_items' => ['Purchase & Payables', 'receive_delivery'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'close_po' => ['Purchase & Payables', 'delete'],
     ][$action] ?? null;
-    $administratorOnlyActions = [
-        'approve_excess',
-        'reject_excess',
-        'close_po',
-    ];
-    if (in_array($action, $administratorOnlyActions, true) && !$isAdmin) {
-        http_response_code(403);
-        exit('Only an Administrator may approve excess deliveries or close purchase orders.');
-    } elseif ($action === 'create_po') {
+    if ($action === 'create_po') {
         auth_require_permission($pdo, 'Purchase & Payables', 'add');
-    } elseif ($isStaff && in_array($action, ['approve_excess', 'reject_excess', 'close_po'], true)) {
-        http_response_code(403);
-        exit('You do not have permission to approve excess quantities or close purchase orders.');
     } elseif ($action === 'close_po') {
         if (!$canClosePo) {
             http_response_code(403);
@@ -532,8 +522,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $itemId = isset($row['item_id']) ? (int) $row['item_id'] : 0;
                 $qtyRaw = isset($row['quantity']) ? trim((string)$row['quantity']) : '';
                 $costRaw = isset($row['unit_cost']) ? trim((string)$row['unit_cost']) : '';
-                if (!$isAdmin && $costRaw !== '') {
-                    throw new RuntimeException('Only an Administrator may enter or change purchase order costs.');
+                if (!$canViewPurchaseFinancials && $costRaw !== '') {
+                    throw new RuntimeException('You do not have permission to view or enter purchase order costs.');
                 }
 
                 if ($itemId <= 0) continue;
@@ -923,10 +913,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // ==========================================
         if ($action === 'approve_excess') {
             auth_require_permission($pdo, 'Purchase & Payables', 'approve_excess_delivery');
-            if ($isStaff) {
-                http_response_code(403);
-                exit('Access denied. Staff members are not permitted to approve excess deliveries.');
-            }
 
             $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'receipt_id', FILTER_VALIDATE_INT);
             $approvalReason = trim($_POST['excess_approval_reason'] ?? 'Management approval for operational resort use');
@@ -1049,10 +1035,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // ==========================================
         if ($action === 'reject_excess') {
             auth_require_permission($pdo, 'Purchase & Payables', 'approve_excess_delivery');
-            if ($isStaff) {
-                http_response_code(403);
-                exit('Access denied. Staff members are not permitted to reject excess deliveries.');
-            }
 
             $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'receipt_id', FILTER_VALIDATE_INT);
             $rejectionReason = trim($_POST['rejection_reason'] ?? 'Excess stock rejected by management; return to supplier');
@@ -1143,9 +1125,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // 2d. SHORT-CLOSE PURCHASE ORDER (Unfulfilled balance cancellation)
         // ==========================================
         if ($action === 'close_po') {
-            if ($isStaff || !$canClosePo) {
+            if (!$canClosePo) {
                 http_response_code(403);
-                exit('Access denied. Staff members are not permitted to close purchase orders.');
+                exit('Access denied. You do not have permission to close purchase orders.');
             }
 
             $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'po_id', FILTER_VALIDATE_INT);
@@ -1374,7 +1356,7 @@ if ($activeTab === 'pending') {
     $where[] = "({$hasPendingItems} OR po.status = 'Pending Excess Approval')";
 } elseif ($activeTab === 'cancelled') {
     $where[] = "po.status IN ('Cancelled', 'Rejected')";
-} else {
+} elseif ($activeTab !== 'all') {
     if ($requestedViewPoId && $requestedViewPoId > 0) {
         $where[] = "(po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected') AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') OR po.id = :view_po)";
         $params[':view_po'] = $requestedViewPoId;
@@ -1510,8 +1492,7 @@ $tabCountStmt = $pdo->query("SELECT
     SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
         AND ({$hasPendingItems} OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS pending_count,
     SUM(CASE WHEN po.status IN ('Cancelled', 'Rejected') THEN 1 ELSE 0 END) AS cancelled_count,
-    SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
-        AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS total_count
+    COUNT(*) AS total_count
     FROM purchase_orders po");
 $tabCountsRow = $tabCountStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 $tabCounts = [
@@ -1564,7 +1545,12 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="btn btn-secondary" id="btnPrintPendingItems">Print Pending PO</button>
+                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" aria-label="Print Purchase Order checklist" title="Print pending purchase orders">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3"></path>
+                    </svg>
+                    <span id="printPendingItemsLabel">Print PO</span>
+                </button>
                 <?php if ($canCreatePo): ?>
                     <button type="button" class="btn btn-primary" id="openNewPoModal" data-open-modal="createPoModal">+ New PO</button>
                 <?php endif; ?>
@@ -1664,9 +1650,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                     <td class="col-date"><?= pi_date($po['order_date']) ?></td>
                                     <td class="col-supplier">
                                         <div class="description-main"><?= pi_h($supplierDisplay) ?></div>
-                                        <?php if ($actualSupplierNames !== '' && $po['display_supplier'] !== '—' && $actualSupplierNames !== $po['display_supplier']): ?>
-                                            <div class="description-sub">PO supplier: <?= pi_h($po['display_supplier']) ?></div>
-                                        <?php endif; ?>
                                     </td>
                                     <td class="col-product">
                                         <div class="col-items" title="<?= pi_h($itemNames ?: '—') ?>"><?= pi_h($itemNames ?: '—') ?></div>
@@ -1908,7 +1891,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         </div>
                         <div class="rcv-header-item rcv-header-receiver">
                             <span class="rcv-header-label">Receiver:</span>
-                            <span><strong><?= pi_h($currentUser['name']) ?> [<?= pi_h($currentUser['role']) ?>]</strong> (Session-locked)</span>
+                            <span><strong><?= pi_h($currentUser['name']) ?></strong></span>
                         </div>
                     </div>
                 </div>
@@ -1922,12 +1905,12 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                     <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn">+ Add Another Supplier / Receipt</button>
                 </div>
                 <div id="receiptGroupsContainer" class="rcv-groups-container"></div>
-                <div class="rcv-overall-total">Overall receiving total <strong id="rcvOverallTotal">₱0.00</strong></div>
+                <div class="rcv-overall-total">Total <strong id="rcvOverallTotal">₱0.00</strong></div>
             </div>
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary" id="confirmReceiptBtn" disabled>Confirm Goods Receipt</button>
+                <button type="submit" class="btn btn-primary" id="confirmReceiptBtn" disabled>Confirm</button>
             </div>
         </form>
     </div>

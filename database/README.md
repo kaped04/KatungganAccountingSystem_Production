@@ -35,6 +35,40 @@ to the bank and account number without changing existing expense rows.
 [`migrations/034_receipt_payment_accounts.sql`](./migrations/034_receipt_payment_accounts.sql)
 adds explicit paid receipt account storage and Security Bank/Maya purchase-payment
 mappings without changing existing receipt history.
+[`migrations/035_staff_shift_review_workflow.sql`](./migrations/035_staff_shift_review_workflow.sql)
+normalizes legacy review labels and stores the canonical `Open`, `Submitted`,
+`Checked`, and `Returned for Correction` shift states without changing
+collection rows.
+[`migrations/036_shift_verification_audit.sql`](./migrations/036_shift_verification_audit.sql)
+stores the verifying user and timestamp separately from cash receipt and only
+backfills historical verification where the old reviewer is a Manager.
+[`migrations/037_canonical_shift_statuses.sql`](./migrations/037_canonical_shift_statuses.sql)
+normalizes legacy review labels and removes them from the shift status enum.
+Legacy cash receipt details remain in their dedicated columns; Admin visibility
+is limited to reports with Manager verification records.
+[`migrations/038_shift_creator_and_submission_history.sql`](./migrations/038_shift_creator_and_submission_history.sql)
+records the creating account and latest submission time, backfills verified
+Manager identities where possible, and grants Managers the permissions needed
+to create, edit, and submit their own reports.
+[`migrations/20261227_centralized_user_permissions.sql`](./migrations/20261227_centralized_user_permissions.sql)
+adds explicit inherited/custom per-user permission modes, completes Manager
+business permissions while withholding user deletion/deactivation, and updates
+Kim's existing user-specific grants without changing any account credentials.
+[`migrations/20261227_inventory_manager_delete_permission.sql`](./migrations/20261227_inventory_manager_delete_permission.sql)
+grants the existing Inventory delete permission to the Manager role.
+[`migrations/20261228_inventory_catalog_permission.sql`](./migrations/20261228_inventory_catalog_permission.sql)
+separates inventory catalog maintenance from general item editing and grants it
+to the Admin, Manager, and IT roles and Kim's existing custom Inventory access.
+[`migrations/20261229_restrict_jaryl_and_posting_mappings.sql`](./migrations/20261229_restrict_jaryl_and_posting_mappings.sql)
+limits Jaryl's custom access to Inventory and Purchase & Payables, and reserves
+Posting Mappings for the designated IT Super Admin account(s).
+[`migrations/20261230_staff_specific_roles.sql`](./migrations/20261230_staff_specific_roles.sql)
+creates Receptionist, Encoder, and Pantry roles from the corresponding users'
+current custom permission grants, assigns those users, and leaves their
+per-user permission modes and grants unchanged.
+[`migrations/039_tub_in_tub_revenue_category.sql`](./migrations/039_tub_in_tub_revenue_category.sql)
+adds the Tub in Tub Collections category and maps it to the existing Other
+Revenue account (4190); it does not add a chart account or change posted entries.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

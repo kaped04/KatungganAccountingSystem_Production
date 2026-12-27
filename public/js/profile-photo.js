@@ -118,6 +118,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const photoEditDrawer = document.getElementById('photoEditDrawer');
     const browsePhotoBtn = document.getElementById('browsePhotoBtn');
     const fileInput = document.getElementById('profilePhotoFile');
+    const selectionBar = document.getElementById('profilePhotoSelectionBar');
     const chosenFileName = document.getElementById('chosenFileName');
     const submitButton = document.getElementById('profilePhotoSubmit');
     const cancelPhotoEditBtn = document.getElementById('cancelPhotoEditBtn');
@@ -541,6 +542,9 @@ document.addEventListener('DOMContentLoaded', function () {
             chosenFileName.textContent = file.name;
             chosenFileName.style.display = 'inline-block';
         }
+        if (selectionBar) {
+            selectionBar.hidden = false;
+        }
         if (submitButton) {
             submitButton.style.display = 'inline-block';
         }
@@ -556,6 +560,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (chosenFileName) {
             chosenFileName.textContent = '';
             chosenFileName.style.display = 'none';
+        }
+        if (selectionBar) {
+            selectionBar.hidden = true;
         }
         if (submitButton) {
             submitButton.style.display = 'none';

@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const form = document.getElementById('addCollectionForm');
     const selectedReportId = document.getElementById('selectedReportId');
     const selectedCollectionId = document.getElementById('selectedCollectionId');
+    const returnShiftDetailsButton = document.querySelector('.shift-editor-back-btn');
     const businessDate = document.getElementById('business_date');
     const shiftSelect = document.getElementById('shift');
     const reportRows = Array.from(document.querySelectorAll('[data-report-row]'));
@@ -13,6 +14,9 @@ document.addEventListener('DOMContentLoaded', function () {
     // Single Control Number elements
     const controlNumberInput = document.getElementById('control_number_input');
     const paperControlError = document.getElementById('paperControlError');
+    const actionConfirmationModal = document.getElementById('actionConfirmationModal');
+    const actionConfirmationMessage = document.getElementById('actionConfirmationMessage');
+    const actionConfirmationConfirm = document.getElementById('actionConfirmationConfirm');
 
     // Cards Container & Templates
     const receiptCardsContainer = document.getElementById('receiptCardsContainer');
@@ -26,6 +30,9 @@ document.addEventListener('DOMContentLoaded', function () {
     const summaryGrandTotal = document.getElementById('summaryGrandTotal');
 
     let validationToastTimer = null;
+    let pendingConfirmationForm = null;
+    let pendingConfirmationSubmitter = null;
+
     function showValidationToast(message) {
         let toast = document.getElementById('revenueValidationToast');
         if (!toast) {
@@ -57,7 +64,7 @@ document.addEventListener('DOMContentLoaded', function () {
             try {
                 const url = new URL(window.location.href);
                 let changed = false;
-                ['saved', 'created', 'submitted', 'checked', 'confirmed', 'returned', 'action_error', 'action_failed'].forEach(function (param) {
+                ['saved', 'created', 'submitted', 'manager_submitted', 'checked', 'completed', 'confirmed', 'returned', 'action_error', 'action_failed'].forEach(function (param) {
                     if (url.searchParams.has(param)) {
                         url.searchParams.delete(param);
                         changed = true;
@@ -69,6 +76,59 @@ document.addEventListener('DOMContentLoaded', function () {
             } catch (e) {}
         }
     }
+
+    function cancelActionConfirmation(restoreFocus) {
+        const submitter = pendingConfirmationSubmitter;
+        pendingConfirmationForm = null;
+        pendingConfirmationSubmitter = null;
+        closeModal(actionConfirmationModal);
+        if (restoreFocus && submitter?.isConnected) submitter.focus();
+    }
+
+    document.addEventListener('submit', function (event) {
+        const targetForm = event.target;
+        if (!(targetForm instanceof HTMLFormElement) || !targetForm.hasAttribute('data-confirm-message')) return;
+        if (targetForm.dataset.confirmationApproved === 'true') {
+            delete targetForm.dataset.confirmationApproved;
+            return;
+        }
+
+        event.preventDefault();
+        pendingConfirmationForm = targetForm;
+        pendingConfirmationSubmitter = event.submitter || null;
+        if (actionConfirmationMessage) {
+            actionConfirmationMessage.textContent = targetForm.dataset.confirmMessage || 'Continue with this action?';
+        }
+        openModal(actionConfirmationModal);
+        actionConfirmationModal?.querySelector('[data-action-confirm-cancel]')?.focus();
+    });
+
+    actionConfirmationConfirm?.addEventListener('click', function () {
+        const targetForm = pendingConfirmationForm;
+        const submitter = pendingConfirmationSubmitter;
+        pendingConfirmationForm = null;
+        pendingConfirmationSubmitter = null;
+        closeModal(actionConfirmationModal);
+        if (!targetForm) return;
+
+        targetForm.dataset.confirmationApproved = 'true';
+        if (typeof targetForm.requestSubmit === 'function') {
+            if (submitter?.form === targetForm) targetForm.requestSubmit(submitter);
+            else targetForm.requestSubmit();
+            window.setTimeout(function () {
+                delete targetForm.dataset.confirmationApproved;
+            }, 0);
+        } else {
+            delete targetForm.dataset.confirmationApproved;
+            targetForm.submit();
+        }
+    });
+
+    document.querySelectorAll('[data-action-confirm-cancel]').forEach(function (button) {
+        button.addEventListener('click', function () {
+            cancelActionConfirmation(true);
+        });
+    });
 
     document.querySelectorAll('[data-open-modal]').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -87,13 +147,22 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.modal').forEach(function (modal) {
         modal.addEventListener('click', function (event) {
-            if (event.target === modal && modal.id !== 'addCollectionModal') closeModal(modal);
+            if (event.target === modal && modal.id !== 'addCollectionModal') {
+                if (modal === actionConfirmationModal) cancelActionConfirmation(true);
+                else closeModal(modal);
+            }
         });
     });
 
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') {
-            document.querySelectorAll('.modal.show').forEach(closeModal);
+            if (actionConfirmationModal?.classList.contains('show')) {
+                cancelActionConfirmation(true);
+                return;
+            }
+            document.querySelectorAll('.modal.show').forEach(function (modal) {
+                closeModal(modal);
+            });
         }
     });
 
@@ -428,23 +497,23 @@ document.addEventListener('DOMContentLoaded', function () {
     function syncBulkCategoryControls(card, applySelectedMethod) {
         const select = card?.querySelector('.bulk-payment-method');
         if (!select) return;
-        const mixedMode = select.value === 'Mixed Payment';
+        const appliedMethod = card.dataset.appliedPaymentMethod || select.value;
+        const mixedMode = appliedMethod === 'Mixed Payment';
+        card.dataset.paymentMode = mixedMode ? 'mixed' : 'single';
+        const paymentHeading = card.querySelector('.payment-method-heading');
+        if (paymentHeading) paymentHeading.hidden = !mixedMode;
         card.querySelectorAll('.receipt-item-row').forEach(function (row) {
+            const paymentControl = row.querySelector('.category-payment-control');
             const methodSelect = row.querySelector('.category-payment-method');
             if (!methodSelect) return;
+            if (paymentControl) paymentControl.hidden = !mixedMode;
             methodSelect.disabled = !mixedMode;
             if (!mixedMode && applySelectedMethod) {
-                methodSelect.value = select.value;
+                methodSelect.value = appliedMethod;
                 row.dataset.mixedPaymentAllocation = 'false';
-                setSingleCategoryPayment(row, select.value);
+                setSingleCategoryPayment(row, appliedMethod);
             }
         });
-        if (applySelectedMethod) {
-            card.dataset.userEditedPayment = 'true';
-            updateReceiptCard(card);
-            updateBatchTotals();
-            updateSaveReportButton();
-        }
     }
 
     function inferBulkMethodFromRows(card) {
@@ -462,14 +531,46 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function bindBulkPaymentControl(card) {
         const select = card?.querySelector('.bulk-payment-method');
-        const applyButton = card?.querySelector('.btn-apply-payment-method');
-        if (!select || !applyButton || applyButton.dataset.bound === 'true') return;
-        applyButton.dataset.bound = 'true';
+        if (!select || select.dataset.bound === 'true') return;
+        select.dataset.bound = 'true';
         function applySelectedMethod() {
-            syncBulkCategoryControls(card, select.value !== 'Mixed Payment');
+            const previousMethod = card.dataset.appliedPaymentMethod || select.value;
+            const selectedMethod = select.value;
+            const rows = card.querySelectorAll('.receipt-item-row');
+
+            if (previousMethod === 'Mixed Payment' && selectedMethod !== 'Mixed Payment') {
+                rows.forEach(function (row) {
+                    const methodSelect = row.querySelector('.category-payment-method');
+                    if (methodSelect && categoryPaymentMethods.includes(methodSelect.value)) {
+                        row.dataset.lastMixedPaymentMethod = methodSelect.value;
+                    }
+                });
+            }
+
+            card.dataset.appliedPaymentMethod = selectedMethod;
+            if (selectedMethod === 'Mixed Payment') {
+                rows.forEach(function (row) {
+                    const methodSelect = row.querySelector('.category-payment-method');
+                    if (!methodSelect) return;
+                    const restoredMethod = row.dataset.lastMixedPaymentMethod;
+                    const method = categoryPaymentMethods.includes(restoredMethod)
+                        ? restoredMethod
+                        : (categoryPaymentMethods.includes(methodSelect.value) ? methodSelect.value : 'Cash');
+                    methodSelect.value = method;
+                    row.dataset.mixedPaymentAllocation = 'false';
+                    setSingleCategoryPayment(row, method);
+                });
+                syncBulkCategoryControls(card, false);
+            } else {
+                syncBulkCategoryControls(card, true);
+            }
+            card.dataset.userEditedPayment = 'true';
+            updateReceiptCard(card);
+            updateBatchTotals();
+            updateSaveReportButton();
         }
         select.addEventListener('change', applySelectedMethod);
-        applyButton.addEventListener('click', applySelectedMethod);
+        card.dataset.appliedPaymentMethod = select.value;
         syncBulkCategoryControls(card, false);
     }
 
@@ -632,10 +733,17 @@ document.addEventListener('DOMContentLoaded', function () {
             addCatBtn.addEventListener('click', function () {
                 const itemsList = cardClone.querySelector('.receipt-items-list');
                 const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
-                const newRow = createCategoryRow(recIndex, nextItemIdx, null, cardClone.querySelector('.bulk-payment-method')?.value || 'Cash');
+                const newRow = createCategoryRow(
+                    recIndex,
+                    nextItemIdx,
+                    null,
+                    cardClone.querySelector('.bulk-payment-method')?.value
+                        || cardClone.dataset.appliedPaymentMethod
+                        || 'Cash'
+                );
                 if (newRow) {
                     itemsList.appendChild(newRow);
-                    syncBulkCategoryControls(cardClone, cardClone.querySelector('.bulk-payment-method')?.value !== 'Mixed Payment');
+                    syncBulkCategoryControls(cardClone, false);
                     newRow.querySelector('.category-select')?.focus();
                     updateReceiptCard(cardClone);
                     updateBatchTotals();
@@ -662,7 +770,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         const bulkSelect = cardClone.querySelector('.bulk-payment-method');
         if (bulkSelect) {
-            bulkSelect.value = inferBulkMethodFromRows(cardClone);
+            const inferredMethod = inferBulkMethodFromRows(cardClone);
+            bulkSelect.value = inferredMethod;
+            cardClone.dataset.appliedPaymentMethod = inferredMethod;
             syncBulkCategoryControls(cardClone, false);
         }
 
@@ -875,61 +985,10 @@ document.addEventListener('DOMContentLoaded', function () {
             invalid = true;
         }
         if (!businessDate?.value) invalid = true;
+        if (!(shiftSelect?.value || form.querySelector('input[name="shift"]')?.value)) invalid = true;
 
         const cards = receiptCardsContainer?.querySelectorAll('.receipt-card') || [];
         if (cards.length !== 1) invalid = true;
-
-        for (const card of cards) {
-            const itemRows = card.querySelectorAll('.receipt-item-row');
-            for (const row of itemRows) {
-                const amountInput = row.querySelector('.category-amount-input');
-                const isEmpty = !amountInput || amountInput.value.trim() === '';
-                const hasCategory = !!row.querySelector('.category-select')?.value;
-                const shouldShowError = isEmpty && (hasCategory || amountInput?.dataset.amountTouched === 'true');
-                const hint = row.querySelector('.amount-validation-note');
-                const amountWrap = amountInput?.closest('.currency-input-prefix');
-                if (hint) hint.hidden = !shouldShowError;
-                amountWrap?.classList.toggle('amount-input-invalid', shouldShowError);
-                if (shouldShowError) amountInput?.setAttribute('aria-invalid', 'true');
-                else amountInput?.removeAttribute('aria-invalid');
-            }
-
-            const subtotal = calculateCardSubtotal(card);
-
-            if (subtotal < 0) {
-                invalid = true;
-                break;
-            }
-            if (itemRows.length === 0) {
-                invalid = true;
-                break;
-            }
-            for (const row of itemRows) {
-                const cat = row.querySelector('.category-select')?.value || '';
-                const amt = parseAmount(row.querySelector('.category-amount-input')?.value);
-                const amountInput = row.querySelector('.category-amount-input');
-                const amountIsEmpty = !amountInput || amountInput.value.trim() === '';
-                if (!cat || amountIsEmpty || amt < 0) {
-                    invalid = true;
-                    break;
-                }
-                if (cat === 'Others') {
-                    const desc = row.querySelector('.item-other-description')?.value.trim() || '';
-                    if (!desc) {
-                        invalid = true;
-                        break;
-                    }
-                }
-                const allocationTotal = ['Cash', 'Card', 'Online'].reduce(function (sum, method) {
-                    return sum + parseAmount(row.querySelector('[data-category-payment="' + method + '"]')?.value);
-                }, 0);
-                if (Math.abs(Math.round(allocationTotal * 100) / 100 - amt) > 0.009) {
-                    invalid = true;
-                    break;
-                }
-            }
-            if (invalid) break;
-        }
 
         saveReportButton.disabled = invalid;
     }
@@ -1062,6 +1121,24 @@ document.addEventListener('DOMContentLoaded', function () {
         openModal(addModal);
     });
 
+    returnShiftDetailsButton?.addEventListener('click', function () {
+        const reportId = this.dataset.returnShiftDetails;
+        const shiftDetailsModal = document.getElementById('shiftModal_' + reportId);
+        if (!shiftDetailsModal) {
+            window.history.back();
+            return;
+        }
+
+        const url = new URL(window.location.href);
+        ['collection_id', 'edit', 'add'].forEach(function (param) {
+            url.searchParams.delete(param);
+        });
+        url.hash = '';
+        window.history.replaceState({}, document.title, url.toString());
+        closeModal(addModal);
+        openModal(shiftDetailsModal);
+    });
+
     function initExistingCards() {
         if (!receiptCardsContainer) return;
         const cards = receiptCardsContainer.querySelectorAll('.receipt-card');
@@ -1073,10 +1150,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 addCatBtn?.addEventListener('click', function () {
                     const itemsList = card.querySelector('.receipt-items-list');
                     const nextItemIdx = itemsList.querySelectorAll('.receipt-item-row').length;
-                    const newRow = createCategoryRow(recIdx, nextItemIdx, null, card.querySelector('.bulk-payment-method')?.value || 'Cash');
+                    const newRow = createCategoryRow(
+                        recIdx,
+                        nextItemIdx,
+                        null,
+                        card.querySelector('.bulk-payment-method')?.value
+                            || card.dataset.appliedPaymentMethod
+                            || 'Cash'
+                    );
                     if (newRow) {
                         itemsList.appendChild(newRow);
-                        syncBulkCategoryControls(card, card.querySelector('.bulk-payment-method')?.value !== 'Mixed Payment');
+                        syncBulkCategoryControls(card, false);
                         newRow.querySelector('.category-select')?.focus();
                         updateReceiptCard(card);
                         updateBatchTotals();
@@ -1148,7 +1232,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
 
                 const bulkSelect = card.querySelector('.bulk-payment-method');
-                if (bulkSelect) bulkSelect.value = inferBulkMethodFromRows(card);
+                if (bulkSelect) {
+                    const inferredMethod = inferBulkMethodFromRows(card);
+                    bulkSelect.value = inferredMethod;
+                    card.dataset.appliedPaymentMethod = inferredMethod;
+                }
                 syncBulkCategoryControls(card, false);
 
                 updateReceiptCard(card);
@@ -1180,6 +1268,7 @@ document.addEventListener('DOMContentLoaded', function () {
     businessDate?.addEventListener('change', function () {
         syncReceiptCards();
     });
+    shiftSelect?.addEventListener('change', updateSaveReportButton);
     syncReceiptCards();
 
     // Clickable shift rows and shift modal triggers
@@ -2450,22 +2539,21 @@ document.addEventListener('DOMContentLoaded', function () {
         loadReceiptSelectionData();
     }
 
-    // Success modal timing: comfortable 5s duration with gentle fade-out
+    // Brief success feedback with a smooth fade-out.
     if (successModal && successModal.classList.contains('show')) {
         let dismissed = false;
+        const fadeDuration = Number(successModal.dataset.dismissFadeMs || 300);
+        successModal.style.setProperty('--feedback-dismiss-duration', fadeDuration + 'ms');
+
         function dismissFeedbackModal() {
             if (dismissed) return;
             dismissed = true;
             successModal.classList.add('is-dismissing');
             setTimeout(function () {
                 closeModal(successModal);
-            }, 600);
+            }, fadeDuration);
         }
-        const autoDismissTimer = setTimeout(dismissFeedbackModal, 7000);
-        successModal.querySelector('[data-close-modal], .btn-primary')?.addEventListener('click', function () {
-            clearTimeout(autoDismissTimer);
-            dismissFeedbackModal();
-        });
+        setTimeout(dismissFeedbackModal, Number(successModal.dataset.autoDismissMs || 300));
     }
 
     function escapeHtml(value) {

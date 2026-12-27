@@ -145,8 +145,10 @@
     line-height: 1.5 !important;
 }
 
-.main-content table thead th {
+table thead th,
+table thead th.numeric {
     font-weight: 700;
+    text-align: center !important;
 }
 
 /* Polished White Shared Top Header - Sticky immovable top bar */

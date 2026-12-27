@@ -13,11 +13,83 @@ function auth_is_it_super_admin(PDO $pdo, ?array $user = null): bool
 }
 
 /**
- * Check whether a role has a specific permission
- * for a module in the accounting system.
- *
- * Example:
- * userCan($pdo, $roleId, 'Inventory', 'stock_in');
+ * Resolve an account's role grants or explicit per-user allowlist.
+ * An empty custom allowlist is distinct from inheriting role grants.
+ */
+function auth_effective_permissions(PDO $pdo, array $user): array
+{
+    $userId = (int)($user['id'] ?? $user['user_id'] ?? 0);
+    $roleId = (int)($user['role_id'] ?? 0);
+    if ($userId <= 0 || $roleId <= 0) {
+        return [];
+    }
+
+    $modeQuery = $pdo->prepare('SELECT mode FROM app_user_permission_modes WHERE user_id = ? LIMIT 1');
+    $modeQuery->execute([$userId]);
+    $mode = $modeQuery->fetchColumn();
+    if ($mode === false) {
+        $legacyOverride = $pdo->prepare('SELECT 1 FROM app_user_permissions WHERE user_id = ? LIMIT 1');
+        $legacyOverride->execute([$userId]);
+        $mode = $legacyOverride->fetchColumn() === false ? 'inherit' : 'custom';
+    }
+
+    if ($mode === 'custom') {
+        $query = $pdo->prepare('SELECT module_name, permission_name FROM app_user_permissions WHERE user_id = ?');
+        $query->execute([$userId]);
+    } else {
+        $query = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+        $query->execute([$roleId]);
+    }
+
+    $permissions = [];
+    foreach ($query->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+        $permissions[(string)$grant['module_name']][(string)$grant['permission_name']] = true;
+    }
+
+    $roleName = (string)($user['role'] ?? $user['role_name'] ?? '');
+    $isDesignatedSuperAdmin = auth_user_is_designated_it_super_admin($pdo, $user);
+    if (strcasecmp($roleName, 'Manager') === 0) {
+        unset($permissions['User Accounts']['delete'], $permissions['User Accounts']['deactivate']);
+    }
+
+    if (!$isDesignatedSuperAdmin) {
+        foreach ($permissions as &$modulePermissions) {
+            unset($modulePermissions['manage_mappings']);
+        }
+        unset($modulePermissions);
+        foreach ([
+            'IT Maintenance & Recovery Center',
+            'System Diagnostics',
+            'Database Backup & Restore',
+        ] as $technicalModule) {
+            unset($permissions[$technicalModule]);
+        }
+        foreach ([
+            'manage_maintenance',
+            'manage_security_pin_recovery',
+            'manage_backup_retention',
+            'manage_backup_storage',
+            'view_system_diagnostics',
+            'view_error_logs',
+        ] as $technicalPermission) {
+            foreach ($permissions as &$modulePermissions) {
+                unset($modulePermissions[$technicalPermission]);
+            }
+            unset($modulePermissions);
+        }
+    }
+
+    return $permissions;
+}
+
+function auth_user_has_permission(PDO $pdo, array $user, string $moduleName, string $permissionName): bool
+{
+    $permissions = auth_effective_permissions($pdo, $user);
+    return !empty($permissions[$moduleName][$permissionName]);
+}
+
+/**
+ * Compatibility wrapper for existing callers that check the current account's role ID.
  */
 function userCan(
     PDO $pdo,
@@ -26,89 +98,10 @@ function userCan(
     string $permissionName
 ): bool {
     $user = auth_current_user($pdo);
-    if ($roleId <= 0 || $user === null || (int)$user['role_id'] !== $roleId) {
-        return false;
-    }
-
-    if (strcasecmp($moduleName, 'General Ledger') === 0 && strcasecmp($permissionName, 'manage_mappings') === 0) {
-        return auth_is_it_super_admin($pdo, $user);
-    }
-
-    if (auth_is_it_super_admin($pdo, $user)) {
-        return true;
-    }
-
-    if (strcasecmp((string)$user['role'], 'Admin') === 0) {
-        $technicalModules = [
-            'IT Maintenance & Recovery Center',
-            'System Diagnostics',
-            'Database Backup & Restore',
-        ];
-        $technicalPermissions = [
-            'manage_maintenance',
-            'manage_security_pin_recovery',
-            'manage_backup_retention',
-            'manage_backup_storage',
-            'view_system_diagnostics',
-            'view_error_logs',
-        ];
-        if (
-            in_array($moduleName, $technicalModules, true)
-            || in_array($permissionName, $technicalPermissions, true)
-        ) {
-            return false;
-        }
-        return true;
-    }
-
-    try {
-        $overrideCheck = $pdo->prepare("
-            SELECT 1
-            FROM app_user_permissions
-            WHERE user_id = :user_id
-              AND module_name = :module_name
-              AND permission_name = :permission_name
-            LIMIT 1
-        ");
-        $overrideCheck->execute([
-            'user_id' => (int)$user['id'],
-            'module_name' => $moduleName,
-            'permission_name' => $permissionName,
-        ]);
-        if ($overrideCheck->fetchColumn() !== false) {
-            return true;
-        }
-
-        // Per-user rows form an allowlist for that account, not just one module.
-        $overrideExists = $pdo->prepare("
-            SELECT 1 FROM app_user_permissions WHERE user_id = :user_id LIMIT 1
-        ");
-        $overrideExists->execute(['user_id' => (int)$user['id']]);
-        if ($overrideExists->fetchColumn() !== false) {
-            return false;
-        }
-    } catch (Throwable) {
-        // Preserve role permissions if the optional override table is unavailable.
-    }
-
-    $sql = "
-        SELECT 1
-        FROM app_role_permissions
-        WHERE role_id = :role_id
-          AND module_name = :module_name
-          AND permission_name = :permission_name
-        LIMIT 1
-    ";
-
-    $stmt = $pdo->prepare($sql);
-
-    $stmt->execute([
-        'role_id' => $roleId,
-        'module_name' => $moduleName,
-        'permission_name' => $permissionName,
-    ]);
-
-    return $stmt->fetchColumn() !== false;
+    return $roleId > 0
+        && $user !== null
+        && (int)$user['role_id'] === $roleId
+        && auth_user_has_permission($pdo, $user, $moduleName, $permissionName);
 }
 
 /**
@@ -244,6 +237,11 @@ function auth_default_landing_page(PDO $pdo): ?string
         ['Purchase & Payables', 'view', 'purchases.php'],
         ['Inventory', 'view', 'inventory.php'],
         ['Expenses', 'view', 'expenses.php'],
+        ['General Ledger', 'view', 'general_ledger.php'],
+        ['Chart of Accounts', 'view', 'general_ledger.php?tab=chart-of-accounts'],
+        ['Financial Reports', 'view', 'general_ledger.php?tab=financial-reports'],
+        ['User Accounts', 'view', 'settings.php'],
+        ['Settings', 'view', 'settings.php'],
     ];
 
     foreach ($destinations as [$module, $permission, $path]) {

@@ -7,12 +7,12 @@ require_once __DIR__ . '/../app/general_ledger.php';
 require_once __DIR__ . '/../app/pagination.php';
 
 $user = auth_require_login($pdo);
-$isAdmin = auth_is_business_or_designated_it_admin($pdo, $user);
 
 $canPostGL = auth_user_can($pdo, 'General Ledger', 'post');
 $canReverseGL = auth_user_can($pdo, 'General Ledger', 'reverse');
 $canExportGL = auth_user_can($pdo, 'General Ledger', 'export');
-$canManageMappings = auth_is_it_super_admin($pdo, $user);
+$canManageMappings = auth_is_it_super_admin($pdo, $user)
+    && auth_user_can($pdo, 'General Ledger', 'manage_mappings');
 $canAddGL = auth_user_can($pdo, 'General Ledger', 'add');
 
 $canViewGL = auth_user_can($pdo, 'General Ledger', 'view');
@@ -77,10 +77,6 @@ try {
         if ($action === 'save_mapping' && !$canManageMappings) {
             auth_deny_access($pdo, 'Access denied. Posting Mappings is restricted to the IT Super Admin.');
         }
-        if (in_array($action, ['post_source', 'reverse', 'save_mapping', 'add_account', 'edit_account'], true) && !$isAdmin) {
-            auth_deny_access($pdo, 'Only an Administrator may modify accounting configuration or post/reverse journal entries.');
-        }
-
         if ($action === 'create_manual_entry') {
             auth_require_permission($pdo, 'General Ledger', 'add');
             $entryType = trim((string)($_POST['entry_type'] ?? ''));
@@ -370,10 +366,19 @@ try {
 // ---------------------------------------------------------
 // General Ledger Data Query
 // ---------------------------------------------------------
-$from = trim((string)($_GET['from'] ?? ''));
-$to = trim((string)($_GET['to'] ?? ''));
-$status = trim((string)($_GET['status'] ?? ''));
-$accountId = filter_var($_GET['account_id'] ?? '', FILTER_VALIDATE_INT) ?: 0;
+$glMonth = trim((string)($_GET['gl_month'] ?? ''));
+$glYear = trim((string)($_GET['gl_year'] ?? ''));
+$glMonth = preg_match('/^(0[1-9]|1[0-2])$/', $glMonth) ? $glMonth : '';
+$glYear = preg_match('/^\d{4}$/', $glYear) && (int)$glYear >= 1000 ? $glYear : '';
+$from = '';
+$to = '';
+if ($glYear !== '' && $glMonth !== '') {
+    $from = $glYear . '-' . $glMonth . '-01';
+    $to = (new DateTimeImmutable($from))->modify('last day of this month')->format('Y-m-d');
+} elseif ($glYear !== '') {
+    $from = $glYear . '-01-01';
+    $to = $glYear . '-12-31';
+}
 $search = trim((string)($_GET['search'] ?? ''));
 
 $whereGL = [];
@@ -395,8 +400,7 @@ $whereGL[] = "NOT EXISTS (
 )";
 if ($from !== '') { $whereGL[] = 'je.entry_date >= :from_date'; $paramsGL[':from_date'] = $from; }
 if ($to !== '') { $whereGL[] = 'je.entry_date <= :to_date'; $paramsGL[':to_date'] = $to; }
-if (in_array($status, ['Draft', 'Posted'], true)) { $whereGL[] = 'je.status = :status'; $paramsGL[':status'] = $status; }
-if ($accountId > 0) { $whereGL[] = 'EXISTS (SELECT 1 FROM journal_entry_lines fil WHERE fil.journal_entry_id=je.id AND fil.account_id=:account_id)'; $paramsGL[':account_id'] = $accountId; }
+if ($glYear === '' && $glMonth !== '') { $whereGL[] = 'MONTH(je.entry_date) = :month'; $paramsGL[':month'] = (int)$glMonth; }
 if ($search !== '') {
     $whereGL[] = '(je.entry_number LIKE :search_entry OR je.description LIKE :search_description OR je.source_module LIKE :search_module OR je.source_key LIKE :search_source)';
     $like = '%' . $search . '%';
@@ -1244,11 +1248,22 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 <p class="page-description">General ledger traceability, chart of accounts, and financial statements based on posted accounting activity.</p>
             </div>
             <div class="header-actions" id="accountingHeaderActions">
-                <?php if ($canExportGL || $canExportCOA || $canExportReports): ?>
-                    <a class="btn btn-secondary" id="exportCsvBtn" href="?export=gl_csv">Export CSV</a>
-                <?php endif; ?>
-                <?php if ($canViewGL || $canViewCOA || $canViewReports): ?>
-                    <button type="button" class="btn btn-secondary" id="btnGlPrint">Print</button>
+                <?php if ($canExportGL || $canExportCOA || $canExportReports || $canViewGL || $canViewCOA || $canViewReports): ?>
+                    <div class="report-export-menu-wrap accounting-export-menu-wrap">
+                        <button type="button" class="report-export-toggle" id="accountingExportToggle" aria-label="Export accounting report" aria-haspopup="menu" aria-controls="accountingExportMenu" aria-expanded="false">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+                            </svg>
+                        </button>
+                        <div class="report-export-menu" id="accountingExportMenu" role="menu" aria-label="Accounting report export options" hidden>
+                            <?php if ($canViewGL || $canViewCOA || $canViewReports): ?>
+                                <button type="button" id="btnGlPrint" role="menuitem">Export PDF</button>
+                            <?php endif; ?>
+                            <?php if ($canExportGL || $canExportCOA || $canExportReports): ?>
+                                <a id="exportCsvBtn" role="menuitem" href="?export=gl_csv" <?= (($currentTab === 'general-ledger' && !$canExportGL) || ($currentTab === 'chart-of-accounts' && !$canExportCOA) || ($currentTab === 'financial-reports' && !$canExportReports)) ? 'hidden' : '' ?>>Export CSV</a>
+                            <?php endif; ?>
+                        </div>
+                    </div>
                 <?php endif; ?>
                 <?php if ($canAddCOA): ?>
                     <button type="button" class="btn btn-primary" id="openAddAccountBtn" style="display: none;">+ Add Account</button>
@@ -1405,34 +1420,20 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
             <!-- General Ledger Filter Section -->
             <section class="accounting-filter">
-                <form method="get" class="accounting-filter-form">
+                <form method="get" class="accounting-filter-form gl-filter-form" id="glFilters">
                     <input type="hidden" name="tab" value="general-ledger">
                     <label>
-                        Start date
-                        <input type="date" name="from" value="<?= gl_h($from) ?>">
-                    </label>
-                    <label>
-                        End date
-                        <input type="date" name="to" value="<?= gl_h($to) ?>">
-                    </label>
-                    <label>
-                        Status
-                        <select name="status">
-                            <option value="">All statuses</option>
-                            <option value="Draft" <?= $status === 'Draft' ? 'selected' : '' ?>>Draft</option>
-                            <option value="Posted" <?= $status === 'Posted' ? 'selected' : '' ?>>Posted</option>
+                        Month
+                        <select name="gl_month">
+                            <option value="">All months</option>
+                            <?php for ($monthNumber = 1; $monthNumber <= 12; $monthNumber++): $monthOption = sprintf('%02d', $monthNumber); ?>
+                                <option value="<?= $monthOption ?>" <?= $glMonth === $monthOption ? 'selected' : '' ?>><?= date('F', mktime(0, 0, 0, $monthNumber, 1)) ?></option>
+                            <?php endfor; ?>
                         </select>
                     </label>
                     <label>
-                        Account
-                        <select name="account_id">
-                            <option value="">All accounts</option>
-                            <?php foreach ($accounts as $account): ?>
-                                <option value="<?= $account['id'] ?>" <?= (int)$accountId === (int)$account['id'] ? 'selected' : '' ?>>
-                                    <?= gl_h($account['account_code'] . ' · ' . $account['account_name']) ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
+                        Year
+                        <input type="number" name="gl_year" min="1000" max="9999" step="1" inputmode="numeric" value="<?= gl_h($glYear) ?>" placeholder="All years">
                     </label>
                     <label class="accounting-search">
                         Search
@@ -1442,7 +1443,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <?php if ($perPageChoiceGL !== '25'): ?>
                             <input type="hidden" name="per_page" value="<?= gl_h($perPageChoiceGL) ?>">
                         <?php endif; ?>
-                        <button class="btn btn-primary" type="submit">Apply filters</button>
                         <a class="btn btn-secondary" href="general_ledger.php?tab=general-ledger">Reset</a>
                     </div>
                 </form>
@@ -1609,10 +1609,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
                     <form method="GET" action="general_ledger.php#journal-entries-section" class="pagination-size-form">
                         <input type="hidden" name="tab" value="general-ledger">
-                        <?php if ($from !== ''): ?><input type="hidden" name="from" value="<?= gl_h($from) ?>"><?php endif; ?>
-                        <?php if ($to !== ''): ?><input type="hidden" name="to" value="<?= gl_h($to) ?>"><?php endif; ?>
-                        <?php if ($status !== ''): ?><input type="hidden" name="status" value="<?= gl_h($status) ?>"><?php endif; ?>
-                        <?php if ($accountId > 0): ?><input type="hidden" name="account_id" value="<?= (int)$accountId ?>"><?php endif; ?>
+                        <?php if ($glMonth !== ''): ?><input type="hidden" name="gl_month" value="<?= gl_h($glMonth) ?>"><?php endif; ?>
+                        <?php if ($glYear !== ''): ?><input type="hidden" name="gl_year" value="<?= gl_h($glYear) ?>"><?php endif; ?>
                         <?php if ($search !== ''): ?><input type="hidden" name="search" value="<?= gl_h($search) ?>"><?php endif; ?>
                         <input type="hidden" name="page" value="1">
                         <label for="glPerPage">Entries per page</label>
@@ -1662,7 +1660,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <label>
                         Status
                         <select name="coa_active">
-                            <option value="">All statuses</option>
+                            <option value="">All Status</option>
                             <option value="active" <?= $activeCOA === 'active' ? 'selected' : '' ?>>Active</option>
                             <option value="inactive" <?= $activeCOA === 'inactive' ? 'selected' : '' ?>>Inactive</option>
                         </select>
@@ -2208,6 +2206,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <div class="modal-header">
             <div class="journal-modal-title-group">
                 <h2 id="journalLinesTitle" class="journal-modal-title">Journal Entry Details</h2>
+                <p class="journal-modal-subtitle">Review the entry summary and its account lines.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
@@ -2586,10 +2585,18 @@ window.accountingReportConfig = {
     gl: {
         from: <?= json_encode($from) ?>,
         to: <?= json_encode($to) ?>,
-        periodText: <?= json_encode(pi_date($from) . ' — ' . pi_date($to)) ?>
+        periodText: <?= json_encode($from !== '' ? pi_date($from) . ' — ' . pi_date($to) : 'All dates') ?>
     },
     coa: {
         asOf: <?= json_encode(date('m-d-Y')) ?>
+    },
+    permissions: {
+        exportGl: <?= json_encode((bool)$canExportGL) ?>,
+        exportCoa: <?= json_encode((bool)$canExportCOA) ?>,
+        exportReports: <?= json_encode((bool)$canExportReports) ?>,
+        viewGl: <?= json_encode((bool)$canViewGL) ?>,
+        viewCoa: <?= json_encode((bool)$canViewCOA) ?>,
+        viewReports: <?= json_encode((bool)$canViewReports) ?>
     }
 };
 </script>
@@ -2605,9 +2612,14 @@ window.accountingReportConfig = {
     const buttons = slider ? slider.querySelectorAll('.accounting-slider-btn') : [];
     const panes = document.querySelectorAll('.accounting-pane');
     const exportCsvBtn = document.getElementById('exportCsvBtn');
+    const accountingExportWrap = document.querySelector('.accounting-export-menu-wrap');
+    const accountingExportToggle = document.getElementById('accountingExportToggle');
+    const accountingExportMenu = document.getElementById('accountingExportMenu');
+    const pdfMenuItem = document.getElementById('btnGlPrint');
     const openAddAccountBtn = document.getElementById('openAddAccountBtn');
     const printActiveTab = document.getElementById('printActiveTab');
     const reportFilterForm = document.getElementById('frReportFilters');
+    const glFilterForm = document.getElementById('glFilters');
     let selectedTab = <?= json_encode($currentTab) ?>;
 
     function updateFinancialReportExport() {
@@ -2617,6 +2629,56 @@ window.accountingReportConfig = {
         params.set('export', 'fr_csv');
         exportCsvBtn.href = '?' + params.toString();
     }
+
+    function updateAccountingExports(targetTab) {
+        const permissions = window.accountingReportConfig?.permissions || {};
+        const exportKey = targetTab === 'chart-of-accounts' ? 'exportCoa' :
+                         (targetTab === 'financial-reports' ? 'exportReports' : 'exportGl');
+        const viewKey = targetTab === 'chart-of-accounts' ? 'viewCoa' :
+                       (targetTab === 'financial-reports' ? 'viewReports' : 'viewGl');
+        if (exportCsvBtn) {
+            exportCsvBtn.hidden = !permissions[exportKey];
+            if (targetTab === 'general-ledger' && glFilterForm) {
+                const params = new URLSearchParams(new FormData(glFilterForm));
+                params.set('tab', targetTab);
+                params.set('export', 'gl_csv');
+                exportCsvBtn.href = '?' + params.toString();
+            } else if (targetTab === 'chart-of-accounts') {
+                exportCsvBtn.href = '?tab=chart-of-accounts&export=coa_csv';
+            } else if (targetTab === 'financial-reports') {
+                updateFinancialReportExport();
+            }
+        }
+        if (pdfMenuItem) pdfMenuItem.hidden = !permissions[viewKey];
+        if (accountingExportWrap) {
+            accountingExportWrap.hidden = !(permissions[exportKey] || permissions[viewKey]);
+        }
+    }
+
+    accountingExportToggle?.addEventListener('click', () => {
+        const isExpanded = accountingExportToggle.getAttribute('aria-expanded') === 'true';
+        accountingExportToggle.setAttribute('aria-expanded', isExpanded ? 'false' : 'true');
+        if (accountingExportMenu) accountingExportMenu.hidden = isExpanded;
+    });
+    accountingExportMenu?.addEventListener('click', (event) => {
+        if (event.target.closest('[role="menuitem"]')) {
+            accountingExportMenu.hidden = true;
+            accountingExportToggle?.setAttribute('aria-expanded', 'false');
+        }
+    });
+    document.addEventListener('click', (event) => {
+        if (accountingExportWrap && !accountingExportWrap.contains(event.target)) {
+            if (accountingExportMenu) accountingExportMenu.hidden = true;
+            accountingExportToggle?.setAttribute('aria-expanded', 'false');
+        }
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && accountingExportMenu && !accountingExportMenu.hidden) {
+            accountingExportMenu.hidden = true;
+            accountingExportToggle?.setAttribute('aria-expanded', 'false');
+            accountingExportToggle?.focus();
+        }
+    });
 
     function selectedFinancialReportTitle() {
         const reportSelect = reportFilterForm?.querySelector('[name="report_type"]');
@@ -2646,10 +2708,9 @@ window.accountingReportConfig = {
         });
 
         if (exportCsvBtn) {
-            exportCsvBtn.href = targetTab === 'chart-of-accounts' ? '?export=coa_csv' :
-                               (targetTab === 'financial-reports' ? '?export=fr_csv' : '?export=gl_csv');
             if (targetTab === 'financial-reports') updateFinancialReportExport();
         }
+        updateAccountingExports(targetTab);
 
         if (openAddAccountBtn) {
             openAddAccountBtn.style.display = (targetTab === 'chart-of-accounts') ? 'inline-flex' : 'none';
@@ -2683,6 +2744,16 @@ window.accountingReportConfig = {
     } else {
         switchTab(selectedTab);
     }
+
+    glFilterForm?.addEventListener('change', (event) => {
+        if (event.target.matches('[name="gl_month"], [name="gl_year"]')) glFilterForm.requestSubmit();
+    });
+    const glSearchInput = glFilterForm?.querySelector('[name="search"]');
+    let glSearchTimer;
+    glSearchInput?.addEventListener('input', () => {
+        clearTimeout(glSearchTimer);
+        glSearchTimer = setTimeout(() => glFilterForm.requestSubmit(), 350);
+    });
     window.addEventListener('resize', () => {
         const cur = slider ? slider.querySelector('.accounting-slider-btn.active') : null;
         if (cur) updatePill(cur);

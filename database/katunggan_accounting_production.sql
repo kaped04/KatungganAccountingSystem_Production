@@ -59,7 +59,7 @@ CREATE TABLE `app_roles` (
 CREATE TABLE `app_role_permissions` (
   `role_id` int(10) unsigned NOT NULL,
   `module_name` varchar(80) NOT NULL,
-  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password') NOT NULL,
+  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','manage_catalog','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
   PRIMARY KEY (`role_id`,`module_name`,`permission_name`),
   CONSTRAINT `fk_app_permissions_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -73,6 +73,19 @@ CREATE TABLE `app_user_permissions` (
   PRIMARY KEY (`user_id`,`module_name`,`permission_name`),
   KEY `idx_user_permissions_module` (`module_name`,`permission_name`),
   CONSTRAINT `fk_app_user_permissions_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Table: app_user_permission_modes
+
+CREATE TABLE `app_user_permission_modes` (
+  `user_id` int(10) unsigned NOT NULL,
+  `mode` enum('inherit','custom') NOT NULL DEFAULT 'inherit',
+  `updated_by` int(10) unsigned DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`user_id`),
+  KEY `idx_user_permission_modes_updated_by` (`updated_by`),
+  CONSTRAINT `fk_user_permission_modes_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_user_permission_modes_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- Table: app_security_settings
@@ -211,16 +224,24 @@ CREATE TABLE `daily_sales_reports` (
   `business_date` date NOT NULL,
   `shift` enum('Opening','Closing') NOT NULL,
   `prepared_by` varchar(100) DEFAULT NULL,
+  `created_by_user_id` int(10) unsigned DEFAULT NULL,
+  `submitted_at` datetime DEFAULT NULL,
   `checked_by` varchar(100) DEFAULT NULL,
+  `verified_by_user_id` int(10) unsigned DEFAULT NULL,
+  `verified_at` datetime DEFAULT NULL,
   `cash_received_by` varchar(100) DEFAULT NULL,
   `cash_received_at` datetime DEFAULT NULL,
   `cash_handover_amount` decimal(12,2) DEFAULT NULL,
   `remarks` text DEFAULT NULL,
-  `status` enum('Open','Submitted','Checked','Cash Received') NOT NULL DEFAULT 'Open',
+  `status` enum('Open','Submitted','Checked','Returned for Correction') NOT NULL DEFAULT 'Open',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
-  KEY `idx_business_date_shift` (`business_date`,`shift`)
+  KEY `idx_business_date_shift` (`business_date`,`shift`),
+  KEY `idx_daily_sales_created_by` (`created_by_user_id`),
+  KEY `idx_daily_sales_verified_by` (`verified_by_user_id`),
+  CONSTRAINT `fk_daily_sales_created_by` FOREIGN KEY (`created_by_user_id`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT `fk_daily_sales_verified_by` FOREIGN KEY (`verified_by_user_id`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- Table: database_backups
@@ -737,13 +758,16 @@ USE `katunggan_accounting_production`;
 SET FOREIGN_KEY_CHECKS = 0;
 
 -- -----------------------------------------------------------------------------
--- SECTION 1: SYSTEM ROLES (4 Core Roles)
+-- SECTION 1: CORE AND STAFF-SPECIFIC ROLES
 -- -----------------------------------------------------------------------------
 INSERT INTO `app_roles` (`id`, `name`, `is_system`) VALUES
 (1, 'Admin', 1),
 (2, 'Manager', 1),
 (3, 'Staff', 1),
-(4, 'Accounting', 1)
+(4, 'Accounting', 1),
+(5, 'Receptionist', 0),
+(6, 'Encoder', 0),
+(7, 'Pantry', 0)
 ON DUPLICATE KEY UPDATE `is_system` = VALUES(`is_system`);
 
 -- -----------------------------------------------------------------------------
@@ -930,6 +954,7 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (1, 'Inventory', 'stock_in'),
 (1, 'Inventory', 'stock_out'),
 (1, 'Inventory', 'receive_delivery'),
+(1, 'Inventory', 'manage_catalog'),
 (1, 'Inventory', 'manage_users'),
 (1, 'Inventory', 'manage_permissions'),
 (1, 'Inventory', 'manage_accounts'),
@@ -999,8 +1024,13 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (1, 'User Accounts', 'adjust_stock'),
 (1, 'User Accounts', 'view_audit_log'),
 (2, 'Collections & Revenue', 'view'),
+(2, 'Collections & Revenue', 'add'),
+(2, 'Collections & Revenue', 'edit'),
 (2, 'Collections & Revenue', 'approve_refund'),
 (2, 'Daily Sales / Shift Summary', 'view'),
+(2, 'Daily Sales / Shift Summary', 'add'),
+(2, 'Daily Sales / Shift Summary', 'edit'),
+(2, 'Daily Sales / Shift Summary', 'submit'),
 (2, 'Daily Sales / Shift Summary', 'check'),
 (2, 'Daily Sales / Shift Summary', 'return'),
 (2, 'Dashboard', 'view'),
@@ -1015,6 +1045,7 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (2, 'Inventory', 'view'),
 (2, 'Inventory', 'add'),
 (2, 'Inventory', 'edit'),
+(2, 'Inventory', 'delete'),
 (2, 'Inventory', 'stock_in'),
 (2, 'Inventory', 'stock_out'),
 (2, 'Inventory', 'adjust_stock'),
@@ -1052,6 +1083,122 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (4, 'Guest Deposits', 'view'),
 (4, 'Guest Deposits', 'export'),
 (4, 'Purchase & Payables', 'view');
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`) VALUES
+(5, 'Collections & Revenue', 'add'),
+(5, 'Collections & Revenue', 'edit'),
+(5, 'Collections & Revenue', 'view'),
+(5, 'Daily Sales / Shift Summary', 'add'),
+(5, 'Daily Sales / Shift Summary', 'edit'),
+(5, 'Daily Sales / Shift Summary', 'submit'),
+(5, 'Daily Sales / Shift Summary', 'view'),
+(5, 'Guest Deposits', 'add'),
+(5, 'Guest Deposits', 'edit'),
+(5, 'Guest Deposits', 'view'),
+(6, 'Collections & Revenue', 'add'),
+(6, 'Collections & Revenue', 'edit'),
+(6, 'Collections & Revenue', 'view'),
+(6, 'Daily Sales / Shift Summary', 'add'),
+(6, 'Daily Sales / Shift Summary', 'edit'),
+(6, 'Daily Sales / Shift Summary', 'submit'),
+(6, 'Daily Sales / Shift Summary', 'view'),
+(6, 'Expenses', 'add'),
+(6, 'Expenses', 'edit'),
+(6, 'Expenses', 'view'),
+(6, 'Inventory', 'add'),
+(6, 'Inventory', 'edit'),
+(6, 'Inventory', 'export'),
+(6, 'Inventory', 'manage_catalog'),
+(6, 'Inventory', 'receive_delivery'),
+(6, 'Inventory', 'stock_in'),
+(6, 'Inventory', 'stock_out'),
+(6, 'Inventory', 'view'),
+(7, 'Inventory', 'add'),
+(7, 'Inventory', 'edit'),
+(7, 'Inventory', 'export'),
+(7, 'Inventory', 'receive_delivery'),
+(7, 'Inventory', 'stock_in'),
+(7, 'Inventory', 'stock_out'),
+(7, 'Inventory', 'view'),
+(7, 'Purchase & Payables', 'add'),
+(7, 'Purchase & Payables', 'edit'),
+(7, 'Purchase & Payables', 'export'),
+(7, 'Purchase & Payables', 'receive_delivery'),
+(7, 'Purchase & Payables', 'record_payment'),
+(7, 'Purchase & Payables', 'view');
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT manager_role.`id`, admin_permission.`module_name`, admin_permission.`permission_name`
+FROM `app_role_permissions` admin_permission
+JOIN `app_roles` admin_role ON admin_role.`id` = admin_permission.`role_id` AND admin_role.`name` = 'Admin'
+JOIN `app_roles` manager_role ON manager_role.`name` = 'Manager'
+WHERE admin_permission.`module_name` NOT IN (
+    'IT Maintenance & Recovery Center',
+    'System Diagnostics',
+    'Database Backup & Restore'
+)
+AND admin_permission.`permission_name` NOT IN (
+    'manage_maintenance',
+    'manage_security_pin_recovery',
+    'manage_backup_retention',
+    'manage_backup_storage',
+    'view_system_diagnostics',
+    'view_error_logs',
+    'reset_liza_password'
+)
+AND NOT (
+    admin_permission.`module_name` = 'User Accounts'
+    AND admin_permission.`permission_name` IN ('delete', 'deactivate')
+);
+
+DELETE role_permission
+FROM `app_role_permissions` role_permission
+JOIN `app_roles` manager_role ON manager_role.`id` = role_permission.`role_id`
+WHERE manager_role.`name` = 'Manager'
+  AND role_permission.`module_name` = 'User Accounts'
+  AND role_permission.`permission_name` IN ('delete', 'deactivate');
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, 'User Accounts', grant_row.`permission_name`
+FROM `app_roles` role_row
+JOIN (
+    SELECT 'view' AS `permission_name`
+    UNION ALL SELECT 'add'
+    UNION ALL SELECT 'edit'
+    UNION ALL SELECT 'delete'
+    UNION ALL SELECT 'manage_users'
+    UNION ALL SELECT 'manage_permissions'
+    UNION ALL SELECT 'reset_password'
+    UNION ALL SELECT 'deactivate'
+) grant_row
+WHERE role_row.`name` = 'Admin';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, 'User Accounts', grant_row.`permission_name`
+FROM `app_roles` role_row
+JOIN (
+    SELECT 'view' AS `permission_name`
+    UNION ALL SELECT 'add'
+    UNION ALL SELECT 'edit'
+    UNION ALL SELECT 'manage_users'
+    UNION ALL SELECT 'manage_permissions'
+    UNION ALL SELECT 'reset_password'
+) grant_row
+WHERE role_row.`name` = 'Manager';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, 'Settings', 'save_and_quit'
+FROM `app_roles` role_row
+WHERE role_row.`name` IN ('Admin', 'Manager');
+
+-- Posting Mappings are reserved for the database-designated Super Admin.
+DELETE FROM `app_role_permissions`
+WHERE `permission_name` = 'manage_mappings';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT `id`, 'General Ledger', 'manage_mappings'
+FROM `app_roles`
+WHERE `name` = 'IT Super Admin';
 
 -- -----------------------------------------------------------------------------
 -- SECTION 3: CHART OF ACCOUNTS (41 Verified Production Accounts)
@@ -1200,6 +1347,7 @@ ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`);
 INSERT INTO `accounting_category_mappings`
 (`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`) VALUES
 ('Collections','Rental Pool Bar','REVENUE',13,'Owner-required Rental Pool Bar mapping to Pool F&B',1),
+('Collections','Tub in Tub','REVENUE',20,'Tub in Tub revenue posted to Other Revenue (4190)',1),
 ('Expenses','Tools and Equipment','OPEX',38,'Ordinary operating tools and equipment mapped to Office and Administrative Supplies',1),
 ('Expenses Payment','Credit Card','LIABILITY',7,'Credit Card Payable liability mapping',1),
 ('Expenses Payment','Check','ASSET',2,'Default bank account for expense check payments',1),

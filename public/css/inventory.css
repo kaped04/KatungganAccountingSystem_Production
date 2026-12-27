@@ -156,6 +156,7 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 #inventoryTable.inventory-catalog-table .inventory-select-column {
     width: 4% !important;
     min-width: 0 !important;
+    display: none;
 }
 
 #inventoryTable.inventory-catalog-table .col-item-name {
@@ -169,7 +170,6 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 #inventoryTable.inventory-catalog-table .col-stock {
     width: 18% !important;
     padding-right: 20px !important;
-    text-align: right !important;
 }
 
 #inventoryTable.inventory-catalog-table .col-stock-status {
@@ -180,7 +180,6 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 #inventoryTable.inventory-catalog-table .col-actions {
     width: 16% !important;
     padding-right: 18px !important;
-    text-align: right !important;
 }
 
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-item-name {
@@ -202,6 +201,10 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 #inventoryTable.inventory-catalog-table:not(.inventory-has-selection) .col-actions {
     width: 16% !important;
     padding-right: 18px !important;
+}
+
+#inventoryTable.inventory-catalog-table tbody td.col-stock,
+#inventoryTable.inventory-catalog-table tbody td.col-actions {
     text-align: right !important;
 }
 
@@ -211,9 +214,31 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     vertical-align: middle !important;
 }
 
+#inventoryTable.inventory-selection-mode .inventory-select-column {
+    display: table-cell !important;
+}
+
 #inventoryTable.inventory-catalog-table .inventory-select-column input[type="checkbox"] {
+    appearance: none;
     display: block;
+    width: 16px;
+    height: 16px;
     margin: 0 auto;
+    border: 1.5px solid #94a3b8;
+    border-radius: 4px;
+    background: #fff;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-select-column input[type="checkbox"]:checked {
+    border-color: #2563eb;
+    background: #2563eb;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-select-column input[type="checkbox"]:focus-visible {
+    outline: 2px solid rgba(37, 99, 235, 0.35);
+    outline-offset: 2px;
 }
 
 #inventoryTable .item-name-link {
@@ -222,7 +247,7 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
     padding: 0;
     border: 0;
     background: transparent;
-    color: var(--primary);
+    color: #1e293b;
     font-family: "Segoe UI", Arial, sans-serif !important;
     font-size: 12.5px !important;
     font-weight: 600;
@@ -233,8 +258,18 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 }
 
 #inventoryTable .item-name-link:hover {
-    color: #1d4ed8 !important;
+    color: #1e293b !important;
     text-decoration: none !important;
+}
+
+#inventoryTable .category-tag {
+    display: inline;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent !important;
+    color: inherit !important;
+    font-weight: 400 !important;
 }
 
 #inventoryTable .category-tag,
@@ -289,10 +324,6 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 
 .inventory-filter-actions .inventory-download-btn:hover {
     background: #f8fafc;
-}
-
-#inventoryTable.inventory-catalog-table thead th.col-actions {
-    text-align: right !important;
 }
 
 @media (max-width: 800px) {
@@ -455,6 +486,7 @@ td.table-actions {
 .inventory-table-toolbar {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 12px;
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
@@ -467,6 +499,7 @@ td.table-actions {
 }
 
 .inventory-selection-feedback {
+    margin-right: auto;
     color: var(--muted);
     font-size: 12px;
 }
@@ -1103,7 +1136,7 @@ td.table-actions {
 }
 
 /* =========================================================================
-   ITEM PRICE & MOVEMENT HISTORY MODAL REFINEMENTS
+   INVENTORY ITEM HISTORY MODAL
    ========================================================================= */
 .item-history-dialog {
     width: min(1040px, 96vw) !important;
@@ -1214,60 +1247,6 @@ td.table-actions {
     text-overflow: ellipsis;
 }
 
-/* Tabs Bar */
-.ih-tabs-bar {
-    display: inline-flex;
-    gap: 6px;
-    padding: 4px;
-    background: #f1f5f9;
-    border: 1px solid #e2e8f0;
-    border-radius: 10px;
-    margin-bottom: 16px;
-}
-
-.ih-tab-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 16px;
-    border: none;
-    border-radius: 8px;
-    background: transparent;
-    color: #64748b;
-    font-family: "Poppins", "Segoe UI", Arial, sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.15s ease;
-}
-
-.ih-tab-btn:hover {
-    color: #0f172a;
-    background: rgba(255, 255, 255, 0.5);
-}
-
-.ih-tab-btn.active {
-    background: #ffffff;
-    color: var(--primary);
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-}
-
-.ih-tab-count {
-    display: inline-block;
-    padding: 2px 7px;
-    background: #e2e8f0;
-    color: #334155;
-    font-size: 11px;
-    font-weight: 700;
-    border-radius: 12px;
-    transition: all 0.15s ease;
-}
-
-.ih-tab-btn.active .ih-tab-count {
-    background: #e0f2fe;
-    color: #0369a1;
-}
-
 /* History Data Table */
 .ih-table th {
     font-size: 11px !important;
@@ -1279,6 +1258,19 @@ td.table-actions {
 .ih-table td {
     padding: 12px 14px !important;
     font-size: 13px !important;
+}
+
+.ih-history-detail {
+    display: block;
+    margin-top: 3px;
+    color: #64748b;
+    font-size: 11px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.ih-history-table {
+    min-width: 0;
 }
 
 .ih-code-pill {
@@ -1356,14 +1348,6 @@ td.table-actions {
 @media (max-width: 768px) {
     .ih-hero-metrics {
         grid-template-columns: repeat(2, 1fr);
-    }
-    .ih-tabs-bar {
-        width: 100%;
-        display: flex;
-    }
-    .ih-tab-btn {
-        flex: 1;
-        justify-content: center;
     }
 }
 
@@ -1444,7 +1428,7 @@ td.table-actions {
 }
 
 .item-name-link:hover {
-    color: #1d4ed8 !important;
+    color: #1e293b !important;
     text-decoration: none !important;
 }
 

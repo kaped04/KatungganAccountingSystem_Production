@@ -234,6 +234,46 @@ document.addEventListener('DOMContentLoaded',function(){
  // -------------------------------------------------------------
  // Plain Report Print & Clean CSV Export (Only 2 buttons)
  // -------------------------------------------------------------
+ const expenseReportExportToggle = document.getElementById('expenseReportExportToggle');
+ const expenseReportExportMenu = document.getElementById('expenseReportExportMenu');
+
+ function closeExpenseReportExportMenu() {
+  if (!expenseReportExportMenu || !expenseReportExportToggle) return;
+  expenseReportExportMenu.hidden = true;
+  expenseReportExportToggle.setAttribute('aria-expanded', 'false');
+ }
+
+ expenseReportExportToggle?.addEventListener('click', () => {
+  if (!expenseReportExportMenu) return;
+  const isOpening = expenseReportExportMenu.hidden;
+  expenseReportExportMenu.hidden = !isOpening;
+  expenseReportExportToggle.setAttribute('aria-expanded', isOpening ? 'true' : 'false');
+  if (isOpening) expenseReportExportMenu.querySelector('button:not(:disabled)')?.focus();
+ });
+
+ document.addEventListener('click', event => {
+  if (!event.target.closest('.report-export-menu-wrap')) closeExpenseReportExportMenu();
+ });
+
+ document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && expenseReportExportMenu && !expenseReportExportMenu.hidden) {
+   closeExpenseReportExportMenu();
+   expenseReportExportToggle?.focus();
+   return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !expenseReportExportMenu || expenseReportExportMenu.hidden) return;
+  if (!expenseReportExportMenu.contains(document.activeElement)) return;
+  const items = Array.from(expenseReportExportMenu.querySelectorAll('button:not(:disabled)'));
+  if (!items.length) return;
+  event.preventDefault();
+  const currentIndex = items.indexOf(document.activeElement);
+  const nextIndex = event.key === 'Home' ? 0
+   : event.key === 'End' ? items.length - 1
+    : event.key === 'ArrowDown' ? (currentIndex + 1 + items.length) % items.length
+     : (currentIndex - 1 + items.length) % items.length;
+  items[nextIndex]?.focus();
+ });
+
  document.getElementById('expensePrint')?.addEventListener('click', () => {
   const printTable = document.querySelector('.expenses-report-preview table');
   if (!printTable) return;
@@ -243,11 +283,20 @@ document.addEventListener('DOMContentLoaded',function(){
   const tableClone = printTable.cloneNode(true);
   const rows = tableClone.querySelectorAll('tbody tr:not(:has(.empty-state))');
   let totalDisbursements = 0;
+  let inventoryPurchasesSubtotal = 0;
+  let expenseRecordCount = 0;
+  let inventoryPurchaseCount = 0;
   rows.forEach(r => {
     const amtCell = r.querySelector('td.numeric');
     if (amtCell) {
       const val = Number(amtCell.textContent.replace(/[^0-9.-]+/g, '')) || 0;
-      totalDisbursements += val;
+      if (r.dataset.sourceType === 'inventory_purchase') {
+        inventoryPurchasesSubtotal += val;
+        inventoryPurchaseCount++;
+      } else {
+        totalDisbursements += val;
+        expenseRecordCount++;
+      }
     }
   });
 
@@ -255,17 +304,26 @@ document.addEventListener('DOMContentLoaded',function(){
     const tfoot = document.createElement('tfoot');
     tfoot.innerHTML = `
       <tr class="total-row">
-        <td colspan="7"><strong>TOTAL RECORDED DISBURSEMENTS (${rows.length} records)</strong></td>
+        <td colspan="7"><strong>TOTAL RECORDED DISBURSEMENTS (${expenseRecordCount} expense records)</strong></td>
         <td class="numeric"><strong>₱${totalDisbursements.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
       </tr>
     `;
+    if (inventoryPurchaseCount > 0) {
+      const inventorySubtotalRow = document.createElement('tr');
+      inventorySubtotalRow.className = 'total-row';
+      inventorySubtotalRow.innerHTML = `
+        <td colspan="7"><strong>INVENTORY PURCHASES SUBTOTAL (MONITORING ONLY, ${inventoryPurchaseCount} receipts)</strong></td>
+        <td class="numeric"><strong>₱${inventoryPurchasesSubtotal.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
+      `;
+      tfoot.appendChild(inventorySubtotalRow);
+    }
     tableClone.appendChild(tfoot);
   }
 
   if (window.KatungganPlainPrint) {
     window.KatungganPlainPrint({
       title: 'EXPENSES & COST OF SERVICES REPORT',
-      subtitle: 'Operating Expenses (OPEX) & Direct Cost of Services (COS) Disbursements',
+      subtitle: 'Operating Expenses (OPEX), Cost of Services (COS), and Inventory Purchases (monitoring only)',
       period: periodText,
       orientation: 'landscape',
       tableHtml: tableClone.outerHTML
@@ -279,7 +337,7 @@ document.addEventListener('DOMContentLoaded',function(){
   const periodText = document.querySelector('.expense-report-period')?.textContent || document.querySelector('#expenseReportsModal .modal-body > p')?.textContent || 'All dates';
   const safePeriod = periodText.replace(/[^a-zA-Z0-9_-]+/g, '_');
 
-  const headers = ['Expense Date', 'Voucher Date', 'Classification', 'Category', 'Payee / Vendor', 'Description / Purpose', 'Payment Method', 'Amount (PHP)'];
+  const headers = ['Expense Date', 'Voucher Date', 'Classification', 'Category', 'Payee / Vendor', 'Description / Purpose', 'Payment Method / Status', 'Amount (PHP)'];
   function escapeCsv(val, isNum) {
     if (isNum) {
       const num = Number(String(val || '0').replace(/[^0-9.-]+/g, ''));
@@ -299,12 +357,19 @@ document.addEventListener('DOMContentLoaded',function(){
 
   const rows = printTable.querySelectorAll('tbody tr:not(:has(.empty-state))');
   let totalDisbursements = 0;
+  let inventoryPurchasesSubtotal = 0;
+  let inventoryPurchaseCount = 0;
 
   rows.forEach(r => {
     const cells = [...r.querySelectorAll('td')];
     if (cells.length >= 8) {
       const rawAmt = Number(cells[7].textContent.replace(/[^0-9.-]+/g, '')) || 0;
-      totalDisbursements += rawAmt;
+      if (r.dataset.sourceType === 'inventory_purchase') {
+        inventoryPurchasesSubtotal += rawAmt;
+        inventoryPurchaseCount++;
+      } else {
+        totalDisbursements += rawAmt;
+      }
 
       const line = [
         escapeCsv(cells[0].textContent, false),
@@ -322,6 +387,9 @@ document.addEventListener('DOMContentLoaded',function(){
 
   csvLines.push([]);
   csvLines.push(['TOTAL RECORDED DISBURSEMENTS', '', '', '', '', '', '', totalDisbursements.toFixed(2)].map((v, i) => i === 7 ? v : (v ? '"' + v + '"' : '')).join(','));
+  if (inventoryPurchaseCount > 0) {
+    csvLines.push(['INVENTORY PURCHASES SUBTOTAL (MONITORING ONLY)', '', '', '', '', '', '', inventoryPurchasesSubtotal.toFixed(2)].map((v, i) => i === 7 ? v : (v ? '"' + v + '"' : '')).join(','));
+  }
 
   const content = '\uFEFF' + csvLines.join('\r\n');
   const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));

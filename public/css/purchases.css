@@ -491,8 +491,11 @@ input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 
 .modal .data-table th.numeric,
 .modal .data-table td.numeric {
-    text-align: right !important;
     white-space: nowrap !important;
+}
+
+.modal .data-table td.numeric {
+    text-align: right !important;
 }
 
 /* Streamlined receiving table inputs */
@@ -940,9 +943,12 @@ body.purchases-page .modal-footer .btn,
 #poTable td.col-actions {
     width: 16% !important;
     min-width: 0 !important;
-    text-align: right !important;
     white-space: nowrap !important;
     padding-right: 12px !important;
+}
+
+#poTable td.col-actions {
+    text-align: right !important;
 }
 
 #poTable .table-actions,
@@ -1310,7 +1316,148 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #poDetailsModal .order-info-banner {
+    display: block;
+}
+
+#poDetailsModal .po-details-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 12px;
+}
+
+#poDetailsModal .order-info-po-number {
+    margin-bottom: 0;
+}
+
+#poDetailsModal .order-info-po-number strong {
+    font-size: 17px;
+}
+
+#poDetailsModal .order-info-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#poDetailsModal .order-info-status .label {
+    margin-bottom: 0;
+}
+
+#poDetailsModal .order-info-meta-row {
+    display: grid;
     grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+    gap: 12px;
+    align-items: start;
+}
+
+#poDetailsModal .order-info-meta-row > div {
+    min-width: 0;
+}
+
+.purchase-print-po-toggle {
+    display: inline-flex;
+    width: auto;
+    height: 36px;
+    min-height: 36px;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 12px;
+    color: #334155;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.purchase-print-po-toggle:hover:not(:disabled),
+.purchase-print-po-toggle:focus-visible {
+    color: var(--primary);
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+.purchase-print-po-toggle:focus-visible {
+    outline: 2px solid rgba(8, 48, 107, 0.3);
+    outline-offset: 2px;
+}
+
+.purchase-print-po-toggle:disabled {
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.purchase-print-po-toggle svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+#receiveItemsModal .rcv-header-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
+    gap: 6px 20px;
+    align-items: center;
+}
+
+#receiveItemsModal .rcv-header-receiver {
+    grid-column: auto;
+    margin-top: 0;
+}
+
+#receiveItemsModal .rcv-header-item > span:last-child {
+    min-width: 0;
+}
+
+#receiveItemsModal .rcv-items-table th:nth-child(2),
+#receiveItemsModal .rcv-items-table td:nth-child(2),
+#receiveItemsModal .rcv-items-table th:nth-child(3),
+#receiveItemsModal .rcv-items-table td:nth-child(3) {
+    text-align: center;
+}
+
+#receiveItemsModal .rcv-overall-total {
+    padding: 8px 0;
+    border: 0;
+    border-top: 1px solid #e2e8f0;
+    border-radius: 0;
+    background: transparent;
+}
+
+#receiveItemsModal .rcv-group-remarks textarea {
+    resize: none;
+}
+
+@media (max-width: 900px) {
+    #poDetailsModal .order-info-meta-row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 768px) {
+    #poDetailsModal .po-details-heading {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    #poDetailsModal .order-info-meta-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    #receiveItemsModal .rcv-header-grid {
+        grid-template-columns: 1fr;
+        gap: 5px;
+    }
 }
 
 #receiveItemsModal {

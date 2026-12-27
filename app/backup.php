@@ -816,8 +816,8 @@ function backup_restore_sql(PDO $pdo, string $filePath, string $adminPassword, a
     $userRole = (string)($user['role'] ?? $user['role_name'] ?? '');
     $userName = (string)($user['full_name'] ?? $user['name'] ?? $user['username'] ?? 'Admin');
     $isItSuperAdmin = $targetPdo === null && auth_is_it_super_admin($pdo, $user);
-    $isTinManager = auth_is_tin_manager($user) && $pinVerified;
-    if (!$isItSuperAdmin && !$isTinManager) {
+    $isManager = auth_user_is_manager($user) && $pinVerified;
+    if (!$isItSuperAdmin && !$isManager) {
         throw new RuntimeException('Access denied. Only the designated IT Super Admin or PIN-verified Manager may restore a database backup.');
     }
     if ($targetPdo === null && (string)$pdo->query('SELECT DATABASE()')->fetchColumn() !== 'katunggan_accounting_production') {

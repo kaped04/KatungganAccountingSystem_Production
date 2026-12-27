@@ -13,11 +13,6 @@ require_once __DIR__ . '/../app/revenue_categories.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Dashboard', 'view');
 
-$roleName = (string)$authUser['role'];
-$isAdmin = strcasecmp($roleName, 'Admin') === 0;
-$isManager = strcasecmp($roleName, 'Manager') === 0;
-$isStaff = strcasecmp($roleName, 'Staff') === 0;
-$isAccounting = strcasecmp($roleName, 'Accounting') === 0;
 $today = date('Y-m-d');
 $selectedMonth = trim((string)($_GET['month'] ?? date('Y-m')));
 if (!preg_match('/^\d{4}-\d{2}$/', $selectedMonth)) {
@@ -31,55 +26,76 @@ if (!checkdate($selectedMonthNumber, 1, $selectedYear)) {
 $monthStart = sprintf('%04d-%02d-01', $selectedYear, $selectedMonthNumber);
 $monthEnd = date('Y-m-t', strtotime($monthStart));
 $displayMonth = date('F Y', strtotime($monthStart));
-$canViewFinancial = !$isStaff && auth_user_can($pdo, 'Financial Reports', 'view');
+$canViewFinancial = auth_user_can($pdo, 'Financial Reports', 'view');
 $canViewInventory = auth_user_can($pdo, 'Inventory', 'view');
 $canViewPurchases = auth_user_can($pdo, 'Purchase & Payables', 'view');
+$canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
 $canViewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view')
     || auth_user_can($pdo, 'Collections & Revenue', 'view');
 $canReviewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check');
-$canViewAudit = $isAdmin && (auth_user_can($pdo, 'Audit Log', 'view') || auth_user_can($pdo, 'Audit Log', 'view_audit_log'));
+$canViewAudit = auth_user_can($pdo, 'Audit Log', 'view') || auth_user_can($pdo, 'Audit Log', 'view_audit_log');
 $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 'view');
 
 // Operational counts are queried only for roles permitted to see those records.
-$openShifts = 0;
 $submittedShifts = 0;
 $myShiftReports = [];
 $submittedShiftReports = [];
 
-if ($isStaff && $canViewShifts) {
+if ($canViewShifts) {
     $myShiftsStmt = $pdo->prepare(
-        'SELECT business_date, shift, status FROM daily_sales_reports WHERE prepared_by = :username ORDER BY business_date DESC, id DESC LIMIT 5'
+        "SELECT r.business_date, r.shift, r.status
+         FROM daily_sales_reports r
+         WHERE (
+               r.created_by_user_id = :user_id
+               OR (r.created_by_user_id IS NULL AND (
+                   r.prepared_by = :username
+                   OR r.prepared_by = :full_name
+               ))
+           )
+           AND (r.status IN ('Open', 'Submitted', 'Submitted for Review', 'Returned for Correction')
+                OR (r.status = 'Checked' AND r.verified_by_user_id IS NOT NULL AND r.verified_at IS NOT NULL))
+         ORDER BY r.business_date DESC, r.id DESC LIMIT 5"
     );
-    $myShiftsStmt->execute([':username' => $authUser['username']]);
+    $myShiftsStmt->execute([
+        ':user_id' => (int)$authUser['id'],
+        ':username' => $authUser['username'],
+        ':full_name' => $authUser['name'],
+    ]);
     $myShiftReports = $myShiftsStmt->fetchAll(PDO::FETCH_ASSOC);
-} elseif (($isAdmin || $isManager) && $canViewShifts) {
-    $openShifts = (int)$pdo->query("SELECT COUNT(*) FROM daily_sales_reports WHERE status = 'Open'")->fetchColumn();
-    $submittedShifts = (int)$pdo->query("SELECT COUNT(*) FROM daily_sales_reports WHERE status = 'Submitted'")->fetchColumn();
-
-    if ($isManager && $canReviewShifts) {
-        try {
-            $submittedStmt = $pdo->query(
-                "SELECT r.id, r.business_date, r.shift, r.prepared_by, r.status,
-                        COALESCE(r.cash_handover_amount, (
-                            SELECT COALESCE(SUM(c.cash_amount), 0)
-                            FROM collections c
-                            WHERE c.daily_sales_report_id = r.id AND c.status = 'Posted'
-                        )) AS cash_amount
-                 FROM daily_sales_reports r
-                 WHERE r.status = 'Submitted'
-                 ORDER BY r.business_date DESC, r.id DESC
-                 LIMIT 5"
-            );
-            $submittedShiftReports = $submittedStmt->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Throwable $e) {
-            error_log('Shift review queue query error: ' . $e->getMessage());
-        }
-    }
+}
+if ($canReviewShifts) {
+    $submittedStmt = $pdo->query(
+        "SELECT r.id, r.business_date, r.shift, r.prepared_by, r.status,
+                COALESCE(r.cash_handover_amount, (
+                    SELECT COALESCE(SUM(c.cash_amount), 0)
+                    FROM collections c
+                    WHERE c.daily_sales_report_id = r.id AND c.status = 'Posted'
+                )) AS cash_amount
+         FROM daily_sales_reports r
+         WHERE r.status IN ('Submitted for Review', 'Submitted')
+           AND EXISTS (SELECT 1 FROM app_users pu JOIN app_roles pr ON pr.id=pu.role_id
+                       WHERE (pu.id=r.created_by_user_id
+                              OR (r.created_by_user_id IS NULL AND
+                                  (pu.username=r.prepared_by OR pu.full_name=r.prepared_by)))
+                         AND pr.name IN ('Staff', 'Receptionist', 'Encoder', 'Pantry'))
+         ORDER BY r.business_date DESC, r.id DESC
+         LIMIT 5"
+    );
+    $submittedShiftReports = $submittedStmt->fetchAll(PDO::FETCH_ASSOC);
+    $submittedShifts = (int)$pdo->query(
+        "SELECT COUNT(*) FROM daily_sales_reports r
+         WHERE r.status IN ('Submitted for Review', 'Submitted')
+           AND EXISTS (SELECT 1 FROM app_users pu JOIN app_roles pr ON pr.id=pu.role_id
+                       WHERE (pu.id=r.created_by_user_id
+                              OR (r.created_by_user_id IS NULL AND
+                                  (pu.username=r.prepared_by OR pu.full_name=r.prepared_by)))
+                         AND pr.name IN ('Staff', 'Receptionist', 'Encoder', 'Pantry'))"
+    )->fetchColumn();
 }
 
 $pendingPos = 0;
 if ($canViewPurchases) {
-    if ($isStaff) {
+    if (!$canViewPurchaseFinancials) {
         $pendingPoStmt = $pdo->prepare("SELECT COUNT(*) FROM purchase_orders WHERE created_by = :owner AND status NOT IN ('Fully Received', 'Received', 'Cancelled', 'Rejected')");
         $pendingPoStmt->execute([':owner' => $authUser['name']]);
         $pendingPos = (int)$pendingPoStmt->fetchColumn();
@@ -394,7 +410,7 @@ function dashboard_audit_entity_label(string $entity): string
 
 function dashboard_audit_actor_label(string $actor): string
 {
-    if (preg_match('/^(.*?)\s*\[(Admin|Manager|Staff)\]$/i', $actor, $matches)) {
+    if (preg_match('/^(.*?)\s*\[(Admin|Manager|Staff|Receptionist|Encoder|Pantry)\]$/i', $actor, $matches)) {
         $role = strtolower($matches[2]) === 'admin'
             ? 'Administrator'
             : ucfirst(strtolower($matches[2]));
@@ -423,7 +439,7 @@ if ($canViewAudit) {
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
-    <link rel="stylesheet" href="css/purchases.css">
+    <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
     <link rel="stylesheet" href="css/dashboard.css?v=20261111_04">
 </head>
 <body>
@@ -435,7 +451,7 @@ if ($canViewAudit) {
         <?php require __DIR__ . '/../app/header.php'; ?>
         <header class="page-header">
             <div>
-                <h1 class="page-title"><?= $isStaff ? 'Dashboard' : ($isManager ? 'Dashboard' : ($isAccounting ? 'Dashboard' : 'Dashboard')) ?></h1>
+                <h1 class="page-title">Dashboard</h1>
             </div>
         </header>
 
@@ -447,14 +463,12 @@ if ($canViewAudit) {
                 <div class="summary-note">Operational collection total &middot; <?= pi_date(date('Y-m-d')) ?></div>
             </a>
             <?php endif; ?>
-            <?php if (($isAdmin || $isManager) && $canViewShifts): ?>
             <?php if ($canReviewShifts): ?>
-            <a href="<?= ($isManager && $canReviewShifts) ? '#shift-review-queue' : 'collections.php' ?>" class="summary-card">
+            <a href="#shift-review-queue" class="summary-card">
                 <div class="summary-label">Submitted Shifts</div>
                 <div class="summary-value summary-value-warning"><?= number_format($submittedShifts) ?></div>
                 <div class="summary-note">Awaiting review</div>
             </a>
-            <?php endif; ?>
             <?php endif; ?>
             <?php if ($canViewPurchases): ?>
             <a href="purchases.php?tab=pending" class="summary-card">
@@ -701,7 +715,7 @@ if ($canViewAudit) {
             </section>
             <?php endif; ?>
 
-            <?php if ($isStaff && $canViewShifts): ?>
+            <?php if ($canViewShifts): ?>
             <section class="panel">
                 <div class="panel-header">
                     <div>
@@ -723,7 +737,11 @@ if ($canViewAudit) {
                                     <tr>
                                         <td><?= pi_date($report['business_date']) ?></td>
                                         <td><?= pi_h($report['shift']) ?></td>
-                                        <td><?= pi_h($report['status']) ?></td>
+                                        <td><?= pi_h(match ((string)$report['status']) {
+                                            'Submitted for Review' => 'Submitted',
+                                            'Returned for Correction' => 'Open',
+                                            default => (string)$report['status'],
+                                        }) ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             <?php endif; ?>
@@ -731,7 +749,9 @@ if ($canViewAudit) {
                     </table>
                 </div>
             </section>
-            <?php elseif ($isManager && $canViewShifts && $canReviewShifts): ?>
+            <?php endif; ?>
+
+            <?php if ($canReviewShifts): ?>
                 <section class="panel" id="shift-review-queue">
                     <div class="panel-header">
                         <div>

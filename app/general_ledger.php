@@ -1148,10 +1148,10 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
     if (function_exists('pi_audit')) pi_audit($pdo, 'Post Journal Entry', 'journal_entries', $entryId, ['source_key' => $entry['source_key'], 'debit' => $debit, 'credit' => $credit], gl_actor($user));
 }
 
-/** Try an automatic post only when the acting user actually has GL:post. */
-function gl_try_auto_post_source(PDO $pdo, int $entryId, array $user): ?string
+/** Try an automatic source post, optionally relying on an already-authorized workflow. */
+function gl_try_auto_post_source(PDO $pdo, int $entryId, array $user, bool $requirePermission = true): ?string
 {
-    if (!auth_user_can($pdo, 'General Ledger', 'post')) return null;
+    if ($requirePermission && !auth_user_can($pdo, 'General Ledger', 'post')) return null;
     $managedTx = !$pdo->inTransaction();
     if ($managedTx) {
         $pdo->beginTransaction();
@@ -1159,7 +1159,7 @@ function gl_try_auto_post_source(PDO $pdo, int $entryId, array $user): ?string
         $pdo->exec('SAVEPOINT gl_source_post');
     }
     try {
-        gl_post_source_entry($pdo, $entryId, $user);
+        gl_post_source_entry($pdo, $entryId, $user, $requirePermission);
         if ($managedTx) {
             $pdo->commit();
         } else {

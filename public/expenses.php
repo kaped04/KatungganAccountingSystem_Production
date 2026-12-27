@@ -20,9 +20,8 @@ $ledgerNotice = '';
 $opexCategories = ['Payroll','Electricity','Water','Internet and Communications','Fuel and Transportation','Repairs and Maintenance','Marketing and Advertising','Licenses and Taxes','Office and Administrative Supplies','Others'];
 $cosCategories = ['Food Supplies and Ingredients','Room Supplies','Souvenir Costs','Transportation and Tour Costs','Pool and Recreation Supplies','Event Supplies','Tools and Equipment','Others'];
 $categories = ['OPEX' => $opexCategories, 'COS' => $cosCategories];
-$isAdmin = auth_is_business_or_designated_it_admin($pdo, $user);
 $canAdd = auth_user_can($pdo, 'Expenses', 'add');
-$canVoid = $isAdmin && auth_user_can($pdo, 'Expenses', 'void');
+$canVoid = auth_user_can($pdo, 'Expenses', 'void');
 $csrf = $_SESSION['expenses_csrf'] ??= bin2hex(random_bytes(32));
 $submissionToken = $_SESSION['expenses_submission_token'] ??= bin2hex(random_bytes(32));
 $voucherReferenceNonce = bin2hex(random_bytes(16));
@@ -314,7 +313,6 @@ try {
             elseif (!auth_user_can($pdo, 'General Ledger', 'post')) $ledgerNotice = 'A General Ledger draft was created for an authorized Accounting/Admin user to post.';
         } elseif ($action === 'void') {
             auth_require_permission($pdo, 'Expenses', 'void');
-            if (!$isAdmin) throw new RuntimeException('Only an Admin can void an expense.');
             $reason = trim((string)($_POST['void_reason'] ?? ''));
             $id = filter_var($_POST['expense_id'] ?? null, FILTER_VALIDATE_INT);
             if (!$id || $reason === '') throw new RuntimeException('A valid expense and voiding reason are required.');
@@ -350,40 +348,215 @@ $search = trim((string)($_GET['search'] ?? ''));
 if ($from !== '' && !ex_valid_date($from)) $from = '';
 if ($to !== '' && !ex_valid_date($to)) $to = '';
 if ($from !== '' && $to !== '' && $to < $from) { $to = $from; }
-$where = ['1=1']; $params=[];
-if ($from !== '') { $where[]='expense_date >= ?'; $params[]=$from; }
-if ($to !== '') { $where[]='expense_date <= ?'; $params[]=$to; }
-if (isset($categories[$classFilter])) { $where[]='classification = ?'; $params[]=$classFilter; }
-if ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories,$cosCategories), true)) { $where[]='category = ?'; $params[]=$categoryFilter; }
-if ($statusFilter === 'Valid') $where[]="status='Recorded'";
-elseif ($statusFilter === 'Voided') $where[]="status='Voided'";
-if ($search !== '') { $where[]='(payee LIKE ? OR reference_number LIKE ? OR payment_reference_number LIKE ? OR description LIKE ?)'; $like='%'.$search.'%'; array_push($params,$like,$like,$like,$like); }
-$expenses=[]; $reportExpenses=[]; $summary=['total'=>0,'opex'=>0,'cos'=>0,'voided'=>0]; $schemaReady=false;
+$expenseWhere = ['1=1'];
+$expenseParams = [];
+if ($from !== '') { $expenseWhere[] = 'expense_date >= ?'; $expenseParams[] = $from; }
+if ($to !== '') { $expenseWhere[] = 'expense_date <= ?'; $expenseParams[] = $to; }
+if (isset($categories[$classFilter])) {
+    $expenseWhere[] = 'classification = ?';
+    $expenseParams[] = $classFilter;
+} elseif ($classFilter === 'Inventory Purchases') {
+    $expenseWhere[] = '1=0';
+}
+if ($categoryFilter === 'Inventory Purchases') {
+    $expenseWhere[] = '1=0';
+} elseif ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories, $cosCategories), true)) {
+    $expenseWhere[] = 'category = ?';
+    $expenseParams[] = $categoryFilter;
+}
+if ($statusFilter === 'Valid') $expenseWhere[] = "status='Recorded'";
+elseif ($statusFilter === 'Voided') $expenseWhere[] = "status='Voided'";
+if ($search !== '') {
+    $expenseWhere[] = '(payee LIKE ? OR reference_number LIKE ? OR payment_reference_number LIKE ? OR description LIKE ?)';
+    $like = '%' . $search . '%';
+    array_push($expenseParams, $like, $like, $like, $like);
+}
+$expenseFilterSql = implode(' AND ', $expenseWhere);
+
+$inventoryPurchaseWhere = ['1=1'];
+$inventoryPurchaseParams = [];
+if ($from !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date >= ?'; $inventoryPurchaseParams[] = $from; }
+if ($to !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date <= ?'; $inventoryPurchaseParams[] = $to; }
+if (isset($categories[$classFilter])) $inventoryPurchaseWhere[] = '1=0';
+if ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories, $cosCategories), true)) {
+    $inventoryPurchaseWhere[] = '1=0';
+}
+if ($statusFilter === 'Voided') $inventoryPurchaseWhere[] = '1=0';
+if ($search !== '') {
+    $inventoryPurchaseWhere[] = '(receipt_rows.payee LIKE ? OR receipt_rows.po_number LIKE ? OR receipt_rows.receipt_reference LIKE ? OR receipt_rows.payment_method LIKE ?)';
+    $like = '%' . $search . '%';
+    array_push($inventoryPurchaseParams, $like, $like, $like, $like);
+}
+$inventoryPurchaseFilterSql = implode(' AND ', $inventoryPurchaseWhere);
+
+$expenses = [];
+$reportExpenses = [];
+$summary = ['total' => 0, 'opex' => 0, 'cos' => 0, 'voided' => 0, 'inventory_purchases' => 0];
+$schemaReady = false;
+$inventoryPurchasesReady = false;
+$inventoryPurchasesUnavailable = false;
 $totalExpensesCount = 0;
 $expensePerPageChoice = (int)($_GET['per_page'] ?? 25);
 $expensePage = (int)($_GET['page'] ?? 1);
 try {
     $schemaReady=(bool)$pdo->query("SHOW TABLES LIKE 'expenses'")->fetchColumn();
     if ($schemaReady) {
-        $filterSql=implode(' AND ',$where);
-        $countStmt=$pdo->prepare("SELECT COUNT(*) FROM expenses WHERE $filterSql");
-        $countStmt->execute($params);
+        $requiredInventoryTables = ['stock_receipts', 'stock_receipt_items', 'purchase_orders', 'supplier_payments'];
+        $missingInventoryTables = [];
+        foreach ($requiredInventoryTables as $tableName) {
+            if (!$pdo->query('SHOW TABLES LIKE ' . $pdo->quote($tableName))->fetchColumn()) {
+                $missingInventoryTables[] = $tableName;
+            }
+        }
+        $inventoryPurchasesReady = $missingInventoryTables === [];
+        $inventoryPurchasesUnavailable = !$inventoryPurchasesReady;
+        if ($inventoryPurchasesUnavailable) {
+            error_log('Inventory Purchases display unavailable; missing Purchase & Payables tables: ' . implode(', ', $missingInventoryTables));
+        }
+
+        $expenseRegisterSql = "
+            SELECT
+                id AS record_id,
+                'expense' AS source_type,
+                expense_date,
+                voucher_date,
+                classification,
+                category,
+                payee,
+                description,
+                payment_method,
+                reference_number,
+                payment_reference_number,
+                amount,
+                status,
+                void_reason,
+                NULL AS po_number,
+                NULL AS receipt_reference
+            FROM expenses
+            WHERE {$expenseFilterSql}
+        ";
+        $registerSql = $expenseRegisterSql;
+        $registerParams = $expenseParams;
+
+        if ($inventoryPurchasesReady) {
+            $receiptBaseSql = "
+                SELECT
+                    sr.id AS record_id,
+                    DATE(sr.receipt_date) AS expense_date,
+                    po.po_number,
+                    sr.receipt_reference,
+                    COALESCE(NULLIF(sr.supplier_name, ''), '') AS payee,
+                    COALESCE(sr.total_receipt_cost, receipt_totals.receipt_cost, 0) AS amount,
+                    (
+                        CASE
+                            WHEN sr.payment_status = 'Paid' AND COALESCE(sr.amount_paid, 0) <= 0.009
+                                THEN COALESCE(sr.total_receipt_cost, receipt_totals.receipt_cost, 0)
+                            ELSE COALESCE(sr.amount_paid, 0)
+                        END + COALESCE(supplier_payment_totals.amount_paid, 0)
+                    ) AS paid_total,
+                    CASE
+                        WHEN COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') = 'Unpaid'
+                            THEN COALESCE(NULLIF(supplier_payment_totals.payment_methods, ''), 'Unpaid')
+                        WHEN COALESCE(supplier_payment_totals.payment_methods, '') = ''
+                            THEN sr.payment_method
+                        WHEN FIND_IN_SET(sr.payment_method, supplier_payment_totals.payment_methods) > 0
+                            THEN supplier_payment_totals.payment_methods
+                        ELSE CONCAT(sr.payment_method, ', ', supplier_payment_totals.payment_methods)
+                    END AS payment_method
+                FROM stock_receipts sr
+                JOIN purchase_orders po ON po.id = sr.purchase_order_id
+                LEFT JOIN (
+                    SELECT
+                        sri.receipt_id,
+                        SUM(CASE
+                            WHEN sri.approval_status IS NULL OR sri.approval_status <> 'Rejected'
+                                THEN COALESCE(sri.total_cost, sri.quantity_accepted * sri.unit_cost, 0)
+                            ELSE 0
+                        END) AS receipt_cost
+                    FROM stock_receipt_items sri
+                    GROUP BY sri.receipt_id
+                ) receipt_totals ON receipt_totals.receipt_id = sr.id
+                LEFT JOIN (
+                    SELECT
+                        receipt_id,
+                        COALESCE(SUM(amount), 0) AS amount_paid,
+                        GROUP_CONCAT(DISTINCT payment_method ORDER BY payment_method SEPARATOR ', ') AS payment_methods
+                    FROM supplier_payments
+                    WHERE receipt_id IS NOT NULL
+                        AND COALESCE(remarks, '') <> 'Paid at receipt confirmation'
+                    GROUP BY receipt_id
+                ) supplier_payment_totals ON supplier_payment_totals.receipt_id = sr.id
+                WHERE sr.is_direct_purchase = 0
+                    AND sr.approval_status IN ('Received', 'Excess Approved', 'Excess Rejected')
+            ";
+            $receiptRegisterSql = "
+                SELECT
+                    receipt_rows.record_id,
+                    'inventory_purchase' AS source_type,
+                    receipt_rows.expense_date,
+                    NULL AS voucher_date,
+                    'Inventory Purchases' AS classification,
+                    'Inventory Purchases' AS category,
+                    receipt_rows.payee,
+                    CONCAT('PO ', receipt_rows.po_number, ' · Receiving ', receipt_rows.receipt_reference) AS description,
+                    receipt_rows.payment_method,
+                    CONCAT(receipt_rows.po_number, ' · ', receipt_rows.receipt_reference) AS reference_number,
+                    NULL AS payment_reference_number,
+                    receipt_rows.amount,
+                    CASE
+                        WHEN receipt_rows.amount > 0.009 AND receipt_rows.paid_total >= receipt_rows.amount - 0.009 THEN 'Paid'
+                        WHEN receipt_rows.paid_total > 0.009 THEN 'Partially Paid'
+                        ELSE 'Unpaid'
+                    END AS status,
+                    NULL AS void_reason,
+                    receipt_rows.po_number,
+                    receipt_rows.receipt_reference
+                FROM ({$receiptBaseSql}) receipt_rows
+                WHERE {$inventoryPurchaseFilterSql}
+            ";
+            $registerSql .= ' UNION ALL ' . $receiptRegisterSql;
+            $registerParams = array_merge($expenseParams, $inventoryPurchaseParams);
+        }
+
+        $countStmt = $pdo->prepare("SELECT COUNT(*) FROM ({$registerSql}) register_records");
+        $countStmt->execute($registerParams);
         $totalExpensesCount=(int)$countStmt->fetchColumn();
 
         $expensePagination = app_paginate($totalExpensesCount, $expensePage, $expensePerPageChoice);
 
-        $q=$pdo->prepare("SELECT * FROM expenses WHERE $filterSql ORDER BY expense_date DESC,id DESC LIMIT {$expensePagination['per_page']} OFFSET {$expensePagination['offset']}");
-        $q->execute($params);
+        $q = $pdo->prepare("
+            SELECT * FROM ({$registerSql}) register_records
+            ORDER BY expense_date DESC, record_id DESC, source_type ASC
+            LIMIT {$expensePagination['per_page']} OFFSET {$expensePagination['offset']}
+        ");
+        $q->execute($registerParams);
         $expenses=$q->fetchAll();
 
         // Matching records for export / print reports preview (up to 1000)
-        $q=$pdo->prepare("SELECT * FROM expenses WHERE $filterSql ORDER BY expense_date DESC,id DESC LIMIT 1000");
-        $q->execute($params);
+        $q = $pdo->prepare("
+            SELECT * FROM ({$registerSql}) register_records
+            ORDER BY expense_date DESC, record_id DESC, source_type ASC
+            LIMIT 1000
+        ");
+        $q->execute($registerParams);
         $reportExpenses=$q->fetchAll();
 
-        $q=$pdo->prepare("SELECT COALESCE(SUM(CASE WHEN status='Recorded' THEN amount ELSE 0 END),0) total, COALESCE(SUM(CASE WHEN status='Recorded' AND classification='OPEX' THEN amount ELSE 0 END),0) opex, COALESCE(SUM(CASE WHEN status='Recorded' AND classification='COS' THEN amount ELSE 0 END),0) cos, COALESCE(SUM(CASE WHEN status='Voided' THEN amount ELSE 0 END),0) voided FROM expenses WHERE $filterSql");
-        $q->execute($params);
+        $q = $pdo->prepare("
+            SELECT
+                COALESCE(SUM(CASE WHEN status='Recorded' THEN amount ELSE 0 END), 0) AS total,
+                COALESCE(SUM(CASE WHEN status='Recorded' AND classification='OPEX' THEN amount ELSE 0 END), 0) AS opex,
+                COALESCE(SUM(CASE WHEN status='Recorded' AND classification='COS' THEN amount ELSE 0 END), 0) AS cos,
+                COALESCE(SUM(CASE WHEN status='Voided' THEN amount ELSE 0 END), 0) AS voided
+            FROM expenses
+            WHERE {$expenseFilterSql}
+        ");
+        $q->execute($expenseParams);
         $summary=$q->fetch() ?: $summary;
+        if ($inventoryPurchasesReady) {
+            $q = $pdo->prepare("SELECT COALESCE(SUM(inventory_rows.amount), 0) FROM ({$receiptRegisterSql}) inventory_rows");
+            $q->execute($inventoryPurchaseParams);
+            $summary['inventory_purchases'] = (float)$q->fetchColumn();
+        }
     } else {
         $expensePagination = app_paginate(0, $expensePage, $expensePerPageChoice);
     }
@@ -399,7 +572,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
     <div class="print-brand">
         <h2>KATUNGGAN COVE RESORT</h2>
         <h1>Expenses &amp; Cost of Services Report</h1>
-        <p>Operating Expenses (OPEX) &amp; Direct Cost of Services (COS) Disbursements</p>
+        <p>OPEX and COS disbursements; Inventory Purchases shown for monitoring only.</p>
     </div>
     <div class="print-meta">
         <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
@@ -409,8 +582,67 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <header class="page-header"><div><h1 class="page-title">Expenses &amp; Cost of Services</h1><p class="page-description">Manage resort operating expenses, vendor disbursements, and direct service costs.</p></div><div class="header-actions"><?php if($canAdd): ?><button class="btn btn-primary" type="button" data-open-modal="recordExpenseModal">+ Record Expense</button><?php endif ?><button class="btn btn-secondary" type="button" data-open-modal="expenseReportsModal">Reports</button></div></header>
 <?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
 <?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
-<section class="summary-grid expenses-summary"><article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong></article><article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong></article><article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong></article><article class="summary-card expense-void-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong></article></section>
-<section class="panel expenses-table-panel"><div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead><tbody><?php if(!$expenses): ?><tr><td colspan="11" class="empty-state">No expense records match these filters.</td></tr><?php else: foreach($expenses as $expense): ?><tr><td><?=pi_date($expense['expense_date'])?></td><td><?=!empty($expense['voucher_date'])?pi_date($expense['voucher_date']):'—'?></td><td><?=ex_h($expense['classification'])?></td><td><?=ex_h($expense['category'])?></td><td><?=ex_h($expense['payee'] ?: '—')?></td><td><?=ex_h($expense['description'] ?: '—')?><?php if($expense['status']==='Voided' && $expense['void_reason']): ?><small class="expense-void-reason">Void reason: <?=ex_h($expense['void_reason'])?></small><?php endif ?></td><td><?=ex_h($expense['payment_method'])?></td><td><?php $displayReferences=array_filter([$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? 'Maya '.$expense['payment_reference_number'] : null], static fn($value) => $value !== null && $value !== ''); ?><?=ex_h(implode(' · ', $displayReferences) ?: '—')?></td><td class="numeric">₱<?=number_format((float)$expense['amount'],2)?></td><td><span class="status-pill <?=$expense['status']==='Voided'?'status-cancelled':'status-posted'?>"><?=ex_h($expense['status'])?></span></td><td class="action-column"><?php if($canVoid && $expense['status']==='Recorded'): ?><button type="button" class="btn btn-sm btn-secondary" data-void-expense="<?=$expense['id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']).' · '.$expense['category'].' · ₱'.number_format((float)$expense['amount'],2))?>">Void</button><?php else: ?>—<?php endif ?></td></tr><?php endforeach; endif ?></tbody></table></div><?=app_render_pagination($expensePagination, 'expenses.php', $_GET, 'expense records')?></section>
+<?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
+<section class="summary-grid expenses-summary">
+    <article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong></article>
+    <article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong></article>
+    <article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong></article>
+    <article class="summary-card"><span class="summary-label">Inventory Purchases (monitoring only)</span><strong class="summary-value">₱<?=number_format((float)$summary['inventory_purchases'],2)?></strong></article>
+    <article class="summary-card expense-void-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong></article>
+</section>
+<section class="panel expenses-table-panel">
+    <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
+            <tbody>
+            <?php if (!$expenses): ?>
+                <tr><td colspan="11" class="empty-state">No records match these filters.</td></tr>
+            <?php else: foreach ($expenses as $expense): ?>
+                <?php
+                $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
+                $inventoryStatusClass = match ($expense['status']) {
+                    'Paid' => 'inventory-payment-status-paid',
+                    'Partially Paid' => 'inventory-payment-status-partial',
+                    default => 'inventory-payment-status-unpaid',
+                };
+                ?>
+                <tr data-source-type="<?=ex_h($expense['source_type'])?>">
+                    <td><?=pi_date($expense['expense_date'])?></td>
+                    <td><?=!empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—'?></td>
+                    <td><?=ex_h($expense['classification'])?></td>
+                    <td><?=ex_h($expense['category'])?></td>
+                    <td><?=ex_h($expense['payee'] ?: '—')?></td>
+                    <td>
+                        <?=ex_h($expense['description'] ?: '—')?>
+                        <?php if (!$isInventoryPurchase && $expense['status'] === 'Voided' && $expense['void_reason']): ?>
+                            <small class="expense-void-reason">Void reason: <?=ex_h($expense['void_reason'])?></small>
+                        <?php endif ?>
+                    </td>
+                    <td><?=ex_h($expense['payment_method'])?></td>
+                    <td>
+                        <?php
+                        $displayReferences = array_filter(
+                            [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? 'Maya ' . $expense['payment_reference_number'] : null],
+                            static fn($value) => $value !== null && $value !== ''
+                        );
+                        ?>
+                        <?=ex_h(implode(' · ', $displayReferences) ?: '—')?>
+                    </td>
+                    <td class="numeric">₱<?=number_format((float)$expense['amount'], 2)?></td>
+                    <td><span class="status-pill <?=$isInventoryPurchase ? $inventoryStatusClass : ($expense['status'] === 'Voided' ? 'status-cancelled' : 'status-posted')?>"><?=ex_h($expense['status'])?></span></td>
+                    <td class="action-column">
+                        <?php if (!$isInventoryPurchase && $canVoid && $expense['status'] === 'Recorded'): ?>
+                            <button type="button" class="btn btn-sm btn-secondary" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' · ' . $expense['category'] . ' · ₱' . number_format((float)$expense['amount'], 2))?>">Void</button>
+                        <?php else: ?>—<?php endif ?>
+                    </td>
+                </tr>
+            <?php endforeach; endif ?>
+            </tbody>
+        </table>
+    </div>
+    <?=app_render_pagination($expensePagination, 'expenses.php', $_GET, 'expense records')?>
+</section>
 </main></div>
 <div class="modal" id="recordExpenseModal" aria-hidden="true"><div class="modal-dialog modal-wide"><form method="post" id="recordExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="submission_token" value="<?=ex_h($submissionToken)?>"><input type="hidden" name="voucher_reference_nonce" value="<?=ex_h($voucherReferenceNonce)?>"><input type="hidden" name="action" value="create"><div class="modal-header"><div><h2>Record Expense or Voucher</h2><p>Record a standard expense, cash voucher, or check voucher.</p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><?php if(!$canAdd): ?><div class="notice notice-error" role="alert">Your current session role (<?=ex_h($user['role'])?>) does not have permission to save expenses. An Admin must grant the Expenses add permission in Settings.</div><?php endif ?><div class="form-grid expenses-form-grid">
 <label id="expenseDateLabel"><span id="expenseDateText">Expense Date</span><input type="date" name="expense_date" id="expenseDate" required value="<?=date('Y-m-d')?>"></label>
@@ -442,30 +674,46 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                 <div><div class="muted-text">Recorded Disbursements</div><strong>₱<?=number_format((float)$summary['total'],2)?></strong></div>
                 <div><div class="muted-text">Operating Expenses (OPEX)</div><strong>₱<?=number_format((float)$summary['opex'],2)?></strong></div>
                 <div><div class="muted-text">Cost of Services (COS)</div><strong>₱<?=number_format((float)$summary['cos'],2)?></strong></div>
+                <div><div class="muted-text">Inventory Purchases (monitoring only)</div><strong>₱<?=number_format((float)$summary['inventory_purchases'],2)?></strong></div>
                 <div><div class="muted-text">Voided Expenses</div><strong>₱<?=number_format((float)$summary['voided'],2)?></strong></div>
             </div>
             <div class="expense-report-meta-row">
                 <p class="expense-report-period"><?=($from||$to)?'Period: '.($from ? pi_date($from) : 'Beginning').' to '.($to ? pi_date($to) : 'Today'):'Period: All dates'?> · <?=number_format($totalExpensesCount)?> <?=$totalExpensesCount===1?'record':'records'?></p>
                 <div class="expense-report-actions">
-                    <button class="btn btn-report-blue" type="button" id="expenseExport">Export CSV</button>
-                    <button class="btn btn-report-blue" type="button" id="expensePrint">Print</button>
+                    <div class="report-export-menu-wrap">
+                        <button type="button" class="report-export-toggle" id="expenseReportExportToggle" aria-label="Download report" aria-haspopup="menu" aria-controls="expenseReportExportMenu" aria-expanded="false">
+                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
+                                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3"></path>
+                            </svg>
+                        </button>
+                        <div class="report-export-menu" id="expenseReportExportMenu" role="menu" aria-label="Report export options" hidden>
+                            <button type="button" id="expensePrint" role="menuitem">Export PDF</button>
+                            <button type="button" id="expenseExport" role="menuitem">Export CSV</button>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div class="table-wrap expenses-report-preview">
                 <table class="data-table">
-                    <thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment</th><th class="numeric">Amount</th></tr></thead>
+                    <thead><tr><th>Expense Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment / Status</th><th class="numeric">Amount</th></tr></thead>
                     <tbody>
                     <?php if(!$reportExpenses): ?>
                         <tr><td colspan="8" class="empty-state">No records to preview.</td></tr>
                     <?php else: foreach($reportExpenses as $expense): ?>
-                        <tr>
+                        <?php
+                        $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
+                        $reportPaymentMethod = $isInventoryPurchase
+                            ? $expense['payment_method'] . ' · ' . $expense['status']
+                            : $expense['payment_method'];
+                        ?>
+                        <tr data-source-type="<?=ex_h($expense['source_type'])?>">
                             <td><?=pi_date($expense['expense_date'])?></td>
                             <td><?=!empty($expense['voucher_date'])?pi_date($expense['voucher_date']):'—'?></td>
                             <td><?=ex_h($expense['classification'])?></td>
                             <td><?=ex_h($expense['category'])?></td>
                             <td><?=ex_h($expense['payee'] ?: '—')?></td>
                             <td><?=ex_h($expense['description'] ?: '—')?></td>
-                            <td><?=ex_h($expense['payment_method'])?></td>
+                            <td><?=ex_h($reportPaymentMethod)?></td>
                             <td class="numeric">₱<?=number_format((float)$expense['amount'],2)?></td>
                         </tr>
                     <?php endforeach; endif ?>

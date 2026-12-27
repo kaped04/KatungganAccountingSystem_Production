@@ -1,5 +1,19 @@
 <?php
 
+function canonicalRevenueCategory(string $category): string
+{
+    $category = trim($category);
+    $normalized = function_exists('mb_strtolower')
+        ? mb_strtolower($category, 'UTF-8')
+        : strtolower($category);
+
+    if (in_array($normalized, ['food', 'cafe', 'café', 'tab'], true)) {
+        return 'Café';
+    }
+
+    return $category;
+}
+
 function revenueCategorySqlExpression(string $categoryExpression): string
 {
     return "CASE

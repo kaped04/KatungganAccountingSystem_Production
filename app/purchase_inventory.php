@@ -849,11 +849,9 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             'invoice_date' => trim((string)($input['invoice_date'] ?? '')),
             'receipt_date' => trim((string)($input['receipt_date'] ?? '')),
             'remarks' => trim((string)($input['remarks'] ?? '')),
-            'payment_choice' => trim((string)($input['payment_choice'] ?? '')),
-            'amount_paid_raw' => trim((string)($input['amount_paid'] ?? '')),
             'payment_method' => trim((string)($input['payment_method'] ?? '')),
-            'payment_reference' => trim((string)($input['payment_reference'] ?? '')),
-            'payment_account_id' => filter_var($input['payment_account_id'] ?? null, FILTER_VALIDATE_INT) ?: null,
+            'payment_reference' => '',
+            'payment_account_id' => null,
             'items' => [],
             'total_cost' => 0.0,
         ];
@@ -880,6 +878,20 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
+            if (isset($poi['quantity_ordered']) && $poi['quantity_ordered'] !== null) {
+                $remaining = max(
+                    0.0,
+                    (float)$poi['quantity_ordered']
+                        - (float)($poi['quantity_received'] ?? 0)
+                        - (float)($poi['quantity_cancelled'] ?? 0)
+                );
+                if ($quantity > $remaining + 0.0001) {
+                    throw new RuntimeException(
+                        "Received quantity for '{$poi['item_name']}' exceeds the remaining PO quantity of "
+                        . number_format($remaining, 3, '.', '') . '.'
+                    );
+                }
+            }
 
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
@@ -900,58 +912,14 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
         }
 
         if ($group['items'] === []) continue;
-        $legacyPaymentChoiceMethods = [
-            'paid_cash' => 'Cash',
-            'paid_security_bank' => 'Security Bank',
-            'paid_maya' => 'Maya',
-            'paid_other' => 'Other',
-        ];
-        if ($group['payment_choice'] === 'unpaid') {
-            $group['payment_method'] = 'Unpaid';
-            $group['amount_paid_raw'] = '0';
-            $group['payment_reference'] = '';
-            $group['payment_account_id'] = null;
-        } elseif ($group['payment_choice'] === 'paid') {
-            if (!in_array($group['payment_method'], ['Cash', 'Card', 'Online'], true)) {
-                throw new RuntimeException('Choose Cash, Card, or Online as the payment method.');
-            }
-        } elseif (isset($legacyPaymentChoiceMethods[$group['payment_choice']])) {
-            $group['payment_method'] = $legacyPaymentChoiceMethods[$group['payment_choice']];
-        } else {
-            throw new RuntimeException('Answer whether this purchase has already been paid for each receipt group.');
+        if ($group['total_cost'] <= 0.009) {
+            throw new RuntimeException('A PO receipt must have a positive actual total to be paid in full.');
         }
-        if ($group['payment_choice'] === 'paid_cash') {
-            $group['payment_reference'] = '';
+        if (!in_array($group['payment_method'], ['Cash', 'Card', 'Online'], true)) {
+            throw new RuntimeException('Choose Cash, Card, or Online as the payment method for this receipt.');
         }
-        if ($group['payment_choice'] !== 'unpaid' && $group['amount_paid_raw'] === '') {
-            throw new RuntimeException('Enter the amount already paid, or choose Unpaid.');
-        }
-        if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $group['amount_paid_raw']) !== 1 || !is_finite((float)$group['amount_paid_raw'])) {
-            throw new RuntimeException('Amount Paid must be a non-negative amount with up to two decimal places.');
-        }
-        $group['amount_paid'] = round((float)$group['amount_paid_raw'], 2);
-        if ($group['payment_choice'] !== 'unpaid' && $group['amount_paid'] <= 0.009) {
-            throw new RuntimeException('Enter the amount already paid, or choose Unpaid.');
-        }
-        if ($group['amount_paid'] > $group['total_cost'] + 0.009) {
-            throw new RuntimeException('Amount Paid cannot exceed the actual receipt group total.');
-        }
-        if (in_array($group['payment_choice'], ['paid_security_bank', 'paid_maya', 'paid_other'], true)
-            && ($group['payment_reference'] === '' || mb_strlen($group['payment_reference']) > 100)) {
-            throw new RuntimeException('Enter a payment reference or description of 100 characters or fewer.');
-        }
-        if ($group['payment_choice'] === 'paid_other') {
-            if (!$group['payment_account_id']) throw new RuntimeException('Choose the actual payment account used for this other payment method.');
-            $accountStmt = $pdo->prepare("SELECT id FROM chart_of_accounts WHERE id=? AND account_type='Asset' AND is_active=1 AND (account_name LIKE '%Cash%' OR account_name LIKE '%Bank%' OR account_name LIKE '%Wallet%' OR account_name LIKE '%Clearing%') LIMIT 1");
-            $accountStmt->execute([$group['payment_account_id']]);
-            if ($accountStmt->fetchColumn() === false) throw new RuntimeException('Choose an active Asset account for the other payment method.');
-        } else {
-            $group['payment_account_id'] = null;
-        }
-        $group['payment_status'] = $group['total_cost'] > 0.009
-            && $group['amount_paid'] >= $group['total_cost'] - 0.009
-            ? 'Paid'
-            : 'Unpaid';
+        $group['amount_paid'] = $group['total_cost'];
+        $group['payment_status'] = 'Paid';
         if ($group['supplier_name'] === '' || mb_strlen($group['supplier_name']) > 180) {
             throw new RuntimeException('Enter an actual supplier/store name (180 characters or fewer) for every receipt group with received items.');
         }
@@ -1010,6 +978,12 @@ function pi_record_receipt_groups(
             amount_paid,created_at
         ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled',?,?,?, ?,NULL,?,NOW())
     ");
+    $paymentInsert = $pdo->prepare("
+        INSERT INTO supplier_payments (
+            invoice_id,receipt_id,payment_reference,payment_date,amount,
+            payment_method,payment_key,remarks,recorded_by
+        ) VALUES (NULL,?,?,?,?,?,?,?,?)
+    ");
     $detailInsert = $pdo->prepare("
         INSERT INTO stock_receipt_items (
             receipt_id,purchase_order_item_id,inventory_item_id,quantity_received,
@@ -1055,6 +1029,23 @@ function pi_record_receipt_groups(
             ]);
             $receiptId = (int)$pdo->lastInsertId();
             $references[] = $receiptReference;
+            $paymentReference = 'PAY-' . $receiptReference;
+            $paymentIdempotencyKey = hash('sha256', 'receipt-payment:' . $receiptKeys[$index]);
+            $paymentDate = substr((string)$group['receipt_date'], 0, 10);
+            $paymentInsert->execute([
+                $receiptId,
+                $paymentReference,
+                $paymentDate,
+                number_format((float)$group['total_cost'], 2, '.', ''),
+                $group['payment_method'],
+                $paymentIdempotencyKey,
+                'Paid at receipt confirmation',
+                substr($actor, 0, 100),
+            ]);
+            $paymentId = (int)$pdo->lastInsertId();
+            if ($paymentId < 1) {
+                throw new RuntimeException('The receipt payment transaction could not be recorded.');
+            }
 
             foreach ($group['items'] as $item) {
                 $detailInsert->execute([
@@ -1123,6 +1114,13 @@ function pi_record_receipt_groups(
                 gl_post_source_entry($pdo, $journalEntryId, $actorUser, false);
                 $pdo->prepare('UPDATE stock_receipts SET journal_entry_id=? WHERE id=?')->execute([$journalEntryId, $receiptId]);
             }
+            pi_audit($pdo, 'Record Receipt Payment', 'supplier_payments', $paymentId, [
+                'receipt_reference' => $receiptReference,
+                'payment_reference' => $paymentReference,
+                'payment_method' => $group['payment_method'],
+                'amount' => $group['total_cost'],
+                'journal_entry_source' => 'stock_receipts',
+            ], $actor);
 
             pi_audit($pdo, 'Goods Received', 'stock_receipts', $receiptId, [
                 'po_number' => $po['po_number'],
