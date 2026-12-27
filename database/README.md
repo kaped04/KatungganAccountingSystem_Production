@@ -69,6 +69,10 @@ per-user permission modes and grants unchanged.
 [`migrations/039_tub_in_tub_revenue_category.sql`](./migrations/039_tub_in_tub_revenue_category.sql)
 adds the Tub in Tub Collections category and maps it to the existing Other
 Revenue account (4190); it does not add a chart account or change posted entries.
+[`migrations/040_shift_report_category_control_numbers.sql`](./migrations/040_shift_report_category_control_numbers.sql)
+adds a manually entered, per-category `control_number` and parent `report_id`
+to `collection_revenue_items` (unique per business date), backfills existing
+category rows from their parent collection, and preserves historical values.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders
