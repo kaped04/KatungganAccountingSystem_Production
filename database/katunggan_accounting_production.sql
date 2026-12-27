@@ -190,9 +190,11 @@ CREATE TABLE `collections` (
 
 CREATE TABLE `collection_revenue_items` (
   `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `report_id` int(10) unsigned DEFAULT NULL,
   `collection_id` int(10) unsigned NOT NULL,
   `transaction_date` date NOT NULL,
   `control_number` varchar(50) DEFAULT NULL,
+  `control_number_key` varchar(50) GENERATED ALWAYS AS (upper(trim(`control_number`))) STORED,
   `category` varchar(50) NOT NULL,
   `other_description` varchar(255) DEFAULT NULL,
   `amount` decimal(12,2) NOT NULL DEFAULT 0.00,
@@ -200,9 +202,13 @@ CREATE TABLE `collection_revenue_items` (
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_cri_date_control_number` (`transaction_date`,`control_number`),
+  UNIQUE KEY `uq_cri_report_control_number` (`report_id`,`control_number_key`),
   KEY `idx_cri_collection_id` (`collection_id`),
+  KEY `idx_cri_report_id` (`report_id`),
+  KEY `idx_cri_control_number` (`control_number`),
   KEY `idx_cri_category` (`category`),
-  CONSTRAINT `fk_cri_collections` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+  CONSTRAINT `fk_cri_collections` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_cri_daily_sales_reports` FOREIGN KEY (`report_id`) REFERENCES `daily_sales_reports` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: collection_revenue_item_payments
