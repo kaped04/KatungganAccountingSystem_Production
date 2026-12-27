@@ -32,18 +32,14 @@ $canViewPurchases = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
 $canViewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view')
     || auth_user_can($pdo, 'Collections & Revenue', 'view');
-$canReviewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'check');
-$canViewAudit = auth_user_can($pdo, 'Audit Log', 'view') || auth_user_can($pdo, 'Audit Log', 'view_audit_log');
 $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 'view');
 $isAdmin = strcasecmp((string)($authUser['role'] ?? ''), 'Admin') === 0;
 $isManager = auth_user_is_manager($authUser);
 $canViewCheckedDailySales = ($isAdmin || $isManager)
     && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view');
 
-// Operational counts are queried only for roles permitted to see those records.
-$submittedShifts = 0;
+// Personal shift summaries are queried only for roles permitted to see them.
 $myShiftReports = [];
-$submittedShiftReports = [];
 
 if ($canViewShifts) {
     $myShiftsStmt = $pdo->prepare(
@@ -64,9 +60,9 @@ $checkedDailySales = [];
 $checkedSalesToday = 0.0;
 $selectedPeriodCheckedReports = 0;
 $dailySalesRangeError = '';
-$dailySalesPeriod = strtolower(trim((string)($_GET['daily_sales_period'] ?? 'weekly')));
+$dailySalesPeriod = strtolower(trim((string)($_GET['daily_sales_period'] ?? 'daily')));
 if (!in_array($dailySalesPeriod, ['daily', 'weekly', 'monthly'], true)) {
-    $dailySalesPeriod = 'weekly';
+    $dailySalesPeriod = 'daily';
 }
 $dailySalesDate = trim((string)($_GET['daily_sales_date'] ?? $today));
 $dailySalesWeekDate = trim((string)($_GET['daily_sales_week'] ?? $today));
@@ -149,36 +145,6 @@ if ($canViewCheckedDailySales) {
         $selectedPeriodCheckedReports += (int)$dailySalesRow['checked_reports'];
     }
 }
-if ($canReviewShifts) {
-    $submittedStmt = $pdo->query(
-        "SELECT r.id, r.business_date, r.shift, r.prepared_by, r.status,
-                COALESCE(r.cash_handover_amount, (
-                    SELECT COALESCE(SUM(c.cash_amount), 0)
-                    FROM collections c
-                    WHERE c.daily_sales_report_id = r.id AND c.status = 'Posted'
-                )) AS cash_amount
-         FROM daily_sales_reports r
-         WHERE r.status IN ('Submitted for Review', 'Submitted')
-           AND EXISTS (SELECT 1 FROM app_users pu JOIN app_roles pr ON pr.id=pu.role_id
-                       WHERE (pu.id=r.created_by_user_id
-                              OR (r.created_by_user_id IS NULL AND
-                                  (pu.username=r.prepared_by OR pu.full_name=r.prepared_by)))
-                         AND pr.name IN ('Staff', 'Receptionist', 'Encoder', 'Pantry'))
-         ORDER BY r.business_date DESC, r.id DESC
-         LIMIT 5"
-    );
-    $submittedShiftReports = $submittedStmt->fetchAll(PDO::FETCH_ASSOC);
-    $submittedShifts = (int)$pdo->query(
-        "SELECT COUNT(*) FROM daily_sales_reports r
-         WHERE r.status IN ('Submitted for Review', 'Submitted')
-           AND EXISTS (SELECT 1 FROM app_users pu JOIN app_roles pr ON pr.id=pu.role_id
-                       WHERE (pu.id=r.created_by_user_id
-                              OR (r.created_by_user_id IS NULL AND
-                                  (pu.username=r.prepared_by OR pu.full_name=r.prepared_by)))
-                         AND pr.name IN ('Staff', 'Receptionist', 'Encoder', 'Pantry'))"
-    )->fetchColumn();
-}
-
 $pendingPos = 0;
 if ($canViewPurchases) {
     if (!$canViewPurchaseFinancials) {
@@ -196,20 +162,33 @@ $revenueByCategory = [];
 $expensesByCategory = [];
 $expensesChartUnavailable = false;
 if ($canViewFinancial) {
-    $todayRevStmt = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM collections WHERE transaction_date = ? AND status = 'Posted' AND revenue_category <> 'Guest Deposit' AND (room_transaction_type IS NULL OR room_transaction_type <> 'Guest Deposit')");
+    $legacyRevenueCategoryExpr = revenueCategorySqlExpression('c.revenue_category');
+    $itemRevenueCategoryExpr = revenueCategorySqlExpression('cri.category');
+    $dashboardRevenueBaseCategoryExpr = "CASE WHEN cri.id IS NULL THEN {$legacyRevenueCategoryExpr} ELSE {$itemRevenueCategoryExpr} END";
+    $dashboardRevenueCategoryExpr = "CASE
+            WHEN {$dashboardRevenueBaseCategoryExpr} = 'Others'
+                 AND COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')) IS NOT NULL
+            THEN CONCAT('Others: ', COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')))
+            ELSE {$dashboardRevenueBaseCategoryExpr}
+         END";
+    $dashboardRevenueAmountExpr = 'CASE WHEN cri.id IS NULL THEN c.amount ELSE cri.amount END';
+    $dashboardNonDepositCondition = "LOWER(TRIM({$dashboardRevenueBaseCategoryExpr})) <> 'guest deposit'
+        AND NOT (LOWER(TRIM({$dashboardRevenueBaseCategoryExpr})) = 'room' AND LOWER(TRIM(COALESCE(c.room_transaction_type, ''))) = 'guest deposit')";
+
+    $todayRevStmt = $pdo->prepare(
+        "SELECT COALESCE(SUM({$dashboardRevenueAmountExpr}), 0)
+         FROM collections c
+         LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
+         WHERE c.transaction_date = ? AND c.status = 'Posted' AND {$dashboardNonDepositCondition}"
+    );
     $todayRevStmt->execute([$today]);
     $todayRevenue = (float)$todayRevStmt->fetchColumn();
 
-    $normalizedRevenueCategoryExpr = revenueCategorySqlExpression('cri.category');
-    $dashboardRevenueCategoryExpr = "CASE
-            WHEN {$normalizedRevenueCategoryExpr} = 'Others' THEN 'Others'
-            ELSE COALESCE(NULLIF(TRIM(cri.other_description), ''), {$normalizedRevenueCategoryExpr})
-         END";
     $revenueCategoryStmt = $pdo->prepare(
-        "SELECT {$dashboardRevenueCategoryExpr} AS category, SUM(cri.amount) AS total
-         FROM collection_revenue_items cri
-         JOIN collections c ON c.id = cri.collection_id
-         WHERE c.status = 'Posted' AND LOWER(TRIM(cri.category)) <> 'guest deposit' AND (c.room_transaction_type IS NULL OR c.room_transaction_type <> 'Guest Deposit') AND c.transaction_date BETWEEN ? AND ?
+        "SELECT {$dashboardRevenueCategoryExpr} AS category, COALESCE(SUM({$dashboardRevenueAmountExpr}), 0) AS total
+         FROM collections c
+         LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
+         WHERE c.status = 'Posted' AND {$dashboardNonDepositCondition} AND c.transaction_date BETWEEN ? AND ?
          GROUP BY {$dashboardRevenueCategoryExpr} ORDER BY total DESC, category"
     );
     $revenueCategoryStmt->execute([$monthStart, $monthEnd]);
@@ -453,65 +432,6 @@ $makeCategoryDoughnut = static function (array $rows, bool $includeClassificatio
 $revenueCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($revenueByCategory) : null;
 $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCategory, true) : null;
 
-function dashboard_audit_action_label(string $action): string
-{
-    if (preg_match('/^Password Reset by Admin for (.+)$/i', $action, $matches)) {
-        return 'Administrator reset password for ' . trim($matches[1]);
-    }
-    if (preg_match('/^User Created:\s*(.+)$/i', $action, $matches)) {
-        return 'User account created: ' . trim($matches[1]);
-    }
-
-    $knownActions = [
-        'Temporary Password Updated' => 'Temporary password changed',
-        'User Changed Personal Password' => 'Personal password changed',
-    ];
-    if (isset($knownActions[$action])) {
-        return $knownActions[$action];
-    }
-
-    return ucwords(strtolower(str_replace('_', ' ', $action)));
-}
-
-function dashboard_audit_entity_label(string $entity): string
-{
-    $knownEntities = [
-        'app_users' => 'User Account',
-        'app_roles' => 'User Role',
-        'app_role_permissions' => 'Role Permission',
-        'app_security_settings' => 'Security Settings',
-        'audit_log' => 'Audit Log',
-        'chart_of_accounts' => 'Chart of Accounts',
-        'journal_entries' => 'Journal Entry',
-        'accounting_category_mappings' => 'Accounting Mapping',
-        'database_backups' => 'Database Backup',
-    ];
-
-    if (isset($knownEntities[$entity])) {
-        return $knownEntities[$entity];
-    }
-
-    return ucwords(strtolower(str_replace('_', ' ', $entity)));
-}
-
-function dashboard_audit_actor_label(string $actor): string
-{
-    if (preg_match('/^(.*?)\s*\[(Admin|Manager|Staff|Receptionist|Encoder|Pantry)\]$/i', $actor, $matches)) {
-        $role = strtolower($matches[2]) === 'admin'
-            ? 'Administrator'
-            : ucfirst(strtolower($matches[2]));
-        return trim($matches[1]) . ' · ' . $role;
-    }
-
-    return $actor;
-}
-
-// Audit activity is restricted to explicitly authorized users; Managers and Staff get no query.
-$recentAudit = [];
-if ($canViewAudit) {
-    $auditStmt = $pdo->query("SELECT created_at, action, entity, actor FROM audit_log ORDER BY id DESC LIMIT 5");
-    $recentAudit = $auditStmt->fetchAll(PDO::FETCH_ASSOC);
-}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -547,13 +467,6 @@ if ($canViewAudit) {
                 <div class="summary-label">Today's Posted Collections</div>
                 <div class="summary-value"><?= pi_money($todayRevenue) ?></div>
                 <div class="summary-note">Operational collection total &middot; <?= pi_date(date('Y-m-d')) ?></div>
-            </a>
-            <?php endif; ?>
-            <?php if ($canReviewShifts): ?>
-            <a href="#shift-review-queue" class="summary-card">
-                <div class="summary-label">Submitted Shifts</div>
-                <div class="summary-value"><?= number_format($submittedShifts) ?></div>
-                <div class="summary-note">Awaiting review</div>
             </a>
             <?php endif; ?>
             <?php if ($canViewPurchases): ?>
@@ -937,95 +850,6 @@ if ($canViewAudit) {
             </section>
             <?php endif; ?>
 
-            <?php if ($canReviewShifts): ?>
-                <section class="panel" id="shift-review-queue">
-                    <div class="panel-header">
-                        <div>
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <h2 class="panel-title" style="margin: 0;">Shift Review Queue</h2>
-                                <?php if ($submittedShifts > 0): ?>
-                                    <span class="status-pill status-cancelled" style="background: #fef3c7; color: #92400e; font-weight: 700;">
-                                        <?= number_format($submittedShifts) ?> Awaiting Review
-                                    </span>
-                                <?php else: ?>
-                                    <span class="status-pill status-posted" style="background: #dcfce7; color: #166534; font-weight: 600;">
-                                        ✓ Up to Date
-                                    </span>
-                                <?php endif; ?>
-                            </div>
-                        </div>
-                        <a href="collections.php" class="btn btn-secondary btn-sm">All Shift Summaries</a>
-                    </div>
-                    <div class="table-wrap">
-                        <table class="data-table">
-                            <thead>
-                                <tr>
-                                    <th>Business Date</th>
-                                    <th>Shift</th>
-                                    <th>Prepared By</th>
-                                    <th>Cash Total</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php if ($submittedShifts > 0 && !empty($submittedShiftReports)): ?>
-                                    <?php foreach ($submittedShiftReports as $report): ?>
-                                        <tr>
-                                            <td><strong><?= pi_date($report['business_date']) ?></strong></td>
-                                            <td><span class="status-pill status-other"><?= pi_h($report['shift']) ?></span></td>
-                                            <td><?= pi_h($report['prepared_by'] ?: 'Staff') ?></td>
-                                            <td style="text-align: right;"><strong style="color: #166534; font-size: 13.5px;"><?= pi_money($report['cash_amount']) ?></strong></td>
-                                            <td style="text-align: right;">
-                                                <a href="collections.php?report_id=<?= (int)$report['id'] ?>" class="btn btn-primary btn-sm" style="background: #174a83; border-color: #174a83; font-weight: 600; white-space: nowrap;">
-                                                    Review Shift
-                                                </a>
-                                            </td>
-                                        </tr>
-                                    <?php endforeach; ?>
-                                <?php else: ?>
-                                    <tr>
-                                        <td colspan="5" class="empty-state" style="padding: 28px 16px; text-align: center;">
-                                            <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;">
-                                                <span style="display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; background: #ecfdf5; color: #16a34a;">
-                                                    <svg style="width: 20px; height: 20px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                        <path d="M20 6L9 17l-5-5"></path>
-                                                    </svg>
-                                                </span>
-                                                <strong style="color: #0f172a; font-size: 13.5px;">No Shifts Awaiting Review</strong>
-                                                <span style="color: #64748b; font-size: 12px; max-width: 320px;">
-                                                    All staff shift summaries have been checked and verified.
-                                                </span>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
-            <?php endif; ?>
-
-            <?php if ($canViewAudit): ?>
-                <section class="panel">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Recent System Activity</h2>
-                            <p class="panel-subtitle">Latest audited transactions and system operations</p>
-                        </div>
-                        <a href="settings.php" class="btn btn-secondary btn-sm">View in Settings</a>
-                    </div>
-                    <div class="table-wrap"><table class="data-table">
-                        <thead><tr><th>Timestamp</th><th>Action</th><th>Entity</th><th>Actor</th></tr></thead>
-                        <tbody>
-                        <?php if (!$recentAudit): ?>
-                            <tr><td colspan="4" class="empty-state">No recent activity recorded.</td></tr>
-                        <?php else: foreach ($recentAudit as $audit): ?>
-                            <tr><td><small><?= pi_datetime($audit['created_at']) ?></small></td><td><strong><?= pi_h(dashboard_audit_action_label((string)$audit['action'])) ?></strong></td><td><span class="status-pill status-other"><?= pi_h(dashboard_audit_entity_label((string)$audit['entity'])) ?></span></td><td><?= pi_h(dashboard_audit_actor_label((string)$audit['actor'])) ?></td></tr>
-                        <?php endforeach; endif; ?>
-                        </tbody>
-                    </table></div>
-                </section>
-            <?php endif; ?>
         </div>
     </main>
 </div>

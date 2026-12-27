@@ -2944,10 +2944,7 @@ try {
         }
     }
     if ($registerPaymentStatus !== '') {
-        if (in_array($registerPaymentStatus, ['Paid', 'Partially Paid', 'Unpaid'], true)) {
-            $registerWhere[] = "{$registerPaymentStatusExpr} = :register_payment_status";
-            $registerParams[':register_payment_status'] = $registerPaymentStatus;
-        } else {
+        if (!in_array($registerPaymentStatus, ['Paid', 'Partially Paid', 'Unpaid'], true)) {
             $registerError = 'The selected payment status filter is not valid.';
             $registerPaymentStatus = '';
         }
@@ -2974,21 +2971,104 @@ try {
                   c.control_number"
     );
     $registerRowsStatement->execute($registerParams);
-    $registerRows = $registerRowsStatement->fetchAll(PDO::FETCH_ASSOC);
+    $receiptRows = $registerRowsStatement->fetchAll(PDO::FETCH_ASSOC);
+    $registerRowsByControl = [];
+    foreach ($receiptRows as $receiptRow) {
+        $receiptId = (int)$receiptRow['id'];
+        $items = $allRevenueItems[$receiptId] ?? [];
+        if (!$items) {
+            $items = [[
+                'control_number' => $receiptRow['control_number'],
+                'category' => $receiptRow['revenue_category'],
+                'other_description' => $receiptRow['other_revenue_description'],
+                'amount' => (float)$receiptRow['revenue_total'],
+                'payments' => [
+                    'Cash' => (float)$receiptRow['cash_amount'],
+                    'Card' => (float)$receiptRow['card_amount'],
+                    'Online' => (float)$receiptRow['online_amount'],
+                ],
+            ]];
+        }
 
-    $registerSummaryStatement = $pdo->prepare(
-        "SELECT COUNT(*) AS receipt_count,
-                COALESCE(SUM({$registerRevenueExpr}), 0) AS revenue_total,
-                COALESCE(SUM(COALESCE(c.cash_amount, 0)), 0) AS cash_total,
-                COALESCE(SUM(COALESCE(c.card_amount, 0)), 0) AS card_total,
-                COALESCE(SUM(COALESCE(c.online_amount, 0)), 0) AS online_total,
-                COALESCE(SUM({$registerPaidExpr}), 0) AS paid_total,
-                COALESCE(SUM({$registerBalanceExpr}), 0) AS balance_total
-         {$registerFromSql}
-         WHERE {$registerWhereSql}"
-    );
-    $registerSummaryStatement->execute($registerParams);
-    $registerSummary = array_merge($registerSummary, $registerSummaryStatement->fetch(PDO::FETCH_ASSOC) ?: []);
+        foreach ($items as $item) {
+            $controlNumber = trim((string)($item['control_number'] ?? '')) ?: (string)$receiptRow['control_number'];
+            $groupKey = (string)$receiptId . ':' . $controlNumber;
+            if (!isset($registerRowsByControl[$groupKey])) {
+                $registerRowsByControl[$groupKey] = [
+                    'control_number' => $controlNumber,
+                    'shift' => (string)($receiptRow['shift'] ?? ''),
+                    'entered_by' => (string)($receiptRow['entered_by'] ?? ''),
+                    'breakdown' => [],
+                    'revenue_total' => 0.0,
+                    'cash_amount' => 0.0,
+                    'card_amount' => 0.0,
+                    'online_amount' => 0.0,
+                    'paid_total' => 0.0,
+                    'balance_due' => 0.0,
+                    'payment_status' => 'Unpaid',
+                ];
+            }
+
+            $category = (string)($item['category'] ?? '');
+            $categoryLabel = $category === 'Others'
+                ? (trim((string)($item['other_description'] ?? '')) ?: 'Others')
+                : ($category !== '' ? canonicalRevenueCategory($category) : 'Legacy category details unavailable');
+            $itemAmount = (float)($item['amount'] ?? 0);
+            $registerRowsByControl[$groupKey]['breakdown'][] = [
+                'category' => $categoryLabel,
+                'amount' => $itemAmount,
+            ];
+            $registerRowsByControl[$groupKey]['revenue_total'] += $itemAmount;
+
+            $itemPayments = is_array($item['payments'] ?? null) ? $item['payments'] : [];
+            if (count($items) === 1 && !$itemPayments) {
+                $itemPayments = [
+                    'Cash' => (float)$receiptRow['cash_amount'],
+                    'Card' => (float)$receiptRow['card_amount'],
+                    'Online' => (float)$receiptRow['online_amount'],
+                ];
+            }
+            $registerRowsByControl[$groupKey]['cash_amount'] += (float)($itemPayments['Cash'] ?? 0);
+            $registerRowsByControl[$groupKey]['card_amount'] += (float)($itemPayments['Card'] ?? 0);
+            $registerRowsByControl[$groupKey]['online_amount'] += (float)($itemPayments['Online'] ?? 0);
+        }
+    }
+
+    $registerRows = array_values($registerRowsByControl);
+    foreach ($registerRows as &$registerRow) {
+        $registerRow['paid_total'] = $registerRow['cash_amount'] + $registerRow['card_amount'] + $registerRow['online_amount'];
+        $registerRow['balance_due'] = $registerRow['revenue_total'] - $registerRow['paid_total'];
+        $registerRow['payment_status'] = $registerRow['paid_total'] <= 0.0001 && $registerRow['revenue_total'] > 0.0001
+            ? 'Unpaid'
+            : ($registerRow['paid_total'] + 0.0001 < $registerRow['revenue_total'] ? 'Partially Paid' : 'Paid');
+    }
+    unset($registerRow);
+    usort($registerRows, static fn(array $left, array $right): int => strnatcasecmp((string)$left['control_number'], (string)$right['control_number']));
+    if ($registerPaymentStatus !== '') {
+        $registerRows = array_values(array_filter($registerRows, static fn(array $row): bool => $row['payment_status'] === $registerPaymentStatus));
+    }
+
+    $registerSummary = [
+        'receipt_count' => count($registerRows),
+        'revenue_total' => 0.0,
+        'cash_total' => 0.0,
+        'card_total' => 0.0,
+        'online_total' => 0.0,
+        'paid_total' => 0.0,
+        'balance_total' => 0.0,
+    ];
+    foreach ($registerRows as $registerRow) {
+        foreach (['revenue_total', 'cash_amount', 'card_amount', 'online_amount', 'paid_total', 'balance_due'] as $sumField) {
+            $summaryField = match ($sumField) {
+                'cash_amount' => 'cash_total',
+                'card_amount' => 'card_total',
+                'online_amount' => 'online_total',
+                'balance_due' => 'balance_total',
+                default => $sumField,
+            };
+            $registerSummary[$summaryField] += (float)$registerRow[$sumField];
+        }
+    }
 
 } catch (PDOException $exception) {
     error_log('Daily collection register query failed: ' . $exception->getMessage());
@@ -3824,7 +3904,6 @@ if ($isRevenueChartsPartial) {
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
-                    <div class="register-summary-card"><span>Total Paid / Collected</span><strong><?= formatAmount($registerSummary['paid_total']) ?></strong></div>
                     <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
                 </div>
                     </div>
@@ -3867,30 +3946,26 @@ if ($isRevenueChartsPartial) {
                             <?php else: ?>
                                 <?php foreach ($registerRows as $registerRow): ?>
                                     <?php
-                                    $registerItems = $allRevenueItems[(int)$registerRow['id']] ?? [];
-                                    $registerStatusClass = $registerRow['payment_status'] === 'Paid'
-                                        ? 'register-status-paid'
-                                        : ($registerRow['payment_status'] === 'Partially Paid' ? 'register-status-partial' : 'register-status-unpaid');
+                                    $registerStatusClass = match ($registerRow['payment_status']) {
+                                        'Paid' => 'status-report-open',
+                                        'Partially Paid' => 'status-report-submitted',
+                                        default => 'status-report-returned',
+                                    };
                                     ?>
                                     <tr>
                                         <td><strong><?= escapeHtml($registerRow['control_number']) ?></strong></td>
                                         <td class="register-breakdown-cell">
                                             <ul class="register-breakdown-inline">
-                                                <?php if ($registerItems): ?>
-                                                    <?php foreach ($registerItems as $registerItem): ?>
-                                                        <?php $registerItemControl = trim((string)($registerItem['control_number'] ?? '')) ?: (string)$registerRow['control_number']; ?>
-                                                        <li><span><strong>#<?= escapeHtml($registerItemControl) ?></strong> · <?= escapeHtml($registerItem['category'] === 'Others' ? ($registerItem['other_description'] ?: 'Others') : canonicalRevenueCategory((string)$registerItem['category'])) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
-                                                    <?php endforeach; ?>
-                                                <?php else: ?>
-                                                    <li><span><?= escapeHtml($registerRow['revenue_category'] === 'Others' ? ($registerRow['other_revenue_description'] ?: 'Others') : ($registerRow['revenue_category'] ? canonicalRevenueCategory((string)$registerRow['revenue_category']) : 'Legacy category details unavailable')) ?></span><strong><?= formatAmount($registerRow['revenue_total']) ?></strong></li>
-                                                <?php endif; ?>
+                                                <?php foreach ($registerRow['breakdown'] as $registerItem): ?>
+                                                    <li><span><?= escapeHtml($registerItem['category']) ?></span><strong><?= formatAmount($registerItem['amount']) ?></strong></li>
+                                                <?php endforeach; ?>
                                             </ul>
                                         </td>
                                         <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['balance_due']) ?></td>
-                                        <td><span class="register-status <?= $registerStatusClass ?>"><?= escapeHtml($registerRow['payment_status']) ?></span></td>
+                                        <td class="register-payment-status-cell"><span class="status-pill <?= $registerStatusClass ?>"><?= escapeHtml($registerRow['payment_status']) ?></span></td>
                                         <td><?= escapeHtml($registerRow['entered_by'] ?: '—') ?></td>
                                     </tr>
                                 <?php endforeach; ?>
@@ -4227,9 +4302,16 @@ if ($isRevenueChartsPartial) {
                 <div class="filter-field">
                     <label for="reportPeriodMode">Date filter</label>
                     <select id="reportPeriodMode">
-                        <option value="range">Date range</option>
-                        <option value="month">Month</option>
+                        <option value="date">Date</option>
+                        <option value="range">Date Range</option>
+                        <option value="week">Weekly</option>
+                        <option value="month">Monthly</option>
                     </select>
+                </div>
+
+                <div class="filter-field" id="reportDateField">
+                    <label for="reportDate">Date</label>
+                    <input type="date" id="reportDate">
                 </div>
 
                 <div class="report-date-range" id="reportDateRangeFields">
@@ -4242,6 +4324,11 @@ if ($isRevenueChartsPartial) {
                     <label for="reportDateTo">Date to</label>
                     <input type="date" id="reportDateTo">
                     </div>
+                </div>
+
+                <div class="filter-field" id="reportWeekField" hidden>
+                    <label for="reportWeek">Week of</label>
+                    <input type="date" id="reportWeek">
                 </div>
 
                 <div class="filter-field" id="reportMonthField" hidden>
@@ -4299,11 +4386,6 @@ if ($isRevenueChartsPartial) {
             </div>
         </div>
 
-        <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal>
-                Close
-            </button>
-        </div>
     </div>
 </div>
 

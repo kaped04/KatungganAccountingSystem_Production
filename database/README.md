@@ -70,8 +70,8 @@ per-user permission modes and grants unchanged.
 adds the initial Tub Collections category and maps it to the existing Other
 Revenue account (4190); it does not add a chart account or change posted entries.
 Existing installations that already applied migration 039 should also apply
-`migrations/040_rename_tub_revenue_category.sql` to use the final Tub in Tub
-Collections category name.
+`migrations/042_normalize_tub_revenue_category.sql` to normalize the legacy
+“Tub in Tub” spelling in Collection mappings and source records to “Tub”.
 [`migrations/040_shift_report_category_control_numbers.sql`](./migrations/040_shift_report_category_control_numbers.sql)
 adds per-category control numbers and report links to revenue items, backfilling
 existing values from parent collection records.

@@ -935,6 +935,43 @@
         align-items: center !important;
         text-align: center !important;
     }
+    #plainPrintTheme table.expense-report-print-table {
+        width: 100% !important;
+        table-layout: fixed !important;
+        font-size: 7.5pt !important;
+    }
+    #plainPrintTheme table.expense-report-print-table th,
+    #plainPrintTheme table.expense-report-print-table td {
+        padding: 3px 4px !important;
+        font-size: 7.5pt !important;
+        line-height: 1.2 !important;
+        vertical-align: top !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
+        background: #ffffff !important;
+    }
+    #plainPrintTheme table.expense-report-print-table th:nth-child(1),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(1) { width: 9% !important; }
+    #plainPrintTheme table.expense-report-print-table th:nth-child(2),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(2) { width: 17% !important; }
+    #plainPrintTheme table.expense-report-print-table th:nth-child(3),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(3) { width: 28% !important; }
+    #plainPrintTheme table.expense-report-print-table th:nth-child(4),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(4),
+    #plainPrintTheme table.expense-report-print-table th:nth-child(5),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(5),
+    #plainPrintTheme table.expense-report-print-table th:nth-child(6),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(6) { width: 8.5% !important; }
+    #plainPrintTheme table.expense-report-print-table th:nth-child(7),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(7),
+    #plainPrintTheme table.expense-report-print-table th:nth-child(8),
+    #plainPrintTheme table.expense-report-print-table td:nth-child(8) { width: 10% !important; }
+    #plainPrintTheme table.expense-report-print-table th.numeric,
+    #plainPrintTheme table.expense-report-print-table td.numeric {
+        text-align: right !important;
+        white-space: nowrap !important;
+        font-variant-numeric: tabular-nums !important;
+    }
 </style>
 </head>
 <body id="plainPrintTheme" class="accounting-report ${orientation}${centerHeadings ? ' center-headings' : ''}${centerHeader ? ' center-header' : ''}${reportClass}">

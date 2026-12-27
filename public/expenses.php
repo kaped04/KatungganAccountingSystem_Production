@@ -289,7 +289,7 @@ try {
                 default => 'Expense ' . $category . ' · ' . ($paymentReferenceNumber ?: ($reference ?: ('#' . $id))),
             };
             $entryId = gl_create_source_draft($pdo, 'expenses', $id, $date, $entryDescription, $authUser);
-            $postingIssue = gl_try_auto_post_source($pdo, $entryId, $authUser);
+            $postingIssue = gl_try_auto_post_source($pdo, $entryId, $authUser, false);
             ex_audit($pdo, 'Record Expense', $id, [
                 'classification'=>$class,
                 'category'=>$category,
@@ -308,8 +308,7 @@ try {
             $_SESSION['expenses_submission_token'] = bin2hex(random_bytes(32));
             $submissionToken = $_SESSION['expenses_submission_token'];
             $success = 'Expense recorded.';
-            if ($postingIssue !== null) $ledgerNotice = 'A General Ledger draft was saved but not posted: ' . $postingIssue;
-            elseif (!auth_user_can($pdo, 'General Ledger', 'post')) $ledgerNotice = 'A General Ledger draft was created for an authorized Accounting/Admin user to post.';
+            if ($postingIssue !== null) $ledgerNotice = 'The expense was saved, but its General Ledger entry remains a draft: ' . $postingIssue;
         } elseif ($action === 'void') {
             auth_require_permission($pdo, 'Expenses', 'void');
             $reason = trim((string)($_POST['void_reason'] ?? ''));
@@ -535,7 +534,6 @@ try {
         $q = $pdo->prepare("
             SELECT * FROM ({$registerSql}) register_records
             ORDER BY expense_date DESC, record_id DESC, source_type ASC
-            LIMIT 1000
         ");
         $q->execute($registerParams);
         $reportExpenses=$q->fetchAll();
@@ -582,21 +580,20 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
 <?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
 <?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
-<section class="summary-grid">
+<!-- Summary cards removed: the report period controls are the primary report summary. -->
+<!-- <section class="summary-grid">
     <article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong></article>
     <article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong></article>
     <article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong></article>
-    <article class="summary-card"><span class="summary-label">Inventory Purchases (monitoring only)</span><strong class="summary-value">₱<?=number_format((float)$summary['inventory_purchases'],2)?></strong></article>
-    <article class="summary-card"><span class="summary-label">Voided Expenses</span><strong class="summary-value">₱<?=number_format((float)$summary['voided'],2)?></strong></article>
-</section>
+</section> -->
 <section class="panel expenses-table-panel">
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
     <div class="table-wrap">
-        <table class="data-table">
-            <thead><tr><th>Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th>Reference</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
+        <table class="data-table expenses-register-table">
+            <thead><tr><th>Date</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
             <tbody>
             <?php if (!$expenses): ?>
-                <tr><td colspan="11" class="empty-state">No records match these filters.</td></tr>
+                <tr><td colspan="7" class="empty-state">No records match these filters.</td></tr>
             <?php else: foreach ($expenses as $expense): ?>
                 <?php
                 $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
@@ -605,35 +602,46 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                     'Partially Paid' => 'inventory-payment-status-partial',
                     default => 'inventory-payment-status-unpaid',
                 };
+                $displayReferences = array_filter(
+                    [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? 'Maya ' . $expense['payment_reference_number'] : null],
+                    static fn($value) => $value !== null && $value !== ''
+                );
+                $detailPayload = [
+                    'source_type' => $expense['source_type'],
+                    'expense_date' => pi_date($expense['expense_date']),
+                    'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—',
+                    'classification' => $expense['classification'],
+                    'category' => $expense['category'],
+                    'payee' => $expense['payee'] ?: '—',
+                    'description' => $expense['description'] ?: '—',
+                    'payment_method' => $expense['payment_method'] ?: '—',
+                    'reference' => implode(' · ', $displayReferences) ?: '—',
+                    'amount' => '₱' . number_format((float)$expense['amount'], 2),
+                    'status' => $expense['status'],
+                    'void_reason' => $expense['void_reason'] ?: '—',
+                    'po_number' => $expense['po_number'] ?: '—',
+                    'receipt_reference' => $expense['receipt_reference'] ?: '—',
+                ];
+                $displayDescription = $isInventoryPurchase
+                    ? 'Inventory · ' . ($expense['po_number'] ?: 'Purchase')
+                    : ($expense['description'] ?: '—');
                 ?>
                 <tr data-source-type="<?=ex_h($expense['source_type'])?>">
-                    <td><?=pi_date($expense['expense_date'])?></td>
-                    <td><?=!empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—'?></td>
-                    <td><?=ex_h($expense['classification'])?></td>
-                    <td><?=ex_h($expense['category'])?></td>
-                    <td><?=ex_h($expense['payee'] ?: '—')?></td>
-                    <td>
-                        <?=ex_h($expense['description'] ?: '—')?>
-                        <?php if (!$isInventoryPurchase && $expense['status'] === 'Voided' && $expense['void_reason']): ?>
-                            <small class="expense-void-reason">Void reason: <?=ex_h($expense['void_reason'])?></small>
-                        <?php endif ?>
-                    </td>
-                    <td><?=ex_h($expense['payment_method'])?></td>
-                    <td>
-                        <?php
-                        $displayReferences = array_filter(
-                            [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? 'Maya ' . $expense['payment_reference_number'] : null],
-                            static fn($value) => $value !== null && $value !== ''
-                        );
-                        ?>
-                        <?=ex_h(implode(' · ', $displayReferences) ?: '—')?>
-                    </td>
-                    <td class="numeric">₱<?=number_format((float)$expense['amount'], 2)?></td>
-                    <td><span class="status-pill <?=$isInventoryPurchase ? $inventoryStatusClass : ($expense['status'] === 'Voided' ? 'status-cancelled' : 'status-posted')?>"><?=ex_h($expense['status'])?></span></td>
-                    <td class="action-column">
+                    <td data-label="Date"><?=pi_date($expense['expense_date'])?></td>
+                    <td data-label="Payee / Vendor"><?=ex_h($expense['payee'] ?: '—')?></td>
+                    <td data-label="Description / Purpose" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=ex_h($displayDescription)?></td>
+                    <td data-label="Payment"><?=ex_h($expense['payment_method'])?></td>
+                    <td data-label="Amount" class="numeric">₱<?=number_format((float)$expense['amount'], 2)?></td>
+                    <td data-label="Status"><span class="status-pill <?=$isInventoryPurchase ? $inventoryStatusClass : ($expense['status'] === 'Voided' ? 'status-cancelled' : 'status-posted')?>"><?=ex_h($expense['status'])?></span></td>
+                    <td data-label="Actions" class="action-column">
+                        <button type="button" class="expense-row-action" data-view-expense="<?=ex_h(json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT))?>" title="View Details" aria-label="View details for <?=ex_h($expense['payee'] ?: ($expense['po_number'] ?: 'expense'))?>">
+                            View
+                        </button>
                         <?php if (!$isInventoryPurchase && $canVoid && $expense['status'] === 'Recorded'): ?>
-                            <button type="button" class="btn btn-sm btn-secondary" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' · ' . $expense['category'] . ' · ₱' . number_format((float)$expense['amount'], 2))?>">Void</button>
-                        <?php else: ?>—<?php endif ?>
+                            <button type="button" class="expense-row-action expense-row-action-void" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' · ' . $expense['category'] . ' · ₱' . number_format((float)$expense['amount'], 2))?>" title="Void Expense" aria-label="Void expense for <?=ex_h($expense['payee'] ?: 'vendor')?>">
+                                Void
+                            </button>
+                        <?php endif ?>
                     </td>
                 </tr>
             <?php endforeach; endif ?>
@@ -643,6 +651,55 @@ $allCategories=array_merge($opexCategories,$cosCategories);
     <?=app_render_pagination($expensePagination, 'expenses.php', $_GET, 'expense records')?>
 </section>
 </main></div>
+<div class="modal" id="expenseDetailsModal" aria-hidden="true">
+    <div class="modal-dialog modal-paper">
+        <div class="modal-header">
+            <div><h2>Expense Details</h2></div>
+            <div class="expense-details-header-actions">
+                <span id="expenseDetailStatus" class="status-pill expense-details-status" hidden></span>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+        </div>
+        <div class="modal-body">
+            <div class="expense-details-content">
+                <section class="expense-details-highlight" aria-label="Expense amount and record summary">
+                    <div class="expense-details-amount"><span>Total Expense</span><strong id="expenseDetailAmount">?</strong></div>
+                    <div class="expense-details-highlight-meta">
+                        <div><span>Record Type</span><strong id="expenseDetailSourceType">?</strong></div>
+                        <div><span>Expense Date</span><strong id="expenseDetailHighlightDate">?</strong></div>
+                    </div>
+                </section>
+                <section class="expense-details-section">
+                    <h3>Basic Information</h3>
+                    <dl class="expense-details-grid">
+                        <div><dt>Payee / Vendor</dt><dd id="expenseDetailPayee">?</dd></div>
+                        <div><dt>Payment Method</dt><dd id="expenseDetailPayment">?</dd></div>
+                        <div><dt>Classification</dt><dd id="expenseDetailClassification">?</dd></div>
+                        <div><dt>Category</dt><dd id="expenseDetailCategory">?</dd></div>
+                        <div><dt>Date</dt><dd id="expenseDetailDate">?</dd></div>
+                        <div><dt>Voucher Date</dt><dd id="expenseDetailVoucherDate">?</dd></div>
+                    </dl>
+                </section>
+                <section class="expense-details-section">
+                    <h3>Transaction References</h3>
+                    <dl class="expense-details-grid expense-details-reference-grid">
+                        <div><dt>Purchase Order</dt><dd id="expenseDetailPurchaseOrder">?</dd></div>
+                        <div><dt>Receipt Reference</dt><dd id="expenseDetailReceiptReference">?</dd></div>
+                        <div><dt>Reference</dt><dd id="expenseDetailReference">?</dd></div>
+                    </dl>
+                </section>
+                <section class="expense-details-section expense-details-description">
+                    <h3>Description / Purpose</h3>
+                    <p id="expenseDetailDescription">?</p>
+                </section>
+                <section id="expenseDetailVoidSection" class="expense-details-section expense-details-void" hidden>
+                    <h3>Void Information</h3>
+                    <dl class="expense-details-grid"><div class="expense-details-wide"><dt>Void Reason</dt><dd id="expenseDetailVoidReason">?</dd></div></dl>
+                </section>
+            </div>
+        </div>
+    </div>
+</div>
 <div class="modal" id="recordExpenseModal" aria-hidden="true"><div class="modal-dialog modal-wide"><form method="post" id="recordExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="submission_token" value="<?=ex_h($submissionToken)?>"><input type="hidden" name="voucher_reference_nonce" value="<?=ex_h($voucherReferenceNonce)?>"><input type="hidden" name="action" value="create"><div class="modal-header"><div><h2>Record Expense or Voucher</h2><p>Record a standard expense, cash voucher, or check voucher.</p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><?php if(!$canAdd): ?><div class="notice notice-error" role="alert">Your current session role (<?=ex_h($user['role'])?>) does not have permission to save expenses. An Admin must grant the Expenses add permission in Settings.</div><?php endif ?><div class="form-grid expenses-form-grid">
 <label id="expenseDateLabel"><span id="expenseDateText">Expense Date</span><input type="date" name="expense_date" id="expenseDate" required value="<?=date('Y-m-d')?>"></label>
 <label id="voucherDateLabel" style="display:none;"><span id="voucherDateText">Voucher Date</span><input type="date" name="voucher_date" id="voucherDate"></label>
@@ -664,55 +721,83 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <div class="modal" id="expenseReportsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
-            <div><h2>Expenses &amp; COS Reports</h2><p>Export or print based on the currently selected date range and table filters.</p></div>
+            <div><h2>Expenses &amp; COS Reports</h2><p>Generate a report for the selected date or period.</p></div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
         <div class="modal-body">
-            <div class="report-summary">
-                <div><div class="muted-text">Recorded Disbursements</div><strong>₱<?=number_format((float)$summary['total'],2)?></strong></div>
-                <div><div class="muted-text">Operating Expenses (OPEX)</div><strong>₱<?=number_format((float)$summary['opex'],2)?></strong></div>
-                <div><div class="muted-text">Cost of Services (COS)</div><strong>₱<?=number_format((float)$summary['cos'],2)?></strong></div>
-                <div><div class="muted-text">Inventory Purchases (monitoring only)</div><strong>₱<?=number_format((float)$summary['inventory_purchases'],2)?></strong></div>
-                <div><div class="muted-text">Voided Expenses</div><strong>₱<?=number_format((float)$summary['voided'],2)?></strong></div>
-            </div>
-            <div class="expense-report-meta-row">
-                <p class="expense-report-period"><?=($from||$to)?'Period: '.($from ? pi_date($from) : 'Beginning').' to '.($to ? pi_date($to) : 'Today'):'Period: All dates'?> · <?=number_format($totalExpensesCount)?> <?=$totalExpensesCount===1?'record':'records'?></p>
+            <div class="report-filters expense-report-filters">
+                <div class="filter-field"><label for="expenseReportMode">Date filter</label>
+                    <select id="expenseReportMode">
+                        <option value="date" selected>Date</option>
+                        <option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option>
+                    </select>
+                </div>
+                <div class="filter-field" id="expenseReportDateField" hidden><label for="expenseReportDate">Date</label><input type="date" id="expenseReportDate"></div>
+                <div class="report-date-range" id="expenseReportRangeFields" hidden>
+                    <div class="filter-field"><label for="expenseReportFrom">Date from</label><input type="date" id="expenseReportFrom"></div>
+                    <div class="filter-field"><label for="expenseReportTo">Date to</label><input type="date" id="expenseReportTo"></div>
+                </div>
+                <div class="filter-field" id="expenseReportWeekField" hidden><label for="expenseReportWeek">Week of</label><input type="date" id="expenseReportWeek"></div>
+                <div class="filter-field" id="expenseReportMonthField" hidden><label for="expenseReportMonth">Month</label><input type="month" id="expenseReportMonth"></div>
+                <button type="button" class="btn btn-primary" id="generateExpenseReport">Generate Report</button>
                 <div class="expense-report-actions">
                     <div class="report-export-menu-wrap">
-                        <button type="button" class="report-export-toggle" id="expenseReportExportToggle" aria-label="Download report" aria-haspopup="menu" aria-controls="expenseReportExportMenu" aria-expanded="false">
-                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
-                                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3"></path>
-                            </svg>
+                        <button type="button" class="report-export-toggle" id="expenseReportExportToggle" aria-label="Download report" aria-haspopup="menu" aria-controls="expenseReportExportMenu" aria-expanded="false" disabled>
+                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" /></svg>
                         </button>
                         <div class="report-export-menu" id="expenseReportExportMenu" role="menu" aria-label="Report export options" hidden>
-                            <button type="button" id="expensePrint" role="menuitem">Download PDF</button>
-                            <button type="button" id="expenseExport" role="menuitem">Export CSV</button>
+                            <button type="button" id="expensePrint" role="menuitem" disabled>Download PDF</button>
+                            <button type="button" id="expenseExport" role="menuitem" disabled>Export CSV</button>
                         </div>
                     </div>
                 </div>
             </div>
+            <div class="report-generation-error" id="expenseReportError" role="alert" hidden></div>
+            <div class="report-summary expense-report-summary">
+                <div><div class="muted-text">Report Period</div><strong id="expenseReportPeriod">All Dates</strong></div>
+                <div><div class="muted-text">Transactions</div><strong id="expenseReportTransactions"><?=number_format(count($reportExpenses))?></strong></div>
+            </div>
             <div class="table-wrap expenses-report-preview">
-                <table class="data-table">
-                    <thead><tr><th>Date</th><th>Voucher Date</th><th>Classification</th><th>Category</th><th>Payee</th><th>Purpose</th><th>Payment / Status</th><th class="numeric">Amount</th></tr></thead>
-                    <tbody>
-                    <?php if(!$reportExpenses): ?>
-                        <tr><td colspan="8" class="empty-state">No records to preview.</td></tr>
-                    <?php else: foreach($reportExpenses as $expense): ?>
+                <table class="data-table" id="expenseReportTable">
+                    <thead><tr><th>Date</th><th>Control Number(s)</th><th>Description</th><th class="numeric">Cash</th><th class="numeric">Card</th><th class="numeric">Online</th><th class="numeric">Total</th><th>Remarks</th></tr></thead>
+                    <tbody id="expenseReportTableBody">
+                    <?php if (!$reportExpenses): ?>
+                        <tr><td colspan="8" class="empty-state">No records match this report.</td></tr>
+                    <?php else: foreach ($reportExpenses as $expense): ?>
                         <?php
-                        $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
-                        $reportPaymentMethod = $isInventoryPurchase
-                            ? $expense['payment_method'] . ' · ' . $expense['status']
-                            : $expense['payment_method'];
+                        $reportSourceType = (string)$expense['source_type'];
+                        $reportPaymentMethod = trim((string)($expense['payment_method'] ?? ''));
+                        $reportMethodKey = strtolower($reportPaymentMethod);
+                        $reportAmount = (float)$expense['amount'];
+                        $reportCash = in_array($reportMethodKey, ['cash', 'cash voucher'], true) ? $reportAmount : 0.0;
+                        $reportCard = in_array($reportMethodKey, ['card', 'credit card'], true) ? $reportAmount : 0.0;
+                        $reportOnline = in_array($reportMethodKey, ['online', 'maya', 'gcash'], true) ? $reportAmount : 0.0;
+                        $reportControl = $reportSourceType === 'inventory_purchase'
+                            ? implode(' | ', array_filter([trim((string)($expense['po_number'] ?? '')), trim((string)($expense['receipt_reference'] ?? ''))]))
+                            : (trim((string)($expense['reference_number'] ?? '')) ?: trim((string)($expense['payment_reference_number'] ?? '')));
+                        $reportDescriptionParts = [
+                            $reportSourceType === 'inventory_purchase' ? 'Inventory Purchase' : (string)$expense['category'],
+                            trim((string)($expense['payee'] ?? '')),
+                        ];
+                        if ($reportSourceType !== 'inventory_purchase') {
+                            $reportDescriptionParts[] = trim((string)($expense['description'] ?? ''));
+                        }
+                        $reportDescription = implode(' | ', array_filter($reportDescriptionParts));
+                        $reportRemarks = trim((string)($expense['status'] ?? ''));
+                        if (!in_array($reportMethodKey, ['cash', 'cash voucher', 'card', 'credit card', 'online', 'maya', 'gcash'], true) && $reportPaymentMethod !== '') {
+                            $reportRemarks = trim($reportRemarks . '; Paid via ' . $reportPaymentMethod, '; ');
+                        }
+                        if (!empty($expense['void_reason'])) $reportRemarks = trim($reportRemarks . '; ' . $expense['void_reason'], '; ');
                         ?>
-                        <tr data-source-type="<?=ex_h($expense['source_type'])?>">
+                        <tr data-expense-report-row data-date="<?=ex_h($expense['expense_date'])?>" data-cash="<?=number_format($reportCash, 2, '.', '')?>" data-card="<?=number_format($reportCard, 2, '.', '')?>" data-online="<?=number_format($reportOnline, 2, '.', '')?>" data-total="<?=number_format($reportAmount, 2, '.', '')?>">
                             <td><?=pi_date($expense['expense_date'])?></td>
-                            <td><?=!empty($expense['voucher_date'])?pi_date($expense['voucher_date']):'—'?></td>
-                            <td><?=ex_h($expense['classification'])?></td>
-                            <td><?=ex_h($expense['category'])?></td>
-                            <td><?=ex_h($expense['payee'] ?: '—')?></td>
-                            <td><?=ex_h($expense['description'] ?: '—')?></td>
-                            <td><?=ex_h($reportPaymentMethod)?></td>
-                            <td class="numeric">₱<?=number_format((float)$expense['amount'],2)?></td>
+                            <td><?= $reportControl !== '' ? ex_h($reportControl) : '&mdash;' ?></td>
+                            <td><?= $reportDescription !== '' ? ex_h($reportDescription) : '&mdash;' ?></td>
+                            <td class="numeric">&#8369;<?=number_format($reportCash, 2)?></td>
+                            <td class="numeric">&#8369;<?=number_format($reportCard, 2)?></td>
+                            <td class="numeric">&#8369;<?=number_format($reportOnline, 2)?></td>
+                            <td class="numeric">&#8369;<?=number_format($reportAmount, 2)?></td>
+                            <td><?= $reportRemarks !== '' ? ex_h($reportRemarks) : '&mdash;' ?></td>
                         </tr>
                     <?php endforeach; endif ?>
                     </tbody>

@@ -833,8 +833,8 @@ document.addEventListener('DOMContentLoaded', function () {
         metadata.className = 'rcv-group-meta rcv-group-required-meta';
         metadata.append(
             addField('Actual Supplier / Store Name *', supplier),
-            addField('Receipt Date & Time *', receiptDate),
-            addField('Payment Method', paymentMethod)
+            addField('Payment Method *', paymentMethod),
+            addField('Receipt Date & Time *', receiptDate)
         );
         const optionalMetadata = document.createElement('div');
         optionalMetadata.className = 'rcv-group-meta rcv-group-optional-meta';
@@ -1191,6 +1191,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
     const poDetailsCancelButton = document.getElementById('poDetailsCancelBtn');
+    const poDetailsHeaderStatus = document.getElementById('poDetailsHeaderStatus');
     const supplierPaymentModal = document.getElementById('supplierPaymentModal');
     const supplierPaymentForm = document.getElementById('supplierPaymentForm');
     const supplierPaymentReceiptId = document.getElementById('supplierPaymentReceiptId');
@@ -1284,6 +1285,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
             poDetailsBody.innerHTML = '<div class="empty-state">Loading purchase order details...</div>';
             if (poDetailsCancelButton) poDetailsCancelButton.hidden = true;
+            if (poDetailsCancelButton?.closest('.modal-footer')) poDetailsCancelButton.closest('.modal-footer').hidden = true;
+            if (poDetailsHeaderStatus) poDetailsHeaderStatus.hidden = true;
             openModal(poDetailsModal);
 
             fetch('purchases.php?api=get_po&id=' + poId)
@@ -1298,6 +1301,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     const items = data.items || [];
                     const receipts = data.receipts || [];
                     const canViewFinancials = data.can_view_financials === true;
+                    const canViewItemCosts = data.can_view_item_costs === true;
                     const canRecordSupplierPayments = data.can_record_supplier_payments === true;
                     const canApproveExcess = data.can_approve_excess === true;
                     const csrfToken = data.csrf_token || (document.querySelector('input[name="_csrf"]')?.value || '');
@@ -1314,9 +1318,14 @@ document.addEventListener('DOMContentLoaded', function () {
                     else if (st === 'Closed') statusPillClass = 'status-draft';
                     else if (st === 'Cancelled' || st === 'Rejected') statusPillClass = 'status-rejected';
 
+                    if (poDetailsHeaderStatus) {
+                        poDetailsHeaderStatus.className = 'status-pill ' + statusPillClass + ' po-details-status-pill';
+                        poDetailsHeaderStatus.textContent = po.status || '?';
+                        poDetailsHeaderStatus.hidden = false;
+                    }
+
                     html += '<div class="po-details-heading">';
                     html += '<div class="order-info-po-number"><span class="label">PO Number</span><strong>' + escapeHtml(po.po_number) + '</strong></div>';
-                    html += '<div class="order-info-status"><span class="label">Current Status</span><div><span class="status-pill ' + statusPillClass + '">' + escapeHtml(po.status) + '</span></div></div>';
                     html += '</div>';
                     html += '<div class="order-info-banner order-info-banner-compact">';
                     html += '<div class="order-info-meta-row">';
@@ -1364,7 +1373,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
                             html += '<td class="numeric"><strong>' + formatQty(receivedQty) + ' / ' + formatQty(pendingQty) + '</strong></td>';
                             html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
-                            html += '<td class="numeric">' + (canViewFinancials ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
+                            html += '<td class="numeric">' + (canViewItemCosts ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
                             html += '</tr>';
                         });
                         html += '</tbody></table></div>';
@@ -1403,7 +1412,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 html += '<div><a href="' + escapeHtml(r.invoice_attachment_url) + '" target="_blank" rel="noopener noreferrer">View Scan</a></div>';
                             }
                             html += '</div>';
-                            html += '<div><span class="label">Receipt Total</span><strong>' + (canViewFinancials && r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : (canViewFinancials ? '—' : 'Restricted')) + '</strong></div>';
+                            html += '<div><span class="label">Receipt Total</span><strong>' + (canViewItemCosts && r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : (canViewItemCosts ? '—' : 'Restricted')) + '</strong></div>';
                             html += '<div><span class="label">Payment</span>';
                             const receiptTotal = parseFloat(r.total_receipt_cost || 0);
                             let initialAmountPaid = parseFloat(r.amount_paid || 0);
@@ -1447,7 +1456,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             }
                             html += '</div></div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';
-                            html += '<th>Item</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received</th><th class="numeric">Unit Cost</th><th class="numeric">Total Cost</th>';
+                            html += '<th>Item</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received</th><th class="numeric">Total Cost</th>';
                             html += '</tr></thead><tbody>';
                             (r.items || []).forEach(function (item) {
                                 const receivedQty = parseFloat(item.quantity_received || 0);
@@ -1458,21 +1467,17 @@ document.addEventListener('DOMContentLoaded', function () {
                                         : (item.unit_cost !== null && item.unit_cost !== undefined
                                             ? parseFloat(item.unit_cost) * receivedQty
                                             : null));
-                                const actualUnitCost = receivedQty > 0 && lineCost !== null
-                                    ? lineCost / receivedQty
-                                    : (item.received_unit_cost || item.unit_cost || null);
                                 html += '<tr>';
                                 const itemStatus = receivedQty > 0 ? 'Received' : 'Pending';
                                 html += '<td>' + escapeHtml(item.item_name || 'Item') + (item.unit ? ' [' + escapeHtml(item.unit) + ']' : '')
                                     + ' <span class="status-pill ' + (itemStatus === 'Received' ? 'status-fully-received' : 'status-draft') + '">' + itemStatus + '</span></td>';
                                 html += '<td class="numeric">' + formatQty(item.quantity_ordered) + '</td>';
                                 html += '<td class="numeric">' + formatQty(item.quantity_received) + '</td>';
-                                html += '<td class="numeric">' + (canViewFinancials && actualUnitCost !== null ? formatMoney(parseFloat(actualUnitCost)) : (canViewFinancials ? '—' : 'Restricted')) + '</td>';
-                                html += '<td class="numeric">' + (canViewFinancials && lineCost !== null ? formatMoney(lineCost) : (canViewFinancials ? '—' : 'Restricted')) + '</td>';
+                                html += '<td class="numeric">' + (canViewItemCosts && lineCost !== null ? formatMoney(lineCost) : (canViewItemCosts ? '—' : 'Restricted')) + '</td>';
                                 html += '</tr>';
                             });
                             if (!r.items || r.items.length === 0) {
-                                html += '<tr><td colspan="5" class="muted-text">No receipt item details are available.</td></tr>';
+                                html += '<tr><td colspan="4" class="muted-text">No receipt item details are available.</td></tr>';
                             }
                             html += '</tbody></table></div>';
                             html += '<div class="receipt-history-footer"><div><strong>Received by:</strong> ' + escapeHtml(r.received_by || '—');
@@ -1515,6 +1520,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         && parseFloat(po.total_received || 0) <= 0.0001;
                     if (poDetailsCancelButton) {
                         poDetailsCancelButton.hidden = !canCancelThisOrder;
+                        if (poDetailsCancelButton.closest('.modal-footer')) {
+                            poDetailsCancelButton.closest('.modal-footer').hidden = !canCancelThisOrder;
+                        }
                         poDetailsCancelButton.dataset.poId = canCancelThisOrder ? String(po.id) : '';
                         poDetailsCancelButton.dataset.poNumber = canCancelThisOrder ? String(po.po_number || '') : '';
                     }
@@ -1542,7 +1550,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // PRINT PENDING ITEMS (read-only consolidated purchasing checklist)
     // =========================================================================
     const printPendingItemsBtn = document.getElementById('btnPrintPendingItems');
-    const printPendingItemsLabel = document.getElementById('printPendingItemsLabel');
+    const generatePendingItemsPrint = document.getElementById('generatePendingItemsPrint');
     if (printPendingItemsBtn) {
         const escapeReportHtml = function (value) {
             return String(value === null || value === undefined ? '' : value)
@@ -1559,15 +1567,49 @@ document.addEventListener('DOMContentLoaded', function () {
             const rounded = Math.round(num * 1000) / 1000;
             return rounded.toString();
         };
-        const buildPendingReportHtml = function (data) {
+        const buildPendingReportHtml = function (data, section) {
             const rows = Array.isArray(data.rows) ? data.rows : [];
             const generatedAt = data.generated_at || new Date().toLocaleString('en-US');
-            const totalItems = Number(data.total_items !== undefined ? data.total_items : rows.length);
-            let bodyHtml = '';
-            if (rows.length === 0) {
-                bodyHtml = '<tr><td colspan="4" class="empty-row">No pending purchase items to print.</td></tr>';
-            } else {
+            const sectionRows = [];
+            let title = 'CONSOLIDATED PENDING PURCHASE ITEMS';
+            let subtitle = '';
+            let headers = ['Date', 'Purchase Order No.', 'Item Name', 'Qty to Buy'];
+            let totalLabel = 'Total Pending PO Items';
+            if (section === 'overview') {
+                title = 'PURCHASE ORDER OVERVIEW';
+                subtitle = 'Pending purchase items grouped by purchase order';
+                headers = ['Date', 'Purchase Order No.', 'Pending Item Count'];
+                totalLabel = 'Purchase Orders Listed';
+                const byOrder = new Map();
                 rows.forEach(function (row) {
+                    const key = String(row.po_number || '');
+                    if (!byOrder.has(key)) byOrder.set(key, { date: row.order_date || row.date || '', po_number: key, item_count: 0 });
+                    byOrder.get(key).item_count += 1;
+                });
+                sectionRows.push.apply(sectionRows, Array.from(byOrder.values()));
+            } else if (section === 'items') {
+                title = 'PENDING PURCHASE ITEM DETAILS';
+                subtitle = 'Item names and quantities for the selected period';
+                headers = ['Purchase Order No.', 'Item Name', 'Qty to Buy'];
+                totalLabel = 'Pending Items Listed';
+                rows.forEach(function (row) { sectionRows.push(row); });
+            } else {
+                rows.forEach(function (row) { sectionRows.push(row); });
+            }
+            const totalCount = section === 'overview' ? sectionRows.length : (Number(data.total_items !== undefined ? data.total_items : rows.length));
+            let bodyHtml = '';
+            if (sectionRows.length === 0) {
+                bodyHtml = '<tr><td colspan="' + headers.length + '" class="empty-row">No records match the selected section and period.</td></tr>';
+            } else if (section === 'overview') {
+                sectionRows.forEach(function (row) {
+                    bodyHtml += '<tr><td>' + escapeReportHtml(row.date) + '</td><td>' + escapeReportHtml(row.po_number) + '</td><td class="numeric">' + escapeReportHtml(String(row.item_count)) + '</td></tr>';
+                });
+            } else if (section === 'items') {
+                sectionRows.forEach(function (row) {
+                    bodyHtml += '<tr><td>' + escapeReportHtml(row.po_number || '') + '</td><td>' + escapeReportHtml(row.item_name || '') + '</td><td class="numeric">' + escapeReportHtml(formatReportQty(row.qty_to_buy)) + '</td></tr>';
+                });
+            } else {
+                sectionRows.forEach(function (row) {
                     bodyHtml += '<tr>'
                         + '<td class="col-date">' + escapeReportHtml(row.date || '') + '</td>'
                         + '<td class="col-po">' + escapeReportHtml(row.po_number || '') + '</td>'
@@ -1578,21 +1620,82 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             return {
                 generatedAt: generatedAt,
-                tableHtml: '<table class="report-print-table"><thead><tr><th>Date</th><th>Purchase Order No.</th><th>Item Name</th><th class="numeric">Qty to Buy</th></tr></thead>'
-                    + '<tbody>' + bodyHtml + '</tbody><tfoot><tr class="total-row"><td colspan="3">Total Pending PO Items: ' + escapeReportHtml(String(totalItems)) + '</td><td></td></tr></tfoot></table>'
+                title: title,
+                subtitle: subtitle,
+                tableHtml: '<table class="report-print-table"><thead><tr>' + headers.map(function (header) { return '<th>' + escapeReportHtml(header) + '</th>'; }).join('') + '</tr></thead>'
+                    + '<tbody>' + bodyHtml + '</tbody><tfoot><tr class="total-row"><td colspan="' + (headers.length - 1) + '">' + escapeReportHtml(totalLabel) + ': ' + escapeReportHtml(String(totalCount)) + '</td><td></td></tr></tfoot></table>'
             };
         };
 
         let printPendingItemsController = null;
-        printPendingItemsBtn.addEventListener('click', function () {
-            if (printPendingItemsBtn.disabled) return;
+        const pendingReportSection = document.getElementById('pendingReportSection');
+        const pendingReportMode = document.getElementById('pendingReportMode');
+        const pendingReportDateField = document.getElementById('pendingReportDateField');
+        const pendingReportDate = document.getElementById('pendingReportDate');
+        const pendingReportRangeFields = document.getElementById('pendingReportRangeFields');
+        const pendingReportWeek = document.getElementById('pendingReportWeek');
+        const pendingReportWeekField = document.getElementById('pendingReportWeekField');
+        const pendingReportFrom = document.getElementById('pendingReportFrom');
+        const pendingReportTo = document.getElementById('pendingReportTo');
+        const pendingReportMonth = document.getElementById('pendingReportMonth');
+        const pendingReportMonthField = document.getElementById('pendingReportMonthField');
+        const pendingReportError = document.getElementById('pendingReportError');
+        const updatePendingReportMode = function () {
+            const mode = pendingReportMode?.value || 'date';
+            if (pendingReportDateField) pendingReportDateField.hidden = mode !== 'date';
+            if (pendingReportRangeFields) pendingReportRangeFields.hidden = mode !== 'range';
+            if (pendingReportWeekField) pendingReportWeekField.hidden = mode !== 'week';
+            if (pendingReportMonthField) pendingReportMonthField.hidden = mode !== 'month';
+            if (pendingReportError) pendingReportError.hidden = true;
+        };
+        const getPendingReportRange = function () {
+            const mode = pendingReportMode?.value || 'date';
+            let from = '', to = '';
+            const toIso = function (date) {
+                return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+            };
+            if (mode === 'date') from = to = pendingReportDate?.value || '';
+            else if (mode === 'range') { from = pendingReportFrom?.value || ''; to = pendingReportTo?.value || ''; }
+            else if (mode === 'week') {
+                const selected = pendingReportWeek?.value || '';
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(selected)) return null;
+                const [year, month, day] = selected.split('-').map(Number);
+                const start = new Date(year, month - 1, day);
+                start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+                const end = new Date(start); end.setDate(end.getDate() + 6);
+                from = toIso(start); to = toIso(end);
+            } else {
+                const selected = pendingReportMonth?.value || '';
+                if (!/^\d{4}-\d{2}$/.test(selected)) return null;
+                const [year, month] = selected.split('-').map(Number);
+                from = selected + '-01'; to = selected + '-' + String(new Date(year, month, 0).getDate()).padStart(2, '0');
+            }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) return null;
+            return { from: from, to: to };
+        };
+        pendingReportMode?.addEventListener('change', updatePendingReportMode);
+        [pendingReportDate, pendingReportFrom, pendingReportTo, pendingReportWeek, pendingReportMonth, pendingReportSection].forEach(function (field) {
+            field?.addEventListener('change', function () { if (pendingReportError) pendingReportError.hidden = true; });
+        });
+        updatePendingReportMode();
+        generatePendingItemsPrint?.addEventListener('click', function () {
+            if (generatePendingItemsPrint.disabled) return;
+            const range = getPendingReportRange();
+            if (!range) {
+                if (pendingReportError) {
+                    pendingReportError.textContent = 'Choose valid dates. Date From must be on or before Date To.';
+                    pendingReportError.hidden = false;
+                }
+                return;
+            }
             if (printPendingItemsController) printPendingItemsController.abort();
             printPendingItemsController = new AbortController();
-            const originalLabel = printPendingItemsLabel?.textContent || 'Print PO';
-            printPendingItemsBtn.disabled = true;
-            if (printPendingItemsLabel) printPendingItemsLabel.textContent = 'Preparing…';
+            const section = pendingReportSection?.value || 'checklist';
+            const originalLabel = generatePendingItemsPrint.textContent;
+            generatePendingItemsPrint.disabled = true;
+            generatePendingItemsPrint.textContent = 'Preparing…';
 
-            fetch('purchases.php?api=pending_purchase_items', {
+            fetch('purchases.php?api=pending_purchase_items&from=' + encodeURIComponent(range.from) + '&to=' + encodeURIComponent(range.to), {
                 method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',
@@ -1605,26 +1708,31 @@ document.addEventListener('DOMContentLoaded', function () {
                 })
                 .then(function (data) {
                     if (data && data.error) throw new Error(data.error);
-                    const report = buildPendingReportHtml(data || {});
+                    const report = buildPendingReportHtml(data || {}, section);
                     if (!window.KatungganPlainPrint) throw new Error('PDF printing is unavailable. Please reload the page and try again.');
                     window.KatungganPlainPrint({
-                        title: 'CONSOLIDATED PENDING PURCHASE ITEMS',
-                        subtitle: '',
-                        period: 'All pending purchase items',
+                        title: report.title,
+                        subtitle: report.subtitle,
+                        period: data.period || range.from + ' to ' + range.to,
                         orientation: 'portrait',
                         showSystem: false,
                         showGenerated: false,
                         meta: [{ label: 'Generated Date', value: report.generatedAt }],
                         tableHtml: report.tableHtml
                     });
+                    const printModal = document.getElementById('printPoModal');
+                    if (printModal && typeof closeModal === 'function') closeModal(printModal);
                 })
                 .catch(function (error) {
                     if (error && error.name === 'AbortError') return;
-                    window.alert(error && error.message ? error.message : 'Unable to prepare the pending purchase items report.');
+                    if (pendingReportError) {
+                        pendingReportError.textContent = error && error.message ? error.message : 'Unable to prepare the pending purchase items report.';
+                        pendingReportError.hidden = false;
+                    }
                 })
                 .finally(function () {
-                    printPendingItemsBtn.disabled = false;
-                    if (printPendingItemsLabel) printPendingItemsLabel.textContent = originalLabel;
+                    generatePendingItemsPrint.disabled = false;
+                    generatePendingItemsPrint.textContent = originalLabel;
                 });
         });
     }

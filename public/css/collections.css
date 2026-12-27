@@ -3555,7 +3555,7 @@ body.collections-page .daily-register-summary > .notice {
 
 body.collections-page .register-summary-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
   margin: 18px 0 0;
   overflow: hidden;
@@ -3621,6 +3621,23 @@ body.collections-page .register-summary-outstanding strong {
 .register-status-unpaid {
   color: #991b1b;
   background: #fee2e2;
+}
+
+body.collections-page .daily-register-table .register-payment-status-cell {
+  text-align: center !important;
+  vertical-align: middle;
+}
+
+body.collections-page .daily-register-table .register-payment-status-cell .status-pill {
+  justify-content: center;
+  min-height: 22px;
+  padding: 4px 9px;
+  border-width: 1px;
+  border-radius: 20px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 body.collections-page .register-breakdown-inline,
@@ -3830,6 +3847,7 @@ body.collections-page .daily-register-table {
   min-width: 0;
   table-layout: fixed;
   border-collapse: collapse;
+  border: 1px solid #dbe3ef;
 }
 
 body.collections-page .daily-register-table td {

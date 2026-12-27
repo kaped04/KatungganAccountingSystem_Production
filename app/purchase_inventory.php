@@ -695,11 +695,17 @@ function pi_is_pending_receivable(array $poi): bool
 {
     $received = (float)($poi['quantity_received'] ?? 0);
     $cancelled = (float)($poi['quantity_cancelled'] ?? 0);
+    // A recorded receipt closes this PO line even when the delivered quantity
+    // differs from the ordered quantity. The receipt quantity remains exact in
+    // stock_receipt_items and inventory; the PO is not left in a partial state.
+    if ($received > 0.0001) {
+        return false;
+    }
     if (!array_key_exists('quantity_ordered', $poi) || $poi['quantity_ordered'] === null) {
-        return $received <= 0.0001 && $cancelled <= 0.0001;
+        return $cancelled <= 0.0001;
     }
 
-    return max(0.0, (float)$poi['quantity_ordered'] - $received - $cancelled) > 0.0001;
+    return max(0.0, (float)$poi['quantity_ordered'] - $cancelled) > 0.0001;
 }
 
 /**
@@ -878,21 +884,6 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
-            if (isset($poi['quantity_ordered']) && $poi['quantity_ordered'] !== null) {
-                $remaining = max(
-                    0.0,
-                    (float)$poi['quantity_ordered']
-                        - (float)($poi['quantity_received'] ?? 0)
-                        - (float)($poi['quantity_cancelled'] ?? 0)
-                );
-                if ($quantity > $remaining + 0.0001) {
-                    throw new RuntimeException(
-                        "Received quantity for '{$poi['item_name']}' exceeds the remaining PO quantity of "
-                        . number_format($remaining, 3, '.', '') . '.'
-                    );
-                }
-            }
-
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");
@@ -1290,7 +1281,7 @@ function gd_generate_deposit_number(PDO $pdo): string
 }
 
 /**
- * Calculate an order status from its ordered, cancelled, and accepted quantities.
+ * Calculate an order status from received/cancelled PO lines.
  */
 function pi_calculate_po_receiving_status(array $items): string
 {
@@ -1306,14 +1297,18 @@ function pi_calculate_po_receiving_status(array $items): string
         $cancelled = (float)($item['quantity_cancelled'] ?? 0);
         $hasReceived = $hasReceived || $received > 0.0001;
 
+        if ($received > 0.0001) {
+            continue;
+        }
+
         if (!array_key_exists('quantity_ordered', $item) || $item['quantity_ordered'] === null) {
-            if ($received <= 0.0001 && $cancelled <= 0.0001) {
+            if ($cancelled <= 0.0001) {
                 $allFulfilled = false;
             }
             continue;
         }
 
-        $remaining = max(0.0, (float)$item['quantity_ordered'] - $received - $cancelled);
+        $remaining = max(0.0, (float)$item['quantity_ordered'] - $cancelled);
         if ($remaining > 0.0001) {
             $allFulfilled = false;
         }
@@ -1329,8 +1324,8 @@ function pi_calculate_po_receiving_status(array $items): string
  * Re-calculate and update Purchase Order status based on received items
  * Rules:
  * - 'Pending': zero items have been received across all items
- * - 'Partially Received': at least one item has been received, but at least one other item remains pending
- * - 'Fully Received': all finite ordered quantities are received or cancelled
+ * - 'Partially Received': some PO lines have a receipt, while other lines remain pending
+ * - 'Fully Received': every PO line has a receipt or was cancelled
  * Closed, Cancelled, and Rejected orders are preserved.
  * Items with unspecified ordered quantities are complete after their first receipt or cancellation.
  */

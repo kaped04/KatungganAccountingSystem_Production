@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
@@ -636,41 +636,76 @@ foreach ($allAccounts as $acc) {
 // ---------------------------------------------------------
 // Financial Reports Data Query
 // ---------------------------------------------------------
-$reportType = (string)($_GET['report_type'] ?? 'profit_loss');
-if (!in_array($reportType, ['profit_loss', 'trial_balance', 'balance_sheet', 'cash_flow'], true)) {
-    $reportType = 'profit_loss';
-}
+$reportType = 'profit_loss';
 $reportTitle = match ($reportType) {
     'trial_balance' => 'Trial Balance',
     'balance_sheet' => 'Balance Sheet',
     'cash_flow' => 'Cash Flow Statement',
     default => 'Statement of Profit & Loss',
 };
-$reportPeriod = (string)($_GET['report_period'] ?? 'monthly');
-if (!in_array($reportPeriod, ['daily', 'monthly', 'custom'], true)) $reportPeriod = 'monthly';
+$reportPeriod = strtolower(trim((string)($_GET['report_period'] ?? 'monthly')));
+if (!in_array($reportPeriod, ['daily', 'weekly', 'monthly', 'custom', 'all'], true)) $reportPeriod = 'monthly';
 $today = date('Y-m-d');
 $monthDefault = date('Y-m');
 $dayVal = trim((string)($_GET['day'] ?? $today));
+$weekVal = trim((string)($_GET['week_of'] ?? $today));
 $monthVal = trim((string)($_GET['month'] ?? $monthDefault));
 $fromFR = trim((string)($_GET['from_fr'] ?? ''));
 $toFR = trim((string)($_GET['to_fr'] ?? ''));
-
+$financialReportRangeError = '';
 $dateIsValid = static function (string $v, string $format): bool {
     $d = DateTime::createFromFormat('!' . $format, $v);
     return $d !== false && $d->format($format) === $v;
 };
 
 if ($reportPeriod === 'daily') {
-    if (!$dateIsValid($dayVal, 'Y-m-d')) $dayVal = $today;
-    $fromFR = $toFR = $dayVal;
+    if (!$dateIsValid($dayVal, 'Y-m-d')) $financialReportRangeError = 'Choose a valid report date.';
+    $fromFR = $dayVal;
+    $toFR = $dayVal;
+} elseif ($reportPeriod === 'weekly') {
+    if (!$dateIsValid($weekVal, 'Y-m-d')) {
+        $financialReportRangeError = 'Choose a valid date for the selected week.';
+    } else {
+        $weekStart = new DateTimeImmutable($weekVal);
+        $weekStart = $weekStart->modify('-' . ((int)$weekStart->format('N') - 1) . ' days');
+        $fromFR = $weekStart->format('Y-m-d');
+        $toFR = $weekStart->modify('+6 days')->format('Y-m-d');
+    }
 } elseif ($reportPeriod === 'monthly') {
-    if (!$dateIsValid($monthVal, 'Y-m')) $monthVal = $monthDefault;
-    $fromFR = $monthVal . '-01';
-    $toFR = (new DateTimeImmutable($fromFR))->modify('last day of this month')->format('Y-m-d');
-} elseif (!$dateIsValid($fromFR, 'Y-m-d') || !$dateIsValid($toFR, 'Y-m-d') || $fromFR > $toFR) {
-    $reportPeriod = 'monthly';
-    $fromFR = date('Y-m-01');
-    $toFR = date('Y-m-t');
+    if (!$dateIsValid($monthVal, 'Y-m')) {
+        $financialReportRangeError = 'Choose a valid report month.';
+    } else {
+        $fromFR = $monthVal . '-01';
+        $toFR = (new DateTimeImmutable($fromFR))->modify('last day of this month')->format('Y-m-d');
+    }
+} elseif ($reportPeriod === 'custom') {
+    if ($fromFR === '' || $toFR === '' || !$dateIsValid($fromFR, 'Y-m-d') || !$dateIsValid($toFR, 'Y-m-d')) {
+        $financialReportRangeError = 'Choose valid start and end dates.';
+    } elseif ($fromFR !== '' && $toFR !== '' && $fromFR > $toFR) {
+        $financialReportRangeError = 'Date From must be on or before Date To.';
+    }
+} else {
+    $fromFR = '';
+    $toFR = '';
+}
+
+if ($financialReportRangeError !== '') {
+    // An invalid selection produces an empty report instead of silently changing its period.
+    $fromFR = $today;
+    $toFR = date('Y-m-d', strtotime($today . ' -1 day'));
+    $reportPeriodLabel = 'Invalid date selection';
+} elseif ($reportPeriod === 'daily') {
+    $reportPeriodLabel = pi_date($fromFR);
+} elseif ($reportPeriod === 'weekly') {
+    $reportPeriodLabel = pi_date($fromFR) . ' to ' . pi_date($toFR);
+} elseif ($reportPeriod === 'monthly') {
+    $reportPeriodLabel = date('F Y', strtotime($fromFR));
+} elseif ($reportPeriod === 'custom') {
+    $reportPeriodLabel = $fromFR === '' && $toFR === ''
+        ? 'All Dates'
+        : pi_date($fromFR) . ' to ' . pi_date($toFR);
+} else {
+    $reportPeriodLabel = 'All Dates';
 }
 
 $activity = $pdo->prepare("SELECT COUNT(DISTINCT je.id) entry_count,COALESCE(SUM(l.debit_amount),0) debit_total,COALESCE(SUM(l.credit_amount),0) credit_total
@@ -791,13 +826,26 @@ if ($currentCollectionSource !== null) {
     $processCollectionSource($currentCollectionSource);
 }
 
+$normalizedExpenseCategorySql = "CASE WHEN e.category='Café Supplies' THEN 'Cafe Supplies' ELSE e.category END";
+$effectiveExpenseCategorySql = "CASE
+    WHEN EXISTS (
+        SELECT 1 FROM accounting_category_mappings em
+        JOIN chart_of_accounts ec ON ec.id=em.account_id AND ec.is_active=1
+        WHERE em.module_name='Expenses'
+            AND em.transaction_category={$normalizedExpenseCategorySql}
+            AND em.account_role=e.classification
+            AND em.is_active=1
+    ) THEN {$normalizedExpenseCategorySql}
+    WHEN e.classification='COS' THEN 'Miscellaneous Direct Service Cost'
+    ELSE 'Miscellaneous Operating Expense'
+END";
 $expenseSourcesQuery = $pdo->prepare("SELECT
         e.id,e.amount,e.classification,
         m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
     FROM expenses e
     LEFT JOIN accounting_category_mappings m
         ON m.module_name='Expenses'
-        AND m.transaction_category=CASE WHEN e.category='CafÃ© Supplies' THEN 'Cafe Supplies' ELSE e.category END
+        AND m.transaction_category={$effectiveExpenseCategorySql}
         AND m.account_role=e.classification
         AND m.is_active=1
     LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
@@ -892,31 +940,47 @@ foreach ($balances as $b) {
 }
 $totalRevenue = round($totalRevenue, 2);
 
-// 2. COST OF SERVICES (Exact client-specified sequence)
+// 2. COST OF SERVICES
 $cosStructure = [
     ['key' => 'food_cost',     'code' => '5000', 'name' => 'Food Cost',     'remark' => ''],
     ['key' => 'beverage_cost', 'code' => '5010', 'name' => 'Beverage Cost', 'remark' => ''],
     ['key' => 'room_cost',     'code' => '5020', 'name' => 'Room Cost',     'remark' => ''],
-    ['key' => 'cafe_cost',     'code' => '5030', 'name' => 'Café Cost',     'remark' => ''],
+    ['key' => 'cafe_cost',     'code' => '5030', 'name' => 'Cafe Cost',     'remark' => ''],
     ['key' => 'souvenir_cost', 'code' => '5040', 'name' => 'Souvenir Cost', 'remark' => ''],
     ['key' => 'transpo_cost',  'code' => '5050', 'name' => 'Transpo Cost',  'remark' => 'Transportation and Tour Costs'],
-    ['key' => 'tour_cost',     'code' => '',     'name' => 'Tour Cost',     'remark' => 'Bundled under Transpo Cost'],
 ];
 
 $cosRows = [];
 $totalCOS = 0.0;
+$listedCosCodes = array_column($cosStructure, 'code');
 foreach ($cosStructure as $item) {
     $code = $item['code'];
-    $val = ($code !== '' && isset($balancesByCode[$code])) ? (float)$balancesByCode[$code]['value'] : 0.0;
+    $val = isset($balancesByCode[$code]) ? (float)$balancesByCode[$code]['value'] : 0.0;
     $cosRows[] = [
-        'code'   => $code,
-        'name'   => $item['name'],
+        'code' => $code,
+        'name' => $item['name'],
         'remark' => $item['remark'],
-        'value'  => $val,
+        'value' => $val,
     ];
     $totalCOS += $val;
 }
-$totalCOS = round($totalCOS, 2);
+
+$otherCosRows = [];
+$totalOtherCOS = 0.0;
+foreach ($sections['COS'] as $account) {
+    $code = (string)$account['account_code'];
+    $value = (float)$account['value'];
+    if (in_array($code, $listedCosCodes, true) || abs($value) < 0.005) continue;
+    $otherCosRows[] = [
+        'code' => $code,
+        'name' => (string)$account['account_name'],
+        'remark' => '',
+        'value' => $value,
+    ];
+    $totalOtherCOS += $value;
+}
+$totalOtherCOS = round($totalOtherCOS, 2);
+$totalCOS = round($totalCOS + $totalOtherCOS, 2);
 
 // 3. OPERATING EXPENSES (Payroll, Utilities, Other Operating Expenses)
 $payrollVal = isset($balancesByCode['6000']) ? (float)$balancesByCode['6000']['value'] : 0.0;
@@ -935,48 +999,21 @@ $utilityRows = [
 ];
 $totalUtilities = round($elecVal + $waterVal + $fuelVal, 2);
 
-$poolSuppliesVal = isset($balancesByCode['5060']) ? (float)$balancesByCode['5060']['value'] : 0.0;
-$eventSuppliesVal = isset($balancesByCode['5070']) ? (float)$balancesByCode['5070']['value'] : 0.0;
-$miscDirectVal = isset($balancesByCode['5090']) ? (float)$balancesByCode['5090']['value'] : 0.0;
-
-$otherOpexDepartmentLines = [
-    ['code' => '', 'name' => 'Room',                 'remark' => 'Direct room supplies classified under COS', 'value' => 0.0],
-    ['code' => '', 'name' => 'Café',                 'remark' => 'Direct café supplies classified under COS', 'value' => 0.0],
-    ['code' => '', 'name' => 'Souvenir',             'remark' => 'Direct souvenir costs classified under COS', 'value' => 0.0],
-    ['code' => '', 'name' => 'Transpo',              'remark' => 'Direct transport costs classified under COS', 'value' => 0.0],
-    ['code' => '', 'name' => 'Tour',                 'remark' => 'Direct tour costs classified under COS', 'value' => 0.0],
-    ['code' => ($poolSuppliesVal > 0 ? '5060' : ''), 'name' => 'Pool + Lunch Package', 'remark' => ($poolSuppliesVal > 0 ? 'Pool and Recreation Supplies' : 'No separate OPEX account in COA'), 'value' => $poolSuppliesVal],
-    ['code' => ($eventSuppliesVal > 0 ? '5070' : ''), 'name' => 'Event',                'remark' => ($eventSuppliesVal > 0 ? 'Event Supplies' : 'No separate OPEX account in COA'), 'value' => $eventSuppliesVal],
-];
-
-$generalOpexAccounts = [
-    '6030' => 'Internet and Communications',
-    '6050' => 'Repairs and Maintenance',
-    '6060' => 'Marketing and Advertising',
-    '6070' => 'Licenses and Taxes',
-    '6080' => 'Office and Administrative Supplies',
-    '6090' => 'Miscellaneous Operating Expense',
-];
-if ($miscDirectVal > 0) {
-    $generalOpexAccounts['5090'] = 'Miscellaneous Direct Service Costs';
-}
-
-$otherOpexGeneralLines = [];
-foreach ($generalOpexAccounts as $code => $name) {
-    $val = isset($balancesByCode[$code]) ? (float)$balancesByCode[$code]['value'] : 0.0;
-    if ($val != 0.0) {
-        $otherOpexGeneralLines[] = [
-            'code'   => $code,
-            'name'   => $name,
-            'remark' => '',
-            'value'  => $val,
-        ];
-    }
-}
-
-$otherOpexRows = array_merge($otherOpexDepartmentLines, $otherOpexGeneralLines);
+$listedOpexCodes = ['6000', '6010', '6020', '6040'];
+$otherOpexRows = [];
 $totalOtherOpex = 0.0;
-foreach ($otherOpexRows as $r) $totalOtherOpex += (float)$r['value'];
+foreach ($sections['OPEX'] as $account) {
+    $code = (string)$account['account_code'];
+    $value = (float)$account['value'];
+    if (in_array($code, $listedOpexCodes, true) || abs($value) < 0.005) continue;
+    $otherOpexRows[] = [
+        'code' => $code,
+        'name' => (string)$account['account_name'],
+        'remark' => '',
+        'value' => $value,
+    ];
+    $totalOtherOpex += $value;
+}
 $totalOtherOpex = round($totalOtherOpex, 2);
 
 $totalOPEX = round($totalPayroll + $totalUtilities + $totalOtherOpex, 2);
@@ -986,8 +1023,6 @@ $draftsQuery = $pdo->prepare("SELECT
     (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND e.expense_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
 $draftsQuery->execute([$fromFR, $toFR, $fromFR, $toFR]);
 $unpostedCount = (int)$draftsQuery->fetchColumn();
-$complete = ($unpostedCount === 0 && $sourceReportIssueCount === 0);
-
 $trialBalanceQuery = $pdo->prepare("
     SELECT c.id,c.account_code,c.account_name,c.account_type,c.normal_balance,
         COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) AS debit_total,
@@ -1184,18 +1219,13 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         fclose($out);
         exit;
     }
-    header('Content-Disposition: attachment; filename="Katunggan_Profit_and_Loss_' . $fromFR . '_to_' . $toFR . '.csv"');
+    $reportFilePeriod = preg_replace('/[^A-Za-z0-9_-]+/', '_', $reportPeriodLabel);
+    header('Content-Disposition: attachment; filename="Katunggan_Profit_and_Loss_' . $reportFilePeriod . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
     fputcsv($out, ['Katunggan Cove Resort - Statement of Profit & Loss']);
-    fputcsv($out, ['Reporting Period', $fromFR . ' to ' . $toFR]);
+    fputcsv($out, ['Reporting Period', $reportPeriodLabel]);
     fputcsv($out, ['Generated', $generatedAt]);
-    fputcsv($out, ['Status', $complete ? 'Complete and Reconciled' : 'PRELIMINARY: ' . $unpostedCount . ' unposted item(s) present']);
-    if ($unpostedCount > 0 || $sourceReportIssueCount > 0) {
-        fputcsv($out, ['Report basis', 'Posted General Ledger activity plus mapped provisional source amounts; unposted sources do not create or alter journal entries.']);
-        fputcsv($out, ['Provisional P&L sources included', $provisionalSourceCount]);
-        fputcsv($out, ['Unposted sources omitted due to unreconciled details or missing/inactive P&L mappings', $sourceReportIssueCount]);
-    }
     fputcsv($out, []);
 
     // 1. REVENUE
@@ -1211,6 +1241,11 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     foreach ($cosRows as $line) {
         fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
+    fputcsv($out, ['OTHER COST OF SERVICES']);
+    foreach ($otherCosRows as $line) {
+        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
+    }
+    fputcsv($out, ['TOTAL OTHER COST OF SERVICES', number_format($totalOtherCOS, 2, '.', '')]);
     fputcsv($out, ['TOTAL COST OF SERVICES', number_format($totalCOS, 2, '.', '')]);
     fputcsv($out, []);
 
@@ -1264,8 +1299,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <div class="print-meta">
                 <span>Date: <strong><?= date('m-d-Y') ?></strong></span>
                 <?php if ($currentTab === 'financial-reports'): ?>
-                    <span>Reporting Period: <strong><?= pi_date($fromFR) ?> &mdash; <?= pi_date($toFR) ?></strong></span>
-                    <span>Status: <strong><?= $reportType === 'profit_loss' ? ($complete ? 'Complete &amp; Reconciled' : 'Preliminary (Unposted Items Present)') : 'Posted entries only' ?></strong></span>
+                    <span>Reporting Period: <strong><?= gl_h($reportPeriodLabel) ?></strong></span>
                 <?php else: ?>
                     <span>Active Tab: <strong id="printActiveTab"><?= match($currentTab) {'chart-of-accounts'=>'Chart of Accounts',default=>'General Ledger'} ?></strong></span>
                 <?php endif; ?>
@@ -1847,19 +1881,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <section class="accounting-filter">
                 <form method="get" class="accounting-filter-form" id="frReportFilters">
                     <input type="hidden" name="tab" value="financial-reports">
-                    <label>
-                        Report type
-                        <select name="report_type">
-                            <option value="profit_loss" <?= $reportType === 'profit_loss' ? 'selected' : '' ?>>Profit &amp; Loss (P&amp;L Statement)</option>
-                            <option value="trial_balance" <?= $reportType === 'trial_balance' ? 'selected' : '' ?>>Trial Balance</option>
-                            <option value="balance_sheet" <?= $reportType === 'balance_sheet' ? 'selected' : '' ?>>Balance Sheet</option>
-                            <option value="cash_flow" <?= $reportType === 'cash_flow' ? 'selected' : '' ?>>Cash Flow Statement</option>
-                        </select>
-                    </label>
+                    <input type="hidden" name="report_type" value="profit_loss">
                     <label>
                         Period
                         <select name="report_period" id="frReportPeriod">
                             <option value="daily" <?= $reportPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
+                            <option value="weekly" <?= $reportPeriod === 'weekly' ? 'selected' : '' ?>>Weekly</option>
                             <option value="monthly" <?= $reportPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
                             <option value="custom" <?= $reportPeriod === 'custom' ? 'selected' : '' ?>>Custom date range</option>
                         </select>
@@ -1911,31 +1938,14 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     </div>
                 </section>
             <?php else: ?>
-                <?php if (!$complete): ?>
-                    <div class="accounting-warning">
-                        <strong>Preliminary financial report.</strong>
-                        This statement combines posted General Ledger activity with provisional mapped P&amp;L amounts from <?= number_format($provisionalSourceCount) ?> source transaction(s); <?= number_format($unpostedCount) ?> saved collection or expense transaction(s) have no Posted journal entry. Provisional amounts use saved source details and active P&amp;L mappings; no journal entries or source records are created or changed.
-                        <?php if ($sourceReportIssueCount > 0): ?>
-                            <?= number_format($sourceReportIssueCount) ?> source transaction(s) were omitted because their detail totals do not reconcile or an active P&amp;L account mapping is unavailable.
-                        <?php endif; ?>
-                        Once a source is posted, its posted journal lines replace its provisional amount in this report.
-                    </div>
-                <?php endif; ?>
-
                 <!-- P&L Statement Paper Container (Screen View) -->
                 <div class="report-paper-container report-screen-only" style="margin-top: 18px;">
                     <div class="report-header-banner">
                         <div>
                             <h2>Statement of Profit &amp; Loss</h2>
-                            <p>Reporting Period: <strong><?= pi_date($fromFR) ?></strong> &mdash; <strong><?= pi_date($toFR) ?></strong></p>
+                            <p>Reporting Period: <strong><?= gl_h($reportPeriodLabel) ?></strong></p>
                         </div>
-                        <div>
-                            <?php if ($complete): ?>
-                                <span class="status-pill status-posted" style="font-size: 12px; padding: 4px 10px;">✓ Complete &amp; Reconciled</span>
-                            <?php else: ?>
-                                <span class="status-pill status-draft" style="font-size: 12px; padding: 4px 10px;">⚠ Preliminary (Unposted Items Present)</span>
-                            <?php endif; ?>
-                        </div>
+
                     </div>
 
                     <!-- 1. REVENUE -->
@@ -1965,7 +1975,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="report-section" id="report-section-cos" style="scroll-margin-top: 80px;">
                         <h3>
                             <span>2. Cost of Services</span>
-                            <span style="font-weight: 500; font-size: 12px; text-transform: none;">7 line items</span>
+                            <span style="font-weight: 500; font-size: 12px; text-transform: none;"><?= count($cosRows) + count($otherCosRows) ?> line items</span>
                         </h3>
                         <?php foreach ($cosRows as $line): ?>
                             <div class="report-line">
@@ -1978,6 +1988,17 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
+                        <div class="report-subsection-header" style="margin-top: 10px;">OTHER COST OF SERVICES</div>
+                        <?php foreach ($otherCosRows as $line): ?>
+                            <div class="report-line sub-line">
+                                <span><strong><?= gl_h($line['name']) ?></strong><?php if ($line['remark'] !== ''): ?> <span class="report-remark"><?= gl_h($line['remark']) ?></span><?php endif; ?></span>
+                                <span class="numeric"><?= gl_money($line['value']) ?></span>
+                            </div>
+                        <?php endforeach; ?>
+                        <div class="report-line sub-total">
+                            <span>TOTAL OTHER COST OF SERVICES</span>
+                            <span class="numeric"><?= gl_money($totalOtherCOS) ?></span>
+                        </div>
                         <div class="report-line total">
                             <span>TOTAL COST OF SERVICES</span>
                             <span class="numeric"><?= gl_money($totalCOS) ?></span>
@@ -2083,6 +2104,17 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
+                            <tr class="excel-subsection-row"><td colspan="2">OTHER COST OF SERVICES</td></tr>
+                            <?php foreach ($otherCosRows as $line): ?>
+                                <tr class="excel-data-row">
+                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?></td>
+                                    <td class="numeric"><?= gl_money($line['value']) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                            <tr class="excel-subtotal-row">
+                                <td style="padding-left: 18px;"><strong>TOTAL OTHER COST OF SERVICES</strong></td>
+                                <td class="numeric"><strong><?= gl_money($totalOtherCOS) ?></strong></td>
+                            </tr>
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL COST OF SERVICES</strong></td>
                                 <td class="numeric"><strong><?= gl_money($totalCOS) ?></strong></td>
@@ -2208,7 +2240,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="report-header-banner">
                         <div>
                             <h2>Cash Flow Statement</h2>
-                            <p>Reporting Period: <strong><?= pi_date($fromFR) ?></strong> &mdash; <strong><?= pi_date($toFR) ?></strong></p>
+                            <p>Reporting Period: <strong><?= gl_h($reportPeriodLabel) ?></strong></p>
                         </div>
                         <span class="status-pill status-posted">Posted entries only</span>
                     </div>
@@ -2625,13 +2657,12 @@ window.accountingReportConfig = {
         reportTitle: <?= json_encode($reportTitle) ?>,
         from: <?= json_encode($fromFR) ?>,
         to: <?= json_encode($toFR) ?>,
-        periodText: <?= json_encode(pi_date($fromFR) . ' — ' . pi_date($toFR)) ?>
+        periodText: <?= json_encode($reportPeriodLabel) ?>
     },
     pnl: {
         from: <?= json_encode($fromFR) ?>,
         to: <?= json_encode($toFR) ?>,
-        periodText: <?= json_encode(pi_date($fromFR) . ' — ' . pi_date($toFR)) ?>,
-        complete: <?= json_encode((bool)$complete) ?>
+        periodText: <?= json_encode($reportPeriodLabel) ?>,
     },
     gl: {
         from: <?= json_encode($from) ?>,
@@ -3153,17 +3184,12 @@ window.accountingReportConfig = {
                 return null;
             }
             const pnlCfg = cfg.pnl || {};
-            let warningText = '';
-            if (!pnlCfg.complete) {
-                warningText = '<strong>Preliminary Notice:</strong> Unposted collections or expenses exist in this date range. Summary profit metrics are withheld until all source transactions are posted.';
-            }
             return {
                 title: 'STATEMENT OF PROFIT & LOSS',
                 subtitle: 'Managerial Statement of Profit & Loss',
                 period: pnlCfg.periodText || 'All dates',
                 filename: `Katunggan_Profit_and_Loss_${pnlCfg.from || 'report'}_to_${pnlCfg.to || 'date'}.pdf`,
                 orientation: 'portrait',
-                notice: warningText,
                 tableHtml: pnlTable.outerHTML
             };
         } else if (activeTab === 'chart-of-accounts') {
@@ -3271,3 +3297,4 @@ window.accountingReportConfig = {
 </script>
 </body>
 </html>
+

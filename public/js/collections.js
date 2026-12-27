@@ -1792,9 +1792,6 @@ document.addEventListener("DOMContentLoaded", function () {
       "report-print-table",
       "daily-register-print-table",
     );
-    tableClone.querySelectorAll("tr").forEach(function (row) {
-      if (row.cells[2]) row.deleteCell(2);
-    });
     const summary = Array.from(
       panel.querySelectorAll(".register-summary-card"),
     ).map(function (card) {
@@ -1818,7 +1815,6 @@ document.addEventListener("DOMContentLoaded", function () {
       if (
         [
           "Total Revenue",
-          "Total Paid / Collected",
           "Outstanding Balance",
         ].includes(item.label)
       ) {
@@ -1860,9 +1856,6 @@ document.addEventListener("DOMContentLoaded", function () {
     const sourceTable = panel.querySelector(".daily-register-table");
     if (!sourceTable) return;
     const table = sourceTable.cloneNode(true);
-    table.querySelectorAll("tr").forEach(function (row) {
-      if (row.cells[2]) row.deleteCell(2);
-    });
 
     const date = panel.querySelector("#registerDate")?.value || "Selected date";
     const summaryRows = Array.from(
@@ -2526,7 +2519,11 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   const reportMode = document.getElementById("reportPeriodMode");
+  const reportDateField = document.getElementById("reportDateField");
+  const reportDate = document.getElementById("reportDate");
   const rangeFields = document.getElementById("reportDateRangeFields");
+  const weekField = document.getElementById("reportWeekField");
+  const reportWeek = document.getElementById("reportWeek");
   const monthField = document.getElementById("reportMonthField");
   const reportFrom = document.getElementById("reportDateFrom");
   const reportTo = document.getElementById("reportDateTo");
@@ -2562,7 +2559,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (reportOutput) reportOutput.hidden = false;
     if (reportBody) reportBody.replaceChildren();
     document.getElementById("reportTableFoot")?.remove();
-    if (reportPeriod) reportPeriod.textContent = "All dates";
+    if (reportPeriod) reportPeriod.textContent = "Select a period";
     if (reportTransactions) reportTransactions.textContent = "0";
     if (reportGenerationError) {
       reportGenerationError.textContent = "";
@@ -2582,8 +2579,11 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function updateReportMode() {
+    const mode = reportMode?.value || "date";
+    if (reportDateField) reportDateField.hidden = mode !== "date";
+    if (weekField) weekField.hidden = mode !== "week";
     const useMonth = reportMode?.value === "month";
-    if (rangeFields) rangeFields.hidden = useMonth;
+    if (rangeFields) rangeFields.hidden = useMonth || mode !== "range";
     if (monthField) monthField.hidden = !useMonth;
   }
 
@@ -2593,20 +2593,42 @@ document.addEventListener("DOMContentLoaded", function () {
   });
   updateReportMode();
 
-  [reportMonth, reportFrom, reportTo].forEach(function (filterEl) {
+  [reportDate, reportWeek, reportMonth, reportFrom, reportTo].forEach(function (filterEl) {
     filterEl?.addEventListener("change", markReportForRegeneration);
     filterEl?.addEventListener("input", markReportForRegeneration);
   });
 
   function getReportRange() {
-    let start = reportFrom?.value || "";
-    let end = reportTo?.value || "";
-    let label =
-      (start ? formatReportDate(start) : "Earliest date") +
-      " to " +
-      (end ? formatReportDate(end) : "Latest date");
+    let start = "";
+    let end = "";
+    let label = "";
+    const mode = reportMode?.value || "date";
 
-    if (reportMode?.value === "month") {
+    if (mode === "date") {
+      start = reportDate?.value || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return null;
+      end = start;
+      label = formatReportDate(start);
+    } else if (mode === "range") {
+      start = reportFrom?.value || "";
+      end = reportTo?.value || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) return null;
+      label = start === end ? formatReportDate(start) : formatReportDate(start) + " to " + formatReportDate(end);
+    } else if (mode === "week") {
+      const selectedWeek = reportWeek?.value || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedWeek)) return null;
+      const [year, month, day] = selectedWeek.split("-").map(Number);
+      const weekStart = new Date(year, month - 1, day);
+      weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
+      const toIso = date => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+      start = toIso(weekStart);
+      const weekEnd = new Date(weekStart);
+      weekEnd.setDate(weekEnd.getDate() + 6);
+      end = toIso(weekEnd);
+      label = formatReportDate(start) + " to " + formatReportDate(end);
+    }
+
+    if (mode === "month") {
       const selected = reportMonth?.value || "";
       const match = /^(\d{4})-(\d{2})$/.exec(selected);
       if (!match) return null;
@@ -2655,7 +2677,6 @@ document.addEventListener("DOMContentLoaded", function () {
     if (revenueItems.length) {
       return revenueItems
         .map(function (item) {
-          const controlNumber = item.dataset.controlNumber || "";
           const category = item.dataset.category || "Revenue";
           const numericAmount = reportNumericValue(item.dataset.amount || 0);
           const amount = numericAmount === 0
@@ -2664,12 +2685,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
               });
-          return (
-            (controlNumber ? "#" + controlNumber + " " : "") +
-            category +
-            ": " +
-            amount
-          );
+          return category + ": " + amount;
         })
         .join(" | ");
     }

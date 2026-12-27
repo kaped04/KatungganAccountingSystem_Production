@@ -16,6 +16,7 @@ $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Purchase & Payables', 'view');
 $currentUser = pi_current_user();
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
+$canViewPurchaseItemCosts = $canViewPurchaseFinancials || strtolower(trim((string)($authUser['role'] ?? ''))) === 'staff';
 // Creating purchase orders requires add permission; receiving and cancelling follow page access.
 $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
 $canRecordSupplierPayments = $canViewPurchaseFinancials && $canCreatePo;
@@ -112,7 +113,23 @@ if (isset($_GET['api'])) {
         // Pending purchase checklist data (read-only) for the Print Pending Items report.
         // Page-level permission check already requires Purchase & Payables 'view'.
         if ($api === 'pending_purchase_items' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+            $reportFrom = trim((string)($_GET['from'] ?? ''));
+            $reportTo = trim((string)($_GET['to'] ?? ''));
+            $isValidReportDate = static function (string $value): bool {
+                if (!preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $value)) return false;
+                $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+                return $date !== false && $date->format('Y-m-d') === $value;
+            };
+            if (!$isValidReportDate($reportFrom) || !$isValidReportDate($reportTo) || $reportFrom > $reportTo) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Choose a valid date period. Date From must be on or before Date To.']);
+                exit;
+            }
             $orders = pi_pending_purchase_items($pdo);
+            $orders = array_values(array_filter($orders, static function (array $order) use ($reportFrom, $reportTo): bool {
+                $orderDate = substr((string)($order['order_date'] ?? ''), 0, 10);
+                return $orderDate >= $reportFrom && $orderDate <= $reportTo;
+            }));
             $rows = [];
             $lastDate = null;
             foreach ($orders as $order) {
@@ -123,6 +140,7 @@ if (isset($_GET['api'])) {
                 foreach ($order['items'] as $index => $item) {
                     $rows[] = [
                         'date' => $showDate && $index === 0 ? $dateLabel : '',
+                        'order_date' => $dateLabel,
                         'po_number' => $order['po_number'],
                         'item_name' => $item['item_name'],
                         'qty_to_buy' => $item['qty_to_buy'],
@@ -133,6 +151,7 @@ if (isset($_GET['api'])) {
                 'rows' => $rows,
                 'total_items' => count($rows),
                 'generated_at' => date('M. j, Y g:i A'),
+                'period' => $reportFrom === $reportTo ? pi_date($reportFrom) : pi_date($reportFrom) . ' to ' . pi_date($reportTo),
             ], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -161,7 +180,9 @@ if (isset($_GET['api'])) {
             // Items
             $itemColumns = $canViewPurchaseFinancials
                 ? 'poi.*'
-                : 'poi.id, poi.purchase_order_id, poi.inventory_item_id, poi.quantity_ordered, poi.quantity_received, poi.quantity_cancelled, poi.created_at, poi.updated_at';
+                : ($canViewPurchaseItemCosts
+                    ? 'poi.id, poi.purchase_order_id, poi.inventory_item_id, poi.quantity_ordered, poi.quantity_received, poi.quantity_cancelled, poi.unit_cost, poi.created_at, poi.updated_at'
+                    : 'poi.id, poi.purchase_order_id, poi.inventory_item_id, poi.quantity_ordered, poi.quantity_received, poi.quantity_cancelled, poi.created_at, poi.updated_at');
             $itemsStmt = $pdo->prepare(" 
                 SELECT {$itemColumns}, ii.item_code, ii.name AS item_name, ii.unit
                 FROM purchase_order_items poi
@@ -175,7 +196,7 @@ if (isset($_GET['api'])) {
             $hasUnpriced = false;
             $pricedSubtotal = 0.0;
             $acceptedGoodsValue = 0.0;
-            $receiptCostSelect = $canViewPurchaseFinancials
+            $receiptCostSelect = $canViewPurchaseItemCosts
                 ? "SUM(CASE WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) THEN CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END ELSE NULL END)"
                 : 'NULL';
 
@@ -222,18 +243,19 @@ if (isset($_GET['api'])) {
                 $it['received_suppliers'] = (string)($sriTot['received_suppliers'] ?? '');
                 $it['received_invoice_numbers'] = (string)($sriTot['received_invoice_numbers'] ?? '');
                 $it['received_receipt_references'] = (string)($sriTot['received_receipt_references'] ?? '');
-                $it['received_cost_display'] = !$canViewPurchaseFinancials
+                $it['received_cost_display'] = !$canViewPurchaseItemCosts
                     ? 'Restricted'
                     : ($it['total_received_cost'] !== null ? pi_money($it['total_received_cost']) : '—');
                 $it['total_rejected'] = (float)($sriTot['total_rejected'] ?? 0);
                 $it['total_excess'] = (float)($sriTot['total_excess'] ?? 0);
                 $it['total_pending_excess'] = (float)($sriTot['total_pending_excess'] ?? 0);
-                $isFullyReceived = $ordered === null
-                    ? ($dbReceivedQty > 0.0001 || $cancelled > 0.0001)
-                    : ($dbReceivedQty + $cancelled >= $ordered - 0.0001);
+                $isFullyReceived = $dbReceivedQty > 0.0001
+                    || ($ordered === null
+                        ? $cancelled > 0.0001
+                        : $cancelled >= $ordered - 0.0001);
                 $it['remaining_qty'] = $ordered === null
                     ? null
-                    : max(0.0, $ordered - $cancelled - $dbReceivedQty);
+                    : ($isFullyReceived ? 0.0 : max(0.0, $ordered - $cancelled));
                 $it['is_fully_received'] = $isFullyReceived;
                 $it['is_cancelled'] = $ordered !== null && $cancelled >= $ordered - 0.0001;
                 if ($dbReceivedQty > 0) {
@@ -245,7 +267,7 @@ if (isset($_GET['api'])) {
                 }
                 $it['is_pending_receivable'] = pi_is_pending_receivable($it);
 
-                if (!$canViewPurchaseFinancials) {
+                if (!$canViewPurchaseItemCosts) {
                     $it['cost_display'] = 'Restricted';
                     $it['line_total_display'] = 'Restricted';
                     $it['po_cost_display'] = 'Restricted';
@@ -267,7 +289,7 @@ if (isset($_GET['api'])) {
                     $it['po_cost_display'] = pi_money($costVal);
                 }
 
-                if (!$canViewPurchaseFinancials) {
+                if (!$canViewPurchaseItemCosts) {
                     $it['cost_display'] = 'Restricted';
                     $it['line_total_display'] = 'Restricted';
                 } elseif ($dbReceivedQty > 0.0001) {
@@ -281,6 +303,11 @@ if (isset($_GET['api'])) {
                 } else {
                     $it['cost_display'] = '—';
                     $it['line_total_display'] = '—';
+                }
+                if (!$canViewPurchaseFinancials && $canViewPurchaseItemCosts) {
+                    unset($it['unit_cost'], $it['received_unit_cost']);
+                    $it['cost_display'] = 'Restricted';
+                    $it['po_cost_display'] = 'Restricted';
                 }
             }
             unset($it);
@@ -346,14 +373,18 @@ if (isset($_GET['api'])) {
                     $ri['received_unit_cost'] = $receivedQty > 0.0001 && $lineCost !== null
                         ? round($lineCost / $receivedQty, 2)
                         : null;
-                    if (!$canViewPurchaseFinancials) {
+                    if (!$canViewPurchaseItemCosts) {
                         unset($ri['unit_cost'], $ri['total_cost'], $ri['received_total_cost'], $ri['received_unit_cost']);
+                    } elseif (!$canViewPurchaseFinancials) {
+                        unset($ri['unit_cost'], $ri['total_cost'], $ri['received_unit_cost']);
                     }
                 }
                 unset($ri);
 
-                if (!$canViewPurchaseFinancials) {
+                if (!$canViewPurchaseItemCosts) {
                     $r['total_receipt_cost'] = null;
+                }
+                if (!$canViewPurchaseFinancials) {
                     $r['amount_paid'] = null;
                 }
                 $r['invoice_attachment_url'] = !empty($r['invoice_attachment'])
@@ -366,7 +397,7 @@ if (isset($_GET['api'])) {
                 if (!in_array($rAppStatus, ['Rejected', 'Cancelled'], true)) {
                     $validReceiptsCount++;
                     $rcvCost = (float)($r['total_receipt_cost'] ?? 0);
-                    if ($canViewPurchaseFinancials && $r['total_receipt_cost'] === null && $hasReceiptItemCost) {
+                    if ($canViewPurchaseItemCosts && $r['total_receipt_cost'] === null && $hasReceiptItemCost) {
                         $rcvCost = $receiptItemsCost;
                         $r['total_receipt_cost'] = $rcvCost;
                     }
@@ -433,6 +464,7 @@ if (isset($_GET['api'])) {
                 'pending_items' => $pendingItems,
                 'receipts' => $receipts,
                 'can_view_financials' => $canViewPurchaseFinancials,
+                'can_view_item_costs' => $canViewPurchaseItemCosts,
                 'can_receive_delivery' => $canReceiveDelivery,
                 'can_record_supplier_payments' => $canRecordSupplierPayments,
                 'can_approve_excess' => $canApproveExcess,
@@ -740,7 +772,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $successMsg .= " Purchase Order {$po['po_number']} remains open for its unreceived quantities.";
             }
             pi_set_flash('success', $successMsg);
-            header('Location: purchases.php?view_po=' . (int)$poId);
+            header('Location: purchases.php');
             exit;
         }
 
@@ -1306,7 +1338,8 @@ $pendingItemCondition = static function (string $itemAlias) use ($receivedQuanti
             AND COALESCE({$itemAlias}.quantity_cancelled, 0) <= 0.0001)
         OR
         ({$itemAlias}.quantity_ordered IS NOT NULL
-            AND {$received} + COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
+            AND {$received} <= 0.0001
+            AND COALESCE({$itemAlias}.quantity_cancelled, 0) < {$itemAlias}.quantity_ordered - 0.0001)
     )";
 };
 $receivableItemCondition = static function (string $itemAlias) use ($pendingItemCondition): string {
@@ -1343,7 +1376,8 @@ $fullyReceivedOrderCondition = "(
                     AND COALESCE(unreceived_poi.quantity_cancelled, 0) <= 0.0001)
                 OR
                 (unreceived_poi.quantity_ordered IS NOT NULL
-                    AND {$receivedForUnreceivedPoi} + COALESCE(unreceived_poi.quantity_cancelled, 0) < unreceived_poi.quantity_ordered - 0.0001)
+                    AND {$receivedForUnreceivedPoi} <= 0.0001
+                    AND COALESCE(unreceived_poi.quantity_cancelled, 0) < unreceived_poi.quantity_ordered - 0.0001)
             )
     )
 )";
@@ -1352,20 +1386,16 @@ $where = ['1=1'];
 $params = [];
 
 if ($activeTab === 'pending') {
-    $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')";
+    $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Received', 'Fully Received')";
     $where[] = "({$hasPendingItems} OR po.status = 'Pending Excess Approval')";
 } elseif ($activeTab === 'cancelled') {
     $where[] = "po.status IN ('Cancelled', 'Rejected')";
 } elseif ($activeTab !== 'all') {
-    if ($requestedViewPoId && $requestedViewPoId > 0) {
-        $where[] = "(po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected') AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') OR po.id = :view_po)";
-        $params[':view_po'] = $requestedViewPoId;
-    } else {
-        $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')";
-    }
-    if (!$requestedViewPoId || $requestedViewPoId < 1) {
-        $where[] = "(NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval')";
-    }
+    $where[] = "po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Received', 'Fully Received')";
+    $where[] = "(NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval')";
+} else {
+    $where[] = "po.status NOT IN ('Received', 'Fully Received')";
+    $where[] = "(NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval')";
 }
 
 if ($search !== '') {
@@ -1489,10 +1519,11 @@ $poTabQueryParams['tab'] = $activeTab;
 $poTabQueryParams['per_page'] = $poPagination['per_page'];
 
 $tabCountStmt = $pdo->query("SELECT
-    SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
+    SUM(CASE WHEN po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Received', 'Fully Received')
         AND ({$hasPendingItems} OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS pending_count,
     SUM(CASE WHEN po.status IN ('Cancelled', 'Rejected') THEN 1 ELSE 0 END) AS cancelled_count,
-    COUNT(*) AS total_count
+    SUM(CASE WHEN po.status NOT IN ('Received', 'Fully Received')
+        AND (NOT ({$fullyReceivedOrderCondition}) OR po.status = 'Pending Excess Approval') THEN 1 ELSE 0 END) AS total_count
     FROM purchase_orders po");
 $tabCountsRow = $tabCountStmt->fetch(PDO::FETCH_ASSOC) ?: [];
 $tabCounts = [
@@ -1545,7 +1576,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" aria-label="Print Purchase Order" title="Print Purchase Order">
+                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" data-open-modal="printPoModal" aria-label="Print Purchase Order" title="Print Purchase Order">
                     <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
                         <path d="M6 9V3h12v6"></path>
                         <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
@@ -1558,6 +1589,49 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <?php endif; ?>
             </div>
         </header>
+
+        <div class="modal" id="printPoModal" aria-hidden="true">
+            <div class="modal-dialog">
+                <div class="modal-header">
+                    <div><h2>Print Purchase Order</h2><p>Choose the section and date period to include in the printout.</p></div>
+                    <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+                </div>
+                <div class="modal-body print-po-modal-body">
+                    <div class="filter-field">
+                        <label for="pendingReportSection">Purchase Order section</label>
+                        <select id="pendingReportSection">
+                            <option value="checklist">Pending Item Checklist</option>
+                            <option value="overview">Purchase Order Overview</option>
+                            <option value="items">Pending Item Details</option>
+                        </select>
+                    </div>
+                    <div class="filter-field">
+                        <label for="pendingReportMode">Date filter</label>
+                        <select id="pendingReportMode">
+                            <option value="date">Date</option><option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option>
+                        </select>
+                    </div>
+                    <div class="filter-field" id="pendingReportDateField">
+                        <label for="pendingReportDate">Date</label><input type="date" id="pendingReportDate">
+                    </div>
+                    <div class="report-date-range" id="pendingReportRangeFields" hidden>
+                        <div class="filter-field"><label for="pendingReportFrom">Date From</label><input type="date" id="pendingReportFrom"></div>
+                        <div class="filter-field"><label for="pendingReportTo">Date To</label><input type="date" id="pendingReportTo"></div>
+                    </div>
+                    <div class="filter-field" id="pendingReportWeekField" hidden>
+                        <label for="pendingReportWeek">Week of</label><input type="date" id="pendingReportWeek">
+                    </div>
+                    <div class="filter-field" id="pendingReportMonthField" hidden>
+                        <label for="pendingReportMonth">Month</label><input type="month" id="pendingReportMonth">
+                    </div>
+                    <div class="report-generation-error" id="pendingReportError" role="alert" hidden></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
+                    <button type="button" class="btn btn-primary" id="generatePendingItemsPrint">Print Selected Section</button>
+                </div>
+            </div>
+        </div>
 
         <?php if ($successMessage !== ''): ?>
             <div class="purchase-toast purchase-toast-success" role="status" data-auto-dismiss>
@@ -1934,7 +2008,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <div class="modal-header">
                 <div>
                     <h2>Cancel Purchase Order</h2>
-                    <p>Mark order as cancelled. Permitted only if no goods have been received.</p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -2001,7 +2074,10 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <div>
                 <h2>Purchase Order Details</h2>
             </div>
-            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            <div class="po-details-header-actions">
+                <span class="status-pill status-draft" id="poDetailsHeaderStatus" hidden></span>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
         </div>
 
         <div class="modal-body" id="poDetailsBody">
@@ -2010,7 +2086,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 
         <div class="modal-footer">
             <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
-            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
         </div>
     </div>
 </div>

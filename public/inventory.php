@@ -152,7 +152,7 @@ if (isset($_GET['api'])) {
                     sr.receipt_date,
                     sr.id AS receipt_id,
                     sr.receipt_reference,
-                    MAX(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''), NULLIF(po.supplier_name, ''), 'Store / Market')) AS supplier_name,
+                    MAX(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''), NULLIF(po.supplier_name, ''), '')) AS supplier_name,
                     MAX(po.po_number) AS po_number,
                     SUM(sri.quantity_accepted) AS quantity_received,
                     CASE
@@ -204,7 +204,21 @@ if (isset($_GET['api'])) {
                     sm.reference_no,
                     sm.created_by,
                     sm.remarks,
-                    sm.receipt_id
+                    sm.receipt_id,
+                    COALESCE(
+                        (SELECT MAX(NULLIF(sri.supplier_name, ''))
+                         FROM stock_receipt_items sri
+                         WHERE sri.receipt_id = sm.receipt_id
+                           AND sri.inventory_item_id = sm.inventory_item_id),
+                        (SELECT NULLIF(sr.supplier_name, '')
+                         FROM stock_receipts sr
+                         WHERE sr.id = sm.receipt_id),
+                        (SELECT NULLIF(po.supplier_name, '')
+                         FROM stock_receipts sr
+                         JOIN purchase_orders po ON po.id = sr.purchase_order_id
+                         WHERE sr.id = sm.receipt_id),
+                        ''
+                    ) AS supplier_name
                 FROM stock_movements sm
                 WHERE sm.inventory_item_id = ?
                 ORDER BY sm.movement_date DESC, sm.id DESC
@@ -237,6 +251,11 @@ if (isset($_GET['api'])) {
             if ($fromDate !== '' && $toDate !== '' && $toDate < $fromDate) {
                 http_response_code(400);
                 echo json_encode(['error' => 'The end date must be on or after the start date.']);
+                exit;
+            }
+            if ($fromDate === '' || $toDate === '') {
+                http_response_code(400);
+                echo json_encode(['error' => 'Choose both dates for the report period.']);
                 exit;
             }
 
@@ -1491,15 +1510,15 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                 <p class="page-description">Food ingredients, beverages, housekeeping supplies, and operational amenities with stock audit tracking.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="btn btn-secondary" data-open-modal="inventoryReportsModal">
-                    Reports
-                </button>
-                <?php if ($canAddInventory): ?>
-                    <button type="button" class="btn btn-secondary" data-open-modal="importInventoryModal">Import Items</button>
-                <?php endif; ?>
                 <?php if ($canAddInventory): ?>
                     <button type="button" class="btn btn-primary" id="openAddItemModal">+ Add Item</button>
                 <?php endif; ?>
+                <?php if ($canAddInventory): ?>
+                    <button type="button" class="btn btn-secondary" data-open-modal="importInventoryModal">Import Items</button>
+                <?php endif; ?>
+                <button type="button" class="btn btn-secondary" data-open-modal="inventoryReportsModal">
+                    Reports
+                </button>
             </div>
         </header>
 
@@ -1580,19 +1599,19 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                 </div>
 
                 <div class="inventory-filter-actions">
-                    <a href="inventory.php?export=excel" class="btn btn-secondary inventory-download-btn" title="Download all inventory items as an Excel file">
+                    <?php if ($canEditInventory || $canDeleteInventory): ?>
+                        <button type="button" class="btn btn-primary inventory-icon-action" id="btnStartInventoryEdit" title="Edit Item" aria-label="Edit Item">Edit</button>
+                    <?php endif; ?>
+                    <a href="inventory.php?export=excel" class="btn btn-secondary inventory-download-btn" title="Download" aria-label="Download">
                         <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></svg>
-                        <span>Download</span>
                     </a>
                 </div>
             </form>
 
             <!-- Catalog Table -->
             <?php if ($canEditInventory || $canDeleteInventory): ?>
-                <div class="inventory-table-toolbar" id="inventoryTableToolbar">
+                <div class="inventory-table-toolbar" id="inventoryTableToolbar" hidden>
                     <span class="inventory-selection-feedback" id="inventorySelectionFeedback" role="status" aria-live="polite"></span>
-                    <button type="button" class="btn btn-primary" id="btnStartInventoryEdit" <?= ($reopenEditModal || $reopenDeleteModal) ? 'hidden' : '' ?>>Edit Item</button>
-                    <?php if ($canEditInventory): ?><button type="button" class="btn btn-primary" id="btnEditSelectedItem" disabled <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Edit Item</button><?php endif; ?>
                     <?php if ($canDeleteInventory): ?><button type="button" class="btn btn-danger" id="btnDeleteSelectedItem" disabled <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Delete Selected</button><?php endif; ?>
                     <button type="button" class="btn btn-secondary" id="btnCancelSelectedItems" <?= ($reopenEditModal || $reopenDeleteModal) ? '' : 'hidden' ?>>Cancel</button>
                 </div>
@@ -2082,21 +2101,12 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             <input type="hidden" name="action" value="stock_out">
             <input type="hidden" name="item_id" id="outItemId" value="">
 
-            <div class="stock-modal-header">
-                <div class="stock-modal-brand">
-                    <div class="stock-modal-icon icon-out">
-                        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M12 5v14M19 12l-7 7-7-7"/>
-                        </svg>
-                    </div>
-                    <div>
-                        <h2 class="stock-modal-title">Manual Stock Out</h2>
-                    </div>
-                </div>
+            <div class="modal-header">
+                <div><h2 class="stock-modal-title">Manual Stock Out</h2></div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
 
-            <div class="modal-body" style="padding: 20px 22px;">
+            <div class="modal-body">
                 <div class="stock-item-summary-card">
                     <div class="stock-item-info">
                         <div class="stock-item-kicker">Target Item</div>
@@ -2112,13 +2122,6 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 
                 <!-- Insufficient Stock Red Warning Box -->
                 <div class="stock-warning-alert" id="outStockWarning" style="display: none;" role="alert">
-                    <div class="stock-warning-icon">
-                        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-                            <line x1="12" y1="9" x2="12" y2="13"/>
-                            <line x1="12" y1="17" x2="12.01" y2="17"/>
-                        </svg>
-                    </div>
                     <div class="stock-warning-content">
                         <strong class="stock-warning-title">Insufficient Stock Warning</strong>
                         <p class="stock-warning-msg" id="outStockWarningMsg">Quantity exceeds available on-hand stock. Negative stock balance is not allowed.</p>
@@ -2130,24 +2133,6 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                         <label for="outQty">Quantity to Deduct *</label>
                         <input type="number" step="0.001" min="0.001" id="outQty" name="quantity" placeholder="0.00" required>
                     </div>
-                    <div class="filter-field">
-                        <label for="outDepartment">Department / Station *</label>
-                        <select id="outDepartment" name="department" required>
-                            <option value="Kitchen">Kitchen</option>
-                            <option value="Bar">Bar</option>
-                            <option value="Housekeeping">Housekeeping</option>
-                            <option value="Maintenance">Maintenance</option>
-                            <option value="Front Desk">Front Desk</option>
-                            <option value="Others">Others</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div id="outCustomDeptWrap" style="display: none; margin-top: 10px;">
-                    <div class="filter-field">
-                        <label for="outCustomDept">Specify Department / Station *</label>
-                        <input type="text" id="outCustomDept" name="custom_department" placeholder="e.g. Poolside, Laundry, Security">
-                    </div>
                 </div>
 
                 <div class="filter-field" style="margin-top: 10px;">
@@ -2156,10 +2141,9 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                 </div>
             </div>
 
-            <div class="modal-footer" style="padding: 14px 22px; background: #f8fafc; border-top: 1px solid var(--border);">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-stock-confirm-out" id="outSubmitBtn">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg> Confirm Stock Out
+            <div class="modal-footer">
+                <button type="submit" class="btn btn-primary" id="outSubmitBtn">
+                    Confirm Stock Out
                 </button>
             </div>
         </form>
@@ -2188,10 +2172,6 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             </div>
         </div>
 
-        <div class="modal-footer" style="padding: 14px 24px; background: #f8fafc; border-top: 1px solid var(--border);">
-            <button type="button" class="btn btn-secondary" id="printItemHistory" disabled>Print Transactions</button>
-            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
-        </div>
     </div>
 </div>
 
@@ -2271,14 +2251,25 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             <section id="inventoryTransactionReportPanel" class="inventory-report-mode-panel" role="tabpanel" aria-labelledby="btnInventoryTransactionMode" hidden>
                 <div class="report-filters inventory-transaction-actions">
                     <div class="filter-field">
-                        <label for="invTransactionFrom">From</label>
-                        <input type="date" id="invTransactionFrom">
+                        <label for="invTransactionMode">Date filter</label>
+                        <select id="invTransactionMode">
+                            <option value="date">Date</option><option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option>
+                        </select>
                     </div>
-                    <div class="filter-field">
-                        <label for="invTransactionTo">To</label>
-                        <input type="date" id="invTransactionTo">
+                    <div class="filter-field" id="invTransactionDateField">
+                        <label for="invTransactionDate">Date</label>
+                        <input type="date" id="invTransactionDate">
                     </div>
-                    <button type="button" class="btn btn-primary" id="btnGenInvTransactions">Generate Transactions</button>
+                    <div class="filter-field" id="invTransactionWeekField" hidden>
+                        <label for="invTransactionWeek">Week of</label>
+                        <input type="date" id="invTransactionWeek">
+                    </div>
+                    <div class="report-date-range" id="invTransactionRangeFields" hidden>
+                        <div class="filter-field"><label for="invTransactionFrom">Date From</label><input type="date" id="invTransactionFrom"></div>
+                        <div class="filter-field"><label for="invTransactionTo">Date To</label><input type="date" id="invTransactionTo"></div>
+                    </div>
+                    <div class="filter-field" id="invTransactionMonthField" hidden><label for="invTransactionMonth">Month</label><input type="month" id="invTransactionMonth"></div>
+                    <button type="button" class="btn btn-primary" id="btnGenInvTransactions">Generate Report</button>
                     <div class="report-export-menu-wrap inventory-report-export-wrap">
                         <button type="button" class="report-export-toggle" id="btnInvTransactionExportMenu" aria-label="Download inventory transactions" aria-haspopup="menu" aria-controls="invTransactionExportMenu" aria-expanded="false" disabled>
                             <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" /></svg>
@@ -2288,6 +2279,10 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                             <button type="button" id="btnInvTransactionExcel" role="menuitem" disabled>Excel (.xlsx)</button>
                         </div>
                     </div>
+                </div>
+                <div class="report-summary inventory-transaction-summary">
+                    <div><div class="muted-text">Report Period</div><strong id="invTransactionPeriod">Select a period</strong></div>
+                    <div><div class="muted-text">Transactions</div><strong id="invTransactionCount">0</strong></div>
                 </div>
                 <div class="table-wrap inventory-transaction-table-wrap">
                     <table class="data-table" id="inventoryTransactionsTable">

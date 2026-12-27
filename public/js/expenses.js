@@ -221,138 +221,193 @@ document.addEventListener('DOMContentLoaded',function(){
  if(category)category.disabled=!classSelect?.value;
  classSelect?.addEventListener('change',()=>{category.replaceChildren(new Option('Choose a category',''));(window.expenseCategories[classSelect.value]||[]).forEach(c=>category.add(new Option(c,c)));category.disabled=!classSelect.value;checkOthersCategory();});
 
+ document.querySelectorAll('[data-view-expense]').forEach(button=>button.addEventListener('click',()=>{
+  let details;
+  try{details=JSON.parse(button.dataset.viewExpense||'{}');}catch(error){return;}
+  const detailFields={
+   expenseDetailSourceType:details.source_type==='inventory_purchase'?'Inventory Purchase':'Expense',
+   expenseDetailHighlightDate:details.expense_date,
+   expenseDetailDate:details.expense_date,
+   expenseDetailVoucherDate:details.voucher_date,
+   expenseDetailClassification:details.classification,
+   expenseDetailCategory:details.category,
+   expenseDetailPayee:details.payee,
+   expenseDetailPayment:details.payment_method,
+   expenseDetailReference:details.reference,
+   expenseDetailAmount:details.amount,
+   expenseDetailPurchaseOrder:details.po_number,
+   expenseDetailReceiptReference:details.receipt_reference,
+   expenseDetailDescription:details.description,
+   expenseDetailVoidReason:details.void_reason
+  };
+  Object.entries(detailFields).forEach(([id,value])=>{
+   const field=document.getElementById(id);
+   if(field)field.textContent=value||'—';
+  });
+  const statusField=document.getElementById('expenseDetailStatus');
+  const voidSection=document.getElementById('expenseDetailVoidSection');
+  const isVoided=String(details.status||'').trim().toLowerCase()==='voided';
+  if(statusField){
+   statusField.textContent=details.status||'—';
+   statusField.className=`status-pill expense-details-status ${isVoided?'status-cancelled':'status-posted'}`;
+   statusField.hidden=!details.status;
+  }
+  if(voidSection)voidSection.hidden=!isVoided;
+  open(document.getElementById('expenseDetailsModal'));
+ }));
  document.querySelectorAll('[data-void-expense]').forEach(b=>b.addEventListener('click',()=>{document.getElementById('voidExpenseId').value=b.dataset.voidExpense;document.getElementById('voidExpenseLabel').textContent=b.dataset.expenseLabel;open(document.getElementById('voidExpenseModal'))}));
  document.querySelectorAll('.password-toggle-btn').forEach(btn=>{btn.addEventListener('click',function(){const wrap=this.closest('.password-field-wrapper');if(!wrap)return;const inp=wrap.querySelector('input');if(!inp)return;const isPass=inp.type==='password';inp.type=isPass?'text':'password';const show=this.querySelector('.eye-show'),hide=this.querySelector('.eye-hide');if(show&&hide){show.style.display=isPass?'none':'block';hide.style.display=isPass?'block':'none';}});});
  ['recordExpenseForm','voidExpenseForm'].forEach(id=>document.getElementById(id)?.addEventListener('submit',function(e){if(e.defaultPrevented)return;const btn=this.querySelector('button[type=submit]');if(btn){btn.disabled=true;btn.textContent='Saving…'}}));
 
  // -------------------------------------------------------------
- // Plain Report Print & Clean CSV Export (Only 2 buttons)
+ // Expense report filtering and exports use the same visible rows.
  // -------------------------------------------------------------
- document.getElementById('expensePrint')?.addEventListener('click', () => {
-  const printTable = document.querySelector('.expenses-report-preview table');
-  if (!printTable) return;
-  const periodText = document.querySelector('.expense-report-period')?.textContent || document.querySelector('#expenseReportsModal .modal-body > p')?.textContent || 'All dates';
+ const reportMode=document.getElementById('expenseReportMode');
+ const reportDateField=document.getElementById('expenseReportDateField');
+ const reportDate=document.getElementById('expenseReportDate');
+ const reportRangeFields=document.getElementById('expenseReportRangeFields');
+ const reportFrom=document.getElementById('expenseReportFrom');
+ const reportTo=document.getElementById('expenseReportTo');
+ const reportWeekField=document.getElementById('expenseReportWeekField');
+ const reportWeek=document.getElementById('expenseReportWeek');
+ const reportMonthField=document.getElementById('expenseReportMonthField');
+ const reportMonth=document.getElementById('expenseReportMonth');
+ const generateReportButton=document.getElementById('generateExpenseReport');
+ const reportError=document.getElementById('expenseReportError');
+ const reportPeriod=document.getElementById('expenseReportPeriod');
+ const reportTransactions=document.getElementById('expenseReportTransactions');
+ const reportTable=document.getElementById('expenseReportTable');
+ const reportExportToggle=document.getElementById('expenseReportExportToggle');
+ const reportPrintButton=document.getElementById('expensePrint');
+ const reportCsvButton=document.getElementById('expenseExport');
+ let expenseReportGenerated=false;
+ let expenseReportTotals={cash:0,card:0,online:0,total:0,count:0};
 
-  // Compute table total if not already present
-  const tableClone = printTable.cloneNode(true);
-  const rows = tableClone.querySelectorAll('tbody tr:not(:has(.empty-state))');
-  let totalDisbursements = 0;
-  let inventoryPurchasesSubtotal = 0;
-  let expenseRecordCount = 0;
-  let inventoryPurchaseCount = 0;
-  rows.forEach(r => {
-    const amtCell = r.querySelector('td.numeric');
-    if (amtCell) {
-      const val = Number(amtCell.textContent.replace(/[^0-9.-]+/g, '')) || 0;
-      if (r.dataset.sourceType === 'inventory_purchase') {
-        inventoryPurchasesSubtotal += val;
-        inventoryPurchaseCount++;
-      } else {
-        totalDisbursements += val;
-        expenseRecordCount++;
-      }
-    }
+ function updateExpenseReportMode(){
+  const mode=reportMode?.value||'all';
+  if(reportDateField)reportDateField.hidden=mode!=='date';
+  if(reportRangeFields)reportRangeFields.hidden=mode!=='range';
+  if(reportWeekField)reportWeekField.hidden=mode!=='week';
+  if(reportMonthField)reportMonthField.hidden=mode!=='month';
+ }
+ function expenseReportExportsAvailable(available){
+  if(reportExportToggle)reportExportToggle.disabled=!available;
+  if(reportPrintButton)reportPrintButton.disabled=!available;
+  if(reportCsvButton)reportCsvButton.disabled=!available;
+ }
+ function resetExpenseReport(){
+  expenseReportGenerated=false;
+  expenseReportTotals={cash:0,card:0,online:0,total:0,count:0};
+  if(reportPeriod)reportPeriod.textContent='Generate report to view period';
+  if(reportTransactions)reportTransactions.textContent='0';
+  if(reportError){reportError.hidden=true;reportError.textContent='';}
+  expenseReportExportsAvailable(false);
+  reportTable?.querySelectorAll('tbody tr[data-expense-report-row]').forEach(row=>{row.hidden=true;});
+  const emptyRow=reportTable?.querySelector('tbody tr.expense-report-empty');
+  if(emptyRow)emptyRow.hidden=false;
+ }
+ function validExpenseReportDate(value){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return false;
+  const [year,month,day]=value.split('-').map(Number);
+  const date=new Date(year,month-1,day);
+  return date.getFullYear()===year&&date.getMonth()===month-1&&date.getDate()===day;
+ }
+ function expenseReportDateLabel(value){
+  const [year,month,day]=value.split('-').map(Number);
+  return new Date(year,month-1,day).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+ }
+ function expenseReportRange(){
+  const mode=reportMode?.value||'all';
+  if(mode==='all')return {start:'',end:'',label:'All Dates'};
+  if(mode==='date'){
+   const date=reportDate?.value||'';
+   return validExpenseReportDate(date)?{start:date,end:date,label:expenseReportDateLabel(date)}:null;
+  }
+  if(mode==='range'){
+   const start=reportFrom?.value||'';
+   const end=reportTo?.value||'';
+   if(!validExpenseReportDate(start)||!validExpenseReportDate(end)||start>end)return null;
+   const label=start===end?expenseReportDateLabel(start):expenseReportDateLabel(start)+' to '+expenseReportDateLabel(end);
+   return {start,end,label};
+  }
+  if(mode==='week'){
+   const selected=reportWeek?.value||'';
+   if(!validExpenseReportDate(selected))return null;
+   const [year,month,day]=selected.split('-').map(Number);
+   const startDate=new Date(year,month-1,day);
+   startDate.setDate(startDate.getDate()-((startDate.getDay()+6)%7));
+   const endDate=new Date(startDate);endDate.setDate(endDate.getDate()+6);
+   const toISO=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
+   const start=toISO(startDate),end=toISO(endDate);
+   return {start,end,label:expenseReportDateLabel(start)+' to '+expenseReportDateLabel(end)};
+  }
+  const selected=reportMonth?.value||'';
+  if(!/^\d{4}-\d{2}$/.test(selected))return null;
+  const [year,month]=selected.split('-').map(Number);
+  return {start:selected+'-01',end:selected+'-'+String(new Date(year,month,0).getDate()).padStart(2,'0'),label:new Date(year,month-1,1).toLocaleDateString('en-US',{month:'long',year:'numeric'})};
+ }
+ function generateExpenseReport(){
+  const range=expenseReportRange();
+  if(!range){
+   resetExpenseReport();
+   if(reportError){reportError.textContent='Choose a valid date period.';reportError.hidden=false;}
+   return;
+  }
+  let cash=0,card=0,online=0,total=0,count=0;
+  const rows=Array.from(reportTable?.querySelectorAll('tbody tr[data-expense-report-row]')||[]);
+  rows.forEach(row=>{
+   const date=row.dataset.date||'';
+   const visible=(!range.start||date>=range.start)&&(!range.end||date<=range.end);
+   row.hidden=!visible;
+   if(!visible)return;
+   cash+=Number(row.dataset.cash)||0;card+=Number(row.dataset.card)||0;online+=Number(row.dataset.online)||0;total+=Number(row.dataset.total)||0;count++;
   });
+  let emptyRow=reportTable?.querySelector('tbody tr.expense-report-empty');
+  if(!emptyRow&&reportTable){emptyRow=document.createElement('tr');emptyRow.className='expense-report-empty';emptyRow.innerHTML='<td colspan="8" class="empty-state">No records match this report period.</td>';reportTable.querySelector('tbody')?.appendChild(emptyRow);}
+  if(emptyRow)emptyRow.hidden=count>0;
+  expenseReportTotals={cash,card,online,total,count};
+  expenseReportGenerated=true;
+  if(reportPeriod)reportPeriod.textContent=range.label;
+  if(reportTransactions)reportTransactions.textContent=String(count);
+  if(reportError){reportError.hidden=true;reportError.textContent='';}
+  expenseReportExportsAvailable(count>0);
+ }
+ reportMode?.addEventListener('change',function(){updateExpenseReportMode();resetExpenseReport();});
+ [reportDate,reportFrom,reportTo,reportWeek,reportMonth].forEach(field=>field?.addEventListener('change',resetExpenseReport));
+ generateReportButton?.addEventListener('click',generateExpenseReport);
+ updateExpenseReportMode();
+ generateExpenseReport();
 
-  if (rows.length && !tableClone.querySelector('tfoot')) {
-    const tfoot = document.createElement('tfoot');
-    tfoot.innerHTML = `
-      <tr class="total-row">
-        <td colspan="7"><strong>TOTAL RECORDED DISBURSEMENTS (${expenseRecordCount} expense records)</strong></td>
-        <td class="numeric"><strong>₱${totalDisbursements.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
-      </tr>
-    `;
-    if (inventoryPurchaseCount > 0) {
-      const inventorySubtotalRow = document.createElement('tr');
-      inventorySubtotalRow.className = 'total-row';
-      inventorySubtotalRow.innerHTML = `
-        <td colspan="7"><strong>INVENTORY PURCHASES SUBTOTAL (MONITORING ONLY, ${inventoryPurchaseCount} receipts)</strong></td>
-        <td class="numeric"><strong>₱${inventoryPurchasesSubtotal.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
-      `;
-      tfoot.appendChild(inventorySubtotalRow);
-    }
-    tableClone.appendChild(tfoot);
-  }
-
-  if (window.KatungganPlainPrint) {
-    window.KatungganPlainPrint({
-      title: 'EXPENSES & COST OF SERVICES REPORT',
-      subtitle: 'Operating Expenses (OPEX), Cost of Services (COS), and Inventory Purchases (monitoring only)',
-      period: periodText,
-      orientation: 'landscape',
-      tableHtml: tableClone.outerHTML
-    });
-  }
+ function visibleExpenseReportRows(){
+  if(!expenseReportGenerated)return [];
+  return Array.from(reportTable?.querySelectorAll('tbody tr[data-expense-report-row]')||[]).filter(row=>!row.hidden);
+ }
+ function formatExpenseReportMoney(value){return '\u20B1'+Number(value||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});}
+ function expenseReportTableClone(){
+  const clone=reportTable?.cloneNode(true);
+  if(!clone)return null;
+  clone.classList.add('expense-report-print-table');
+  clone.querySelectorAll('tbody tr[hidden]').forEach(row=>row.remove());
+  clone.querySelector('tfoot')?.remove();
+  const foot=document.createElement('tfoot');
+  const row=document.createElement('tr');row.className='total-row';
+  row.innerHTML='<td colspan="3"><strong>TOTAL ('+expenseReportTotals.count+' transactions)</strong></td>'+[expenseReportTotals.cash,expenseReportTotals.card,expenseReportTotals.online,expenseReportTotals.total].map(value=>'<td class="numeric"><strong>'+formatExpenseReportMoney(value)+'</strong></td>').join('')+'<td></td>';
+  foot.appendChild(row);clone.appendChild(foot);return clone;
+ }
+ document.getElementById('expensePrint')?.addEventListener('click',()=>{
+  const tableClone=expenseReportTableClone();
+  if(!tableClone||!expenseReportGenerated||!expenseReportTotals.count)return;
+  window.KatungganPlainPrint?.({title:'EXPENSES & COST OF SERVICES REPORT',subtitle:'Expenses grouped by payment method',period:reportPeriod?.textContent||'All Dates',orientation:'landscape',tableHtml:tableClone.outerHTML,meta:[{label:'Transactions',value:String(expenseReportTotals.count)}]});
  });
-
- document.getElementById('expenseExport')?.addEventListener('click', () => {
-  const printTable = document.querySelector('.expenses-report-preview table');
-  if (!printTable) return;
-  const periodText = document.querySelector('.expense-report-period')?.textContent || document.querySelector('#expenseReportsModal .modal-body > p')?.textContent || 'All dates';
-  const safePeriod = periodText.replace(/[^a-zA-Z0-9_-]+/g, '_');
-
-  const headers = ['Expense Date', 'Voucher Date', 'Classification', 'Category', 'Payee / Vendor', 'Description / Purpose', 'Payment Method / Status', 'Amount (PHP)'];
-  function escapeCsv(val, isNum) {
-    if (isNum) {
-      const num = Number(String(val || '0').replace(/[^0-9.-]+/g, ''));
-      return isNaN(num) ? '0.00' : num.toFixed(2);
-    }
-    let text = String(val || '').trim();
-    if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
-    return '"' + text.replace(/"/g, '""') + '"';
-  }
-
-  const csvLines = [];
-  csvLines.push(['Katunggan Cove Resort - Expenses & Cost of Services Report'].map(v => '"' + v + '"').join(','));
-  csvLines.push(['Reporting Period: ' + periodText].map(v => '"' + v + '"').join(','));
-  csvLines.push(['Generated: ' + new Date().toLocaleString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replaceAll('/', '-')].map(v => '"' + v + '"').join(','));
-  csvLines.push([]);
-  csvLines.push(headers.map(h => '"' + h + '"').join(','));
-
-  const rows = printTable.querySelectorAll('tbody tr:not(:has(.empty-state))');
-  let totalDisbursements = 0;
-  let inventoryPurchasesSubtotal = 0;
-  let inventoryPurchaseCount = 0;
-
-  rows.forEach(r => {
-    const cells = [...r.querySelectorAll('td')];
-    if (cells.length >= 8) {
-      const rawAmt = Number(cells[7].textContent.replace(/[^0-9.-]+/g, '')) || 0;
-      if (r.dataset.sourceType === 'inventory_purchase') {
-        inventoryPurchasesSubtotal += rawAmt;
-        inventoryPurchaseCount++;
-      } else {
-        totalDisbursements += rawAmt;
-      }
-
-      const line = [
-        escapeCsv(cells[0].textContent, false),
-        escapeCsv(cells[1].textContent, false),
-        escapeCsv(cells[2].textContent, false),
-        escapeCsv(cells[3].textContent, false),
-        escapeCsv(cells[4].textContent, false),
-        escapeCsv(cells[5].textContent, false),
-        escapeCsv(cells[6].textContent, false),
-        escapeCsv(rawAmt, true)
-      ];
-      csvLines.push(line.join(','));
-    }
-  });
-
-  csvLines.push([]);
-  csvLines.push(['TOTAL RECORDED DISBURSEMENTS', '', '', '', '', '', '', totalDisbursements.toFixed(2)].map((v, i) => i === 7 ? v : (v ? '"' + v + '"' : '')).join(','));
-  if (inventoryPurchaseCount > 0) {
-    csvLines.push(['INVENTORY PURCHASES SUBTOTAL (MONITORING ONLY)', '', '', '', '', '', '', inventoryPurchasesSubtotal.toFixed(2)].map((v, i) => i === 7 ? v : (v ? '"' + v + '"' : '')).join(','));
-  }
-
-  const content = '\uFEFF' + csvLines.join('\r\n');
-  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8;' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `Katunggan_Expenses_${safePeriod}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+ document.getElementById('expenseExport')?.addEventListener('click',()=>{
+  if(!expenseReportGenerated||!expenseReportTotals.count)return;
+  const periodText=reportPeriod?.textContent||'All Dates';
+  const escapeCsv=value=>'"'+String(value??'').replace(/"/g,'""')+'"';
+  const rows=[['Katunggan Cove Resort - Expenses & Cost of Services Report'],['Reporting Period',periodText],['Transactions',String(expenseReportTotals.count)],[],['Date','Control Number(s)','Description','Cash','Card','Online','Total','Remarks']];
+  visibleExpenseReportRows().forEach(row=>rows.push(Array.from(row.cells).map((cell,index)=>index>=3&&index<=6?Number(cell.textContent.replace(/[^0-9.-]/g,'' )||0).toFixed(2):cell.textContent.trim())));
+  rows.push(['TOTAL','','',expenseReportTotals.cash.toFixed(2),expenseReportTotals.card.toFixed(2),expenseReportTotals.online.toFixed(2),expenseReportTotals.total.toFixed(2),'']);
+  const content='\uFEFF'+rows.map(row=>row.map(escapeCsv).join(',')).join('\r\n');
+  const url=URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8;'}));
+  const link=document.createElement('a');link.href=url;link.download='Katunggan_Expenses_'+periodText.replace(/[^a-zA-Z0-9_-]+/g,'_')+'.csv';document.body.appendChild(link);link.click();link.remove();window.setTimeout(()=>URL.revokeObjectURL(url),1000);
  });
 });

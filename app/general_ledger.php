@@ -541,7 +541,14 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $amount = round((float)$source['amount'], 2);
         if ($amount <= 0) throw new RuntimeException('The expense amount must be greater than zero.');
         $expenseCategory = str_replace('CafÃ© Supplies', 'Cafe Supplies', (string)$source['category']);
-        $expense = gl_active_mapping($pdo, 'Expenses', $expenseCategory, (string)$source['classification'], 'Expense');
+        try {
+            $expense = gl_active_mapping($pdo, 'Expenses', $expenseCategory, (string)$source['classification'], 'Expense');
+        } catch (RuntimeException $mappingError) {
+            $fallbackCategory = (string)$source['classification'] === 'COS'
+                ? 'Miscellaneous Direct Service Cost'
+                : 'Miscellaneous Operating Expense';
+            $expense = gl_active_mapping($pdo, 'Expenses', $fallbackCategory, (string)$source['classification'], 'Expense');
+        }
         if ($expense['report_group'] !== $source['classification']) {
             throw new RuntimeException('The selected expense mapping does not match its COS/OPEX classification.');
         }

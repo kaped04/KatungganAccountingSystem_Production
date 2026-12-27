@@ -375,7 +375,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const editProdRemarks = document.getElementById('editProdRemarks');
     const editUnitWarning = document.getElementById('editUnitWarning');
     const startInventoryEditButton = document.getElementById('btnStartInventoryEdit');
-    const editSelectedItemButton = document.getElementById('btnEditSelectedItem');
     const deleteSelectedItemButton = document.getElementById('btnDeleteSelectedItem');
     const cancelSelectedItemsButton = document.getElementById('btnCancelSelectedItems');
     const selectionFeedback = document.getElementById('inventorySelectionFeedback');
@@ -510,13 +509,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const selectedCount = selected.length;
         if (selectedCount > 0) inventorySelectionMode = true;
         inventoryTable?.classList.toggle('inventory-selection-mode', inventorySelectionMode);
-        if (inventoryTableToolbar) inventoryTableToolbar.hidden = false;
-        if (startInventoryEditButton) startInventoryEditButton.hidden = inventorySelectionMode;
-        const hasSingleSelection = selectedCount === 1;
-        if (editSelectedItemButton) {
-            editSelectedItemButton.hidden = !inventorySelectionMode || !hasSingleSelection;
-            editSelectedItemButton.disabled = !hasSingleSelection;
-        }
+        if (inventoryTableToolbar) inventoryTableToolbar.hidden = !inventorySelectionMode;
         if (deleteSelectedItemButton) {
             deleteSelectedItemButton.hidden = !inventorySelectionMode || selectedCount === 0;
             deleteSelectedItemButton.disabled = selectedCount === 0 || selectedCount > 500;
@@ -596,12 +589,6 @@ document.addEventListener('DOMContentLoaded', function () {
         updateInventorySelection();
     });
 
-    startInventoryEditButton?.addEventListener('click', function () {
-        inventorySelectionMode = true;
-        updateInventorySelection();
-        inventoryRowCheckboxes[0]?.focus();
-    });
-
     cancelSelectedItemsButton?.addEventListener('click', function () {
         selectedInventoryItemsById.clear();
         inventorySelectionMode = false;
@@ -651,10 +638,12 @@ document.addEventListener('DOMContentLoaded', function () {
             });
     }
 
-    editSelectedItemButton?.addEventListener('click', function () {
+    startInventoryEditButton?.addEventListener('click', function () {
         const selected = selectedInventoryItems();
-        if (selected.length !== 1) {
+        if (selected.length !== 1 || !editItemModal) {
+            inventorySelectionMode = true;
             updateInventorySelection();
+            if (selected.length === 0) inventoryRowCheckboxes[0]?.focus();
             return;
         }
 
@@ -664,12 +653,11 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
 
-        editSelectedItemButton.disabled = true;
-        editSelectedItemButton.textContent = 'Loading…';
+        startInventoryEditButton.disabled = true;
         loadEditItem(itemId).catch(function (error) {
             showInventoryToast(error.message || 'Error connecting to server.');
         }).finally(function () {
-            editSelectedItemButton.textContent = 'Edit Item';
+            startInventoryEditButton.disabled = false;
             updateInventorySelection();
         });
     });
@@ -970,8 +958,6 @@ document.addEventListener('DOMContentLoaded', function () {
     // =========================================================================
     const itemHistoryModal = document.getElementById('itemHistoryModal');
     const itemHistoryBody = document.getElementById('itemHistoryBody');
-    const printItemHistoryButton = document.getElementById('printItemHistory');
-    let currentHistoryItemName = '';
 
     function formatDateTime12h(dateStr) {
         if (!dateStr) return '—';
@@ -987,26 +973,10 @@ document.addEventListener('DOMContentLoaded', function () {
         return `${month}-${day}-${year}, ${hours}:${minutes} ${ampm}`;
     }
 
-    // Toggle custom department for Stock Out
-    const outDepartment = document.getElementById('outDepartment');
-    const outCustomDeptWrap = document.getElementById('outCustomDeptWrap');
-    const outCustomDept = document.getElementById('outCustomDept');
-    outDepartment?.addEventListener('change', function () {
-        if (this.value === 'Others') {
-            if (outCustomDeptWrap) outCustomDeptWrap.style.display = 'block';
-            if (outCustomDept) outCustomDept.required = true;
-        } else {
-            if (outCustomDeptWrap) outCustomDeptWrap.style.display = 'none';
-            if (outCustomDept) { outCustomDept.required = false; outCustomDept.value = ''; }
-        }
-    });
-
     // Make inventory item name and table rows clickable to open Price & Movement History
     function openItemHistory(itemId) {
         if (!itemId || !itemHistoryModal) return;
 
-        currentHistoryItemName = '';
-        if (printItemHistoryButton) printItemHistoryButton.disabled = true;
         itemHistoryBody.innerHTML = '<div class="ih-loading-skeleton"><div class="ih-spinner"></div><div style="font-size: 14px; font-weight: 600; color: #475569;">Loading historical logs...</div></div>';
         openModal(itemHistoryModal);
 
@@ -1025,11 +995,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 const curStock = parseFloat(item.current_stock) || 0;
                 const reorder = parseFloat(item.reorder_level) || 0;
-                let stockBadge = '<span class="status-pill status-approved">In Stock</span>';
+                let stockStatusText = 'In Stock';
                 if (curStock <= 0.0001) {
-                    stockBadge = '<span class="status-pill status-cancelled">Out of Stock</span>';
+                    stockStatusText = 'Out of Stock';
                 } else if (curStock <= reorder) {
-                    stockBadge = '<span class="status-pill status-draft" style="background:#fef3c7; color:#92400e;">Low Stock</span>';
+                    stockStatusText = 'Low Stock';
                 }
 
                 const purchaseByReceipt = new Map(purchases.map(function (purchase) {
@@ -1071,7 +1041,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         resulting_balance: movement.resulting_balance,
                         unit_cost: unitCost,
                         total_cost: totalCost,
-                        supplier_name: purchase ? purchase.supplier_name : '',
+                        supplier_name: movement.supplier_name || (purchase ? purchase.supplier_name : ''),
                         po_number: purchase ? purchase.po_number : '',
                         receipt_reference: purchase ? purchase.receipt_reference : '',
                         reference_no: movement.reference_no,
@@ -1112,22 +1082,22 @@ document.addEventListener('DOMContentLoaded', function () {
                 let html = '';
 
                 // Header Hero Card
-                html += '<div class="ih-hero-card">';
+                html += '<div class="ih-hero-card ih-hero-simple">';
                 html += '  <div class="ih-hero-main">';
-                html += '    <div class="ih-hero-tags">';
-                html += '      <span class="ih-cat-badge">' + (item.category || 'General') + '</span>';
-                html += '      <span class="ih-unit-badge">Unit: <strong>' + (item.unit || 'pcs') + '</strong></span>';
+                html += '    <div class="ih-item-meta">';
+                html += '      <span>' + escapeHtml(item.category || 'General') + '</span>';
+                html += '      <span>Unit: ' + escapeHtml(item.unit || 'pcs') + '</span>';
                 html += '    </div>';
-                html += '    <h3 class="ih-product-title">' + item.name + '</h3>';
+                html += '    <h3 class="ih-product-title">' + escapeHtml(item.name || 'Inventory Item') + '</h3>';
                 html += '  </div>';
                 html += '  <div class="ih-hero-metrics">';
                 html += '    <div class="ih-metric-item">';
                 html += '      <div class="ih-metric-label">Current Stock Balance</div>';
-                html += '      <div class="ih-metric-value" style="color: #065f46; font-size: 17px;">' + formatQty(item.current_stock, item.unit) + ' ' + stockBadge + '</div>';
+                html += '      <div class="ih-metric-value">' + escapeHtml(formatQty(item.current_stock, item.unit)) + ' <span class="ih-stock-status-text">' + stockStatusText + '</span></div>';
                 html += '    </div>';
                 html += '    <div class="ih-metric-item">';
-                html += '      <div class="ih-metric-label">Min. Reorder Level</div>';
-                html += '      <div class="ih-metric-value" style="color: #b45309;">' + formatQty(item.reorder_level, item.unit) + '</div>';
+                html += '      <div class="ih-metric-label">Minimum Order Level</div>';
+                html += '      <div class="ih-metric-value">' + escapeHtml(formatQty(item.reorder_level, item.unit)) + '</div>';
                 html += '    </div>';
                 html += '  </div>';
                 html += '</div>';
@@ -1136,7 +1106,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     html += '<div class="ih-empty-state"><h4>No Inventory History Recorded</h4><p>Stock movements and accepted purchase receipts for this item will appear here.</p></div>';
                 } else {
                     html += '<div class="table-wrap ih-history-table-wrap"><table class="data-table ih-table ih-history-table"><thead><tr>';
-                    html += '<th>Date &amp; Time</th><th>Movement</th><th class="numeric">Quantity</th><th>Processed By</th>';
+                    html += '<th>Date &amp; Time</th><th>Movement</th><th class="numeric">Quantity</th><th>Supplier</th><th>Processed By</th>';
                     html += '</tr></thead><tbody>';
 
                     historyRows.forEach(function (entry) {
@@ -1148,7 +1118,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
                         let quantityHtml = '<span class="muted-text">&mdash;</span>';
                         if (added > 0 && removed > 0) {
-                            quantityHtml = '<span class="ih-quantity-in">' + escapeHtml(formatQty(added, item.unit)) + '</span><br><span class="ih-quantity-out">' + escapeHtml(formatQty(removed, item.unit)) + '</span>';
+                            quantityHtml = '<span class="ih-quantity-in">+' + escapeHtml(formatQty(added, item.unit)) + '</span> <span class="muted-text">/</span> <span class="ih-quantity-out">−' + escapeHtml(formatQty(removed, item.unit)) + '</span>';
                         } else if (added > 0) {
                             quantityHtml = '<span class="ih-quantity-in">' + escapeHtml(formatQty(added, item.unit)) + '</span>';
                         } else if (removed > 0) {
@@ -1157,10 +1127,11 @@ document.addEventListener('DOMContentLoaded', function () {
                         const processedBy = displayInventoryProcessorName(entry.recorded_by);
 
                         html += '<tr data-movement-kind="' + movementKind + '">';
-                        html += '<td class="ih-date-cell">' + escapeHtml(formatDateTime12h(entry.date)) + '</td>';
-                        html += '<td>' + movementText + '</td>';
-                        html += '<td class="numeric ih-quantity-cell">' + quantityHtml + '</td>';
-                        html += '<td>' + (processedBy ? escapeHtml(processedBy) : '<span class="muted-text">&mdash;</span>') + '</td>';
+                        html += '<td class="ih-date-cell" data-label="Date &amp; Time">' + escapeHtml(formatDateTime12h(entry.date)) + '</td>';
+                        html += '<td data-label="Movement">' + movementText + '</td>';
+                        html += '<td class="numeric ih-quantity-cell" data-label="Quantity">' + quantityHtml + '</td>';
+                        html += '<td class="ih-supplier-cell" data-label="Supplier">' + (entry.supplier_name ? escapeHtml(entry.supplier_name) : '<span class="muted-text">&mdash;</span>') + '</td>';
+                        html += '<td data-label="Processed By">' + (processedBy ? escapeHtml(processedBy) : '<span class="muted-text">&mdash;</span>') + '</td>';
                         html += '</tr>';
                     });
 
@@ -1168,28 +1139,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
 
                 itemHistoryBody.innerHTML = html;
-                if (printItemHistoryButton) printItemHistoryButton.disabled = historyRows.length === 0;
             })
             .catch(function () {
                 itemHistoryBody.innerHTML = '<div class="empty-state" style="color: #b91c1c; font-weight: 600;">Failed to load item inventory history.</div>';
             });
     }
-
-    printItemHistoryButton?.addEventListener('click', function () {
-        const table = itemHistoryBody?.querySelector('.ih-history-table');
-        if (!table || !window.KatungganPlainPrint) return;
-        window.KatungganPlainPrint({
-            title: 'INVENTORY TRANSACTION REPORT',
-            documentTitle: 'Katunggan_Inventory_Transactions',
-            subtitle: currentHistoryItemName,
-            period: 'Recorded inventory movements',
-            orientation: 'landscape',
-            centerHeader: true,
-            showPrintTimestamp: false,
-            showSignatureFooter: false,
-            tableHtml: table.outerHTML
-        });
-    });
 
     function bindInventoryHistoryButtons() {
         document.querySelectorAll('.open-history-btn').forEach(function (btn) {
@@ -1250,7 +1204,19 @@ document.addEventListener('DOMContentLoaded', function () {
     const inventoryTransactionsBody = document.getElementById('inventoryTransactionsBody');
     const invTransactionFrom = document.getElementById('invTransactionFrom');
     const invTransactionTo = document.getElementById('invTransactionTo');
+    const invTransactionMode = document.getElementById('invTransactionMode');
+    const invTransactionDate = document.getElementById('invTransactionDate');
+    const invTransactionWeek = document.getElementById('invTransactionWeek');
+    const invTransactionMonth = document.getElementById('invTransactionMonth');
+    const invTransactionDateField = document.getElementById('invTransactionDateField');
+    const invTransactionRangeFields = document.getElementById('invTransactionRangeFields');
+    const invTransactionWeekField = document.getElementById('invTransactionWeekField');
+    const invTransactionMonthField = document.getElementById('invTransactionMonthField');
+    const invTransactionPeriod = document.getElementById('invTransactionPeriod');
+    const invTransactionCount = document.getElementById('invTransactionCount');
     let generatedInventoryTransactions = false;
+    let generatedInventoryTransactionPeriod = '';
+    let inventoryTransactionRequestSequence = 0;
     let invRows = [];
     let generatedInvFilters = null;
     let invReportRequestSequence = 0;
@@ -1316,13 +1282,59 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!hasRows && invTransactionExportMenu) closeInvReportExportMenu();
     }
 
+    function updateInventoryTransactionMode() {
+        const mode = invTransactionMode?.value || 'date';
+        if (invTransactionDateField) invTransactionDateField.hidden = mode !== 'date';
+        if (invTransactionRangeFields) invTransactionRangeFields.hidden = mode !== 'range';
+        if (invTransactionWeekField) invTransactionWeekField.hidden = mode !== 'week';
+        if (invTransactionMonthField) invTransactionMonthField.hidden = mode !== 'month';
+    }
+
+    function getInventoryTransactionRange() {
+        const mode = invTransactionMode?.value || 'date';
+        let start = '', end = '';
+        const iso = date => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+        if (mode === 'date') start = end = invTransactionDate?.value || '';
+        else if (mode === 'range') { start = invTransactionFrom?.value || ''; end = invTransactionTo?.value || ''; }
+        else if (mode === 'week') {
+            const selected = invTransactionWeek?.value || '';
+            if (!selected) return null;
+            const [year, month, day] = selected.split('-').map(Number);
+            const monday = new Date(year, month - 1, day);
+            monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+            const sunday = new Date(monday); sunday.setDate(sunday.getDate() + 6);
+            start = iso(monday); end = iso(sunday);
+        } else {
+            const selected = invTransactionMonth?.value || '';
+            if (!/^\d{4}-\d{2}$/.test(selected)) return null;
+            const [year, month] = selected.split('-').map(Number);
+            start = selected + '-01'; end = selected + '-' + String(new Date(year, month, 0).getDate()).padStart(2, '0');
+        }
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) return null;
+        return { start, end, label: start === end ? start : start + ' to ' + end };
+    }
+
+    invTransactionMode?.addEventListener('change', function () {
+        inventoryTransactionRequestSequence += 1;
+        if (btnGenInvTransactions) btnGenInvTransactions.disabled = false;
+        updateInventoryTransactionMode();
+        generatedInventoryTransactions = false;
+        if (invTransactionPeriod) invTransactionPeriod.textContent = 'Select a period';
+        if (invTransactionCount) invTransactionCount.textContent = '0';
+        if (inventoryTransactionsBody) inventoryTransactionsBody.innerHTML = '<tr><td colspan="5" class="empty-state">Generate the report for the selected period.</td></tr>';
+        setInventoryTransactionExportAvailability();
+    });
+    updateInventoryTransactionMode();
+
     btnGenInvTransactions?.addEventListener('click', function () {
-        const from = invTransactionFrom?.value || '';
-        const to = invTransactionTo?.value || '';
-        if (from && to && to < from) {
-            showInventoryToast('The end date must be on or after the start date.');
+        const range = getInventoryTransactionRange();
+        if (!range) {
+            showInventoryToast('Choose a valid date period. Date From must be on or before Date To.');
             return;
         }
+        const from = range.start;
+        const to = range.end;
+        const requestSequence = ++inventoryTransactionRequestSequence;
         generatedInventoryTransactions = false;
         setInventoryTransactionExportAvailability();
         btnGenInvTransactions.disabled = true;
@@ -1332,12 +1344,17 @@ document.addEventListener('DOMContentLoaded', function () {
         const query = new URLSearchParams({ api: 'get_transaction_report', from: from, to: to });
         fetch('inventory.php?' + query.toString())
             .then(function (response) {
+                if (requestSequence !== inventoryTransactionRequestSequence) return null;
                 if (!response.ok) throw new Error('Unable to load inventory transactions.');
                 return response.json();
             })
             .then(function (data) {
+                if (requestSequence !== inventoryTransactionRequestSequence || data === null) return;
                 if (data?.error) throw new Error(data.error);
                 const rows = data.rows || [];
+                generatedInventoryTransactionPeriod = range.label;
+                if (invTransactionPeriod) invTransactionPeriod.textContent = range.label;
+                if (invTransactionCount) invTransactionCount.textContent = String(rows.length);
                 if (!rows.length) {
                     inventoryTransactionsBody.innerHTML = '<tr><td colspan="5" class="empty-state">No inventory transactions match this date range.</td></tr>';
                     generatedInventoryTransactions = true;
@@ -1368,20 +1385,27 @@ document.addEventListener('DOMContentLoaded', function () {
                 setInventoryTransactionExportAvailability();
             })
             .catch(function (error) {
+                if (requestSequence !== inventoryTransactionRequestSequence) return;
                 generatedInventoryTransactions = false;
                 inventoryTransactionsBody.innerHTML = '<tr><td colspan="5" class="empty-state">Unable to load inventory transactions.</td></tr>';
                 showInventoryToast(error.message || 'Unable to load inventory transactions.');
                 setInventoryTransactionExportAvailability();
             })
             .finally(function () {
+                if (requestSequence !== inventoryTransactionRequestSequence) return;
                 btnGenInvTransactions.disabled = false;
                 btnGenInvTransactions.textContent = originalLabel;
             });
     });
 
-    [invTransactionFrom, invTransactionTo].forEach(function (field) {
+    [invTransactionDate, invTransactionFrom, invTransactionTo, invTransactionWeek, invTransactionMonth].forEach(function (field) {
         field?.addEventListener('change', function () {
+            inventoryTransactionRequestSequence += 1;
+            btnGenInvTransactions.disabled = false;
             generatedInventoryTransactions = false;
+            if (invTransactionPeriod) invTransactionPeriod.textContent = 'Select a period';
+            if (invTransactionCount) invTransactionCount.textContent = '0';
+            if (inventoryTransactionsBody) inventoryTransactionsBody.innerHTML = '<tr><td colspan="5" class="empty-state">Generate the report for the selected period.</td></tr>';
             setInventoryTransactionExportAvailability();
         });
     });
@@ -1394,9 +1418,7 @@ document.addEventListener('DOMContentLoaded', function () {
         tableClone.querySelectorAll('tr[hidden]').forEach(function (row) { row.remove(); });
         const rowCount = tableClone.querySelectorAll('tbody tr[data-inv-movement-kind]').length;
         if (!rowCount) return null;
-        const from = invTransactionFrom?.value || '';
-        const to = invTransactionTo?.value || '';
-        const period = from || to ? (from || 'All dates') + ' to ' + (to || 'Present') : 'All recorded dates';
+        const period = generatedInventoryTransactionPeriod;
         const footer = document.createElement('tfoot');
         footer.innerHTML = '<tr class="excel-total-row"><td colspan="5">TRANSACTIONS LISTED (' + rowCount + ')</td></tr>';
         tableClone.appendChild(footer);

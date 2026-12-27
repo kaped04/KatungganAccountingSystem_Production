@@ -884,7 +884,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-product {
-  width: 22% !important;
+  width: 20% !important;
   min-width: 0 !important;
 }
 
@@ -892,21 +892,21 @@ body.purchases-page .modal-footer .btn,
   font-size: 12.5px !important;
   color: #334155 !important;
   line-height: 1.4 !important;
-  word-break: break-word !important;
-  display: -webkit-box !important;
-  -webkit-line-clamp: 1 !important;
-  -webkit-box-orient: vertical !important;
+  white-space: nowrap !important;
+  text-overflow: ellipsis !important;
   overflow: hidden !important;
 }
 
 #poTable .col-items-count {
-  width: 7% !important;
+  width: 10% !important;
   min-width: 0 !important;
 }
 
+#poTable th.col-items-count,
 #poTable td.col-items-count {
   text-align: center !important;
   white-space: nowrap !important;
+  vertical-align: middle !important;
   font-weight: 600 !important;
   font-family: "Segoe UI", Arial, sans-serif !important;
   font-size: 12.5px !important;
@@ -919,7 +919,7 @@ body.purchases-page .modal-footer .btn,
 }
 
 #poTable .col-submitted-by {
-  width: 11% !important;
+  width: 10% !important;
   min-width: 0 !important;
   overflow-wrap: anywhere !important;
 }
@@ -1365,45 +1365,41 @@ body.purchases-page .summary-card .summary-note {
   }
 }
 
-#poDetailsModal .order-info-banner {
-  display: block;
+#cancelPoModal .modal-dialog {
+  width: min(420px, 100%) !important;
+  max-width: 420px !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.12) !important;
 }
 
-#poDetailsModal .po-details-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
+#cancelPoModal .modal-header {
+  padding: 22px 22px 8px !important;
+  border-bottom: none !important;
 }
 
-#poDetailsModal .order-info-po-number {
-  margin-bottom: 0;
+#cancelPoModal .modal-header h2 {
+  font-size: 16px !important;
+  font-weight: 600 !important;
+  margin: 0 !important;
 }
 
-#poDetailsModal .order-info-po-number strong {
-  font-size: 17px;
+#cancelPoModal .modal-body {
+  padding: 10px 22px 18px !important;
 }
 
-#poDetailsModal .order-info-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+#cancelPoModal .modal-body > p {
+  margin: 0 0 14px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
-#poDetailsModal .order-info-status .label {
-  margin-bottom: 0;
-}
-
-#poDetailsModal .order-info-meta-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
-  gap: 12px;
-  align-items: start;
-}
-
-#poDetailsModal .order-info-meta-row > div {
-  min-width: 0;
+#cancelPoModal .modal-footer {
+  justify-content: flex-end;
+  padding: 0 22px 20px !important;
+  border-top: none !important;
+  gap: 8px !important;
 }
 
 .purchase-print-po-toggle {
@@ -1492,7 +1488,7 @@ body.purchases-page .summary-card .summary-note {
 
 @media (max-width: 900px) {
   #poDetailsModal .order-info-meta-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1507,9 +1503,44 @@ body.purchases-page .summary-card .summary-note {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  #poDetailsModal .receipt-history-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #poDetailsModal .receipt-history-footer {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  #poDetailsModal .receipt-history-remarks {
+    grid-column: 1 / -1;
+  }
+
   #receiveItemsModal .rcv-header-grid {
     grid-template-columns: 1fr;
     gap: 5px;
+  }
+}
+
+@media (max-width: 520px) {
+  #poDetailsModal .order-info-meta-row,
+  #poDetailsModal .receipt-history-meta {
+    grid-template-columns: 1fr;
+  }
+
+  #poDetailsModal .receipt-history-group-header {
+    align-items: flex-start;
+  }
+
+  #poDetailsModal .receipt-history-footer {
+    grid-template-columns: 1fr;
+  }
+
+  #poDetailsModal .receipt-history-remarks {
+    grid-column: auto;
+  }
+
+  #poDetailsModal .receipt-history-actions {
+    justify-self: start;
   }
 }
 
@@ -1616,6 +1647,10 @@ body.purchases-page .summary-card .summary-note {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 11px 14px;
   padding: 13px 0;
+}
+
+#receiveItemsModal .rcv-group-required-meta {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .rcv-payment-details {
@@ -1740,13 +1775,47 @@ body.purchases-page .summary-card .summary-note {
   background: #f8fafc;
 }
 
-.rcv-items-table input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 15px;
+#receiveItemsModal .rcv-items-table input[type="checkbox"] {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  width: 12px;
+  height: 12px;
+  min-width: 12px;
+  min-height: 12px;
+  padding: 0;
   margin: 0;
-  accent-color: var(--primary);
+  border: 1.25px solid #cbd5e1;
+  border-radius: 3px;
+  background: #ffffff;
+  accent-color: transparent;
+  vertical-align: middle;
+  cursor: pointer;
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
+
+#receiveItemsModal .rcv-items-table input[type="checkbox"]:hover { border-color: #64748b; }
+#receiveItemsModal .rcv-items-table input[type="checkbox"]::before {
+  content: "";
+  width: 5.5px;
+  height: 3px;
+  border-left: 1.5px solid #ffffff;
+  border-bottom: 1.5px solid #ffffff;
+  transform: rotate(-45deg) translate(0.3px, -0.3px) scale(0);
+  transform-origin: center;
+  transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#receiveItemsModal .rcv-items-table input[type="checkbox"]:checked {
+  border-color: var(--primary, #0f172a);
+  background: var(--primary, #0f172a);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+}
+#receiveItemsModal .rcv-items-table input[type="checkbox"]:checked::before { transform: rotate(-45deg) translate(0.3px, -0.3px) scale(1); }
+#receiveItemsModal .rcv-items-table input[type="checkbox"]:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+#receiveItemsModal .rcv-items-table input[type="checkbox"]:disabled { cursor: not-allowed; opacity: 0.55; }
 
 .rcv-item-cell {
   min-width: 0;
@@ -2600,4 +2669,65 @@ body.purchases-page .summary-card .summary-note {
 
 #createPoModal #poNumberField {
   cursor: default !important;
+}
+
+/* Keep the restored PO details status in the header and center the details tables. */
+#poDetailsModal .po-details-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#poDetailsModal #poDetailsHeaderStatus[hidden] {
+  display: none !important;
+}
+#poDetailsModal .modal-body table th,
+#poDetailsModal .modal-body table td {
+  text-align: center !important;
+  vertical-align: middle;
+}
+
+#printPoModal .print-po-modal-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+#printPoModal .filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+#printPoModal .filter-field label {
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+#printPoModal .filter-field select,
+#printPoModal .filter-field input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  color: #1e293b;
+  font: inherit;
+}
+#printPoModal .report-date-range {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+#printPoModal [hidden] { display: none !important; }
+#printPoModal .report-generation-error {
+  grid-column: 1 / -1;
+  color: #b91c1c;
+  font-size: 12px;
+}
+@media (max-width: 560px) {
+  #printPoModal .print-po-modal-body,
+  #printPoModal .report-date-range { grid-template-columns: 1fr; }
+  #printPoModal .report-date-range { grid-column: auto; }
 }

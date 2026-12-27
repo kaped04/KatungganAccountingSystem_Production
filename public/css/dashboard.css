@@ -647,11 +647,11 @@ html {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 7px;
   flex-wrap: nowrap;
   max-width: 100%;
   color: #475569;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -659,8 +659,8 @@ html {
 .dashboard-daily-sales-filter input[type="month"],
 .dashboard-daily-sales-filter select {
   max-width: 100%;
-  min-height: 30px;
-  padding: 3px 5px;
+  min-height: 36px;
+  padding: 5px 8px;
   border: 1px solid var(--border, #cbd5e1);
   border-radius: 7px;
   color: var(--text, #172554);
@@ -669,20 +669,20 @@ html {
 }
 
 .dashboard-daily-sales-filter input[type="date"] {
-  width: 132px;
+  width: 146px;
 }
 
 .dashboard-daily-sales-filter input[type="month"] {
-  width: 122px;
+  width: 132px;
 }
 
 .dashboard-daily-sales-filter select {
-  width: 92px;
+  width: 104px;
 }
 
 .dashboard-daily-sales-filter .btn {
-  min-height: 30px;
-  padding: 4px 8px;
+  min-height: 36px;
+  padding: 6px 12px;
   white-space: nowrap;
 }
 
