@@ -1639,11 +1639,13 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                                     </span></td>
                                     <td class="table-actions action-column col-actions">
                                         <?php if ($canStockOut): ?>
-                                            <button type="button" class="inventory-action-btn stock-out-action quick-out-btn" data-item-id="<?= (int) $it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float) $it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float) $it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
+                                            <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn quick-out-btn" data-item-id="<?= (int) $it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float) $it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float) $it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
                                                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10m0-9v9H8"/></svg><span>- Out</span>
                                             </button>
                                         <?php endif; ?>
-
+                                        <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn view-history-btn" data-item-id="<?= (int) $it['id'] ?>" aria-label="View transaction history for <?= pi_h($it['name']) ?>" title="View transaction history">
+                                            <span>View</span>
+                                        </button>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>

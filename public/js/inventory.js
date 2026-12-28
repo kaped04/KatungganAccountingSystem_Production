@@ -1154,6 +1154,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             });
         });
+        document.querySelectorAll('.view-history-btn').forEach(function (btn) {
+            btn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                openItemHistory(btn.dataset.itemId);
+            });
+        });
     }
 
     // The row opens item details; edits are only started from the Edit Item control.
