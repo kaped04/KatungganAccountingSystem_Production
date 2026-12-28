@@ -53,7 +53,7 @@ CREATE TABLE `app_roles` (
 CREATE TABLE `app_role_permissions` (
   `role_id` int(10) unsigned NOT NULL,
   `module_name` varchar(80) NOT NULL,
-  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','manage_catalog','view_audit_log','approve_excess_delivery','approve_refund','reset_liza_password','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
+  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','manage_catalog','view_audit_log','approve_excess_delivery','reset_liza_password','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
   PRIMARY KEY (`role_id`,`module_name`,`permission_name`),
   CONSTRAINT `fk_app_permissions_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -89,6 +89,22 @@ CREATE TABLE `app_security_settings` (
   `setting_value` varchar(255) NOT NULL,
   PRIMARY KEY (`setting_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Table: app_login_rate_limits
+
+CREATE TABLE `app_login_rate_limits` (
+  `scope` enum('ip','username') NOT NULL,
+  `identifier_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `user_id` int(10) unsigned DEFAULT NULL,
+  `failed_attempts` smallint unsigned NOT NULL DEFAULT 0,
+  `window_started_at` datetime NOT NULL,
+  `locked_until` datetime DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`scope`,`identifier_hash`),
+  KEY `idx_app_login_rate_limits_expiry` (`locked_until`),
+  KEY `idx_app_login_rate_limits_window` (`window_started_at`),
+  KEY `idx_app_login_rate_limits_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: app_users
 
@@ -378,29 +394,13 @@ CREATE TABLE `guest_deposits` (
   `payment_date` date NOT NULL,
   `payment_method` enum('Cash','Card','GCash','Online','Check','Other') NOT NULL DEFAULT 'Cash',
   `payment_reference` varchar(100) DEFAULT NULL,
-  `status` enum('Active Deposit','Earned','Cancelled','Refunded','Partially Refunded') NOT NULL DEFAULT 'Active Deposit',
+  `status` varchar(40) NOT NULL DEFAULT 'Active Deposit',
   `is_non_refundable` tinyint(1) NOT NULL DEFAULT 1,
   `retained_amount` decimal(14,2) NOT NULL DEFAULT 0.00,
   `cancellation_date` date DEFAULT NULL,
   `cancelled_by` varchar(100) DEFAULT NULL,
   `cancellation_reason` text DEFAULT NULL,
   `cancellation_revenue_confirmed` tinyint(1) NOT NULL DEFAULT 0,
-  `refund_status` enum('No Refund Requested','Pending Review','Approved','Rejected','Partially Refunded','Fully Refunded') NOT NULL DEFAULT 'No Refund Requested',
-  `refund_exception_category` enum('Severe Weather / Resort Closure','Safety Concerns','Resort-Initiated Cancellation','Medical or Family Emergency','Other Approved Emergency') DEFAULT NULL,
-  `refund_requested_amount` decimal(14,2) NOT NULL DEFAULT 0.00,
-  `refund_approved_amount` decimal(14,2) NOT NULL DEFAULT 0.00,
-  `refund_actual_amount` decimal(14,2) NOT NULL DEFAULT 0.00,
-  `refund_reason` text DEFAULT NULL,
-  `refund_supporting_notes` text DEFAULT NULL,
-  `refund_requested_by` varchar(100) DEFAULT NULL,
-  `refund_requested_at` datetime DEFAULT NULL,
-  `refund_reviewed_by` varchar(100) DEFAULT NULL,
-  `refund_reviewed_at` datetime DEFAULT NULL,
-  `refund_review_notes` text DEFAULT NULL,
-  `refund_paid_at` datetime DEFAULT NULL,
-  `refund_paid_by` varchar(100) DEFAULT NULL,
-  `refund_payment_method` enum('Cash','Card','GCash','Online','Check','Other') DEFAULT NULL,
-  `refund_payment_reference` varchar(100) DEFAULT NULL,
   `service_earned_date` date DEFAULT NULL,
   `service_earned_by` varchar(100) DEFAULT NULL,
   `recorded_by` varchar(100) NOT NULL,
@@ -410,7 +410,6 @@ CREATE TABLE `guest_deposits` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `deposit_number` (`deposit_number`),
   KEY `idx_gd_status` (`status`),
-  KEY `idx_gd_refund_status` (`refund_status`),
   KEY `idx_gd_booking_ref` (`booking_reference`),
   KEY `idx_gd_dates` (`check_in_date`,`check_out_date`),
   KEY `idx_gd_guest_name` (`guest_name`),
@@ -529,9 +528,6 @@ CREATE TABLE `purchase_orders` (
   `status` varchar(40) NOT NULL DEFAULT 'Pending',
   `remarks` text DEFAULT NULL,
   `rejection_reason` varchar(255) DEFAULT NULL,
-  `closed_by` varchar(100) DEFAULT NULL,
-  `closed_at` datetime DEFAULT NULL,
-  `close_reason` varchar(255) DEFAULT NULL,
   `created_by` varchar(100) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
@@ -731,29 +727,6 @@ CREATE TABLE `supplier_invoice_items` (
   CONSTRAINT `fk_sii_item` FOREIGN KEY (`inventory_item_id`) REFERENCES `inventory_items` (`id`) ON UPDATE CASCADE,
   CONSTRAINT `fk_sii_po` FOREIGN KEY (`purchase_order_id`) REFERENCES `purchase_orders` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
   CONSTRAINT `fk_sii_receipt_item` FOREIGN KEY (`stock_receipt_item_id`) REFERENCES `stock_receipt_items` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- Table: supplier_payments
-
-CREATE TABLE `supplier_payments` (
-  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
-  `invoice_id` int(10) unsigned DEFAULT NULL,
-  `receipt_id` int(10) unsigned DEFAULT NULL,
-  `payment_reference` varchar(100) NOT NULL,
-  `payment_date` date NOT NULL,
-  `amount` decimal(14,2) NOT NULL,
-  `payment_method` enum('Cash','Card','Bank Transfer','GCash','Online','Check','Other','Security Bank','Maya') NOT NULL DEFAULT 'Other',
-  `payment_key` char(64) NOT NULL,
-  `remarks` text DEFAULT NULL,
-  `recorded_by` varchar(100) DEFAULT NULL,
-  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_payment_key` (`payment_key`),
-  KEY `idx_payment_invoice` (`invoice_id`),
-  KEY `idx_payment_date` (`payment_date`),
-  KEY `idx_payment_receipt` (`receipt_id`),
-  CONSTRAINT `fk_payment_invoice` FOREIGN KEY (`invoice_id`) REFERENCES `supplier_invoices` (`id`) ON UPDATE CASCADE,
-  CONSTRAINT `fk_payment_receipt` FOREIGN KEY (`receipt_id`) REFERENCES `stock_receipts` (`id`) ON DELETE NO ACTION ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

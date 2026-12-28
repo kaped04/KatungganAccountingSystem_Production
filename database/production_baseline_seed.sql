@@ -93,7 +93,6 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (1, 'Collections & Revenue', 'stock_in'),
 (1, 'Collections & Revenue', 'stock_out'),
 (1, 'Collections & Revenue', 'receive_delivery'),
-(1, 'Collections & Revenue', 'approve_refund'),
 (1, 'Collections & Revenue', 'manage_users'),
 (1, 'Collections & Revenue', 'manage_permissions'),
 (1, 'Collections & Revenue', 'manage_accounts'),
@@ -210,9 +209,7 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (1, 'Guest Deposits', 'edit'),
 (1, 'Guest Deposits', 'delete'),
 (1, 'Guest Deposits', 'export'),
-(1, 'Guest Deposits', 'approve_refund'),
 (1, 'Guest Deposits', 'post'),
-(1, 'Guest Deposits', 'record_payment'),
 (1, 'Inventory', 'view'),
 (1, 'Inventory', 'add'),
 (1, 'Inventory', 'edit'),
@@ -258,7 +255,6 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (1, 'Purchase & Payables', 'manage_mappings'),
 (1, 'Purchase & Payables', 'post'),
 (1, 'Purchase & Payables', 'reverse'),
-(1, 'Purchase & Payables', 'record_payment'),
 (1, 'Purchase & Payables', 'void'),
 (1, 'Purchase & Payables', 'adjust_stock'),
 (1, 'Purchase & Payables', 'view_audit_log'),
@@ -296,7 +292,6 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (2, 'Collections & Revenue', 'view'),
 (2, 'Collections & Revenue', 'add'),
 (2, 'Collections & Revenue', 'edit'),
-(2, 'Collections & Revenue', 'approve_refund'),
 (2, 'Daily Sales / Shift Summary', 'view'),
 (2, 'Daily Sales / Shift Summary', 'add'),
 (2, 'Daily Sales / Shift Summary', 'edit'),
@@ -310,8 +305,6 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (2, 'Guest Deposits', 'view'),
 (2, 'Guest Deposits', 'add'),
 (2, 'Guest Deposits', 'edit'),
-(2, 'Guest Deposits', 'approve_refund'),
-(2, 'Guest Deposits', 'record_payment'),
 (2, 'Inventory', 'view'),
 (2, 'Inventory', 'add'),
 (2, 'Inventory', 'edit'),
@@ -394,7 +387,6 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (7, 'Purchase & Payables', 'edit'),
 (7, 'Purchase & Payables', 'export'),
 (7, 'Purchase & Payables', 'receive_delivery'),
-(7, 'Purchase & Payables', 'record_payment'),
 (7, 'Purchase & Payables', 'view');
 
 -- Posting Mappings are reserved for the database-designated Super Admin.
@@ -577,7 +569,6 @@ INSERT INTO `accounting_category_mappings` (`id`, `module_name`, `transaction_ca
 (43, 'Expenses Payment', 'Cash', 'ASSET', 1, 'Default Cash on Hand', 1),
 (44, 'Expenses Payment', 'GCash', 'ASSET', 4, 'Default Online and GCash Clearing', 1),
 (46, 'Guest Deposits', 'Advance Deposit', 'LIABILITY', 40, 'Liability credit for advance guest reservation downpayment', 1),
-(48, 'Guest Deposits', 'Deposit Refund', 'LIABILITY', 40, 'Liability debit when customer deposit is refunded', 1),
 (47, 'Guest Deposits', 'Service Earned', 'REVENUE', 11, 'Revenue earned upon completion of guest accommodation service', 1),
 (54, 'Guest Deposits Payment', 'Card', 'ASSET', 3, 'Card Clearing for guest deposit collection', 1),
 (52, 'Guest Deposits Payment', 'Cash', 'ASSET', 1, 'Cash on Hand for guest deposit collection', 1),
@@ -598,11 +589,10 @@ INSERT INTO `accounting_category_mappings` (`id`, `module_name`, `transaction_ca
 (66, 'Purchases', 'Inventory Price Variance', 'ASSET', 5, 'Asset adjustment for variance between received cost and invoice amount', 1),
 (50, 'Purchases', 'Inventory Recognition', 'ASSET', 5, 'Inventory asset debit recognized on supplier invoice', 1),
 (49, 'Purchases', 'Supplier Invoice', 'LIABILITY', 6, 'Accounts payable liability recognized on supplier invoice', 1),
-(51, 'Purchases', 'Supplier Payment', 'LIABILITY', 6, 'Accounts payable debit upon supplier invoice payment', 1),
-(58, 'Purchases Payment', 'Bank Transfer', 'ASSET', 2, 'Bank Account for supplier payments', 1),
-(57, 'Purchases Payment', 'Cash', 'ASSET', 1, 'Cash on Hand for supplier payments', 1),
+(58, 'Purchases Payment', 'Bank Transfer', 'ASSET', 2, 'Bank account used for paid receipt recording', 1),
+(57, 'Purchases Payment', 'Cash', 'ASSET', 1, 'Cash on hand used for paid receipt recording', 1),
 (59, 'Purchases Payment', 'Check', 'ASSET', 2, 'Bank Account for supplier check payments', 1),
-(60, 'Purchases Payment', 'Online', 'ASSET', 4, 'Online clearing for supplier payments', 1)
+(60, 'Purchases Payment', 'Online', 'ASSET', 4, 'Online clearing used for paid receipt recording', 1)
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=VALUES(`is_active`);
 
 -- -----------------------------------------------------------------------------

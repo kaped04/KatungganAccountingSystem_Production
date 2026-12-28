@@ -240,7 +240,7 @@ $menuItems = [
         <div class="modal-header">
             <div>
                 <h2 id="saveQuitTitle">Save &amp; Quit</h2>
-                <p>Protect your records before leaving the system.</p>
+                <p>Save your records before exiting</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
@@ -413,6 +413,127 @@ $menuItems = [
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape' && sqModal?.classList.contains('show')) closeModal();
     });
+})();
+</script>
+<?php endif; ?>
+
+<?php if ($sidebarUser !== null && !defined('APP_SESSION_IDLE_WARNING_RENDERED')): define('APP_SESSION_IDLE_WARNING_RENDERED', true); ?>
+<div class="session-idle-overlay" id="sessionIdleWarning" role="dialog" aria-modal="true" aria-labelledby="sessionIdleTitle" aria-describedby="sessionIdleMessage" aria-hidden="true" hidden
+     data-timeout-seconds="<?= AUTH_SESSION_IDLE_TIMEOUT_SECONDS ?>"
+     data-warning-seconds="<?= AUTH_SESSION_WARNING_SECONDS ?>"
+     data-remaining-seconds="<?= max(0, AUTH_SESSION_IDLE_TIMEOUT_SECONDS - max(0, time() - (int)($_SESSION['auth_last_activity_at'] ?? time()))) ?>">
+    <div class="session-idle-dialog">
+        <h2 id="sessionIdleTitle">Are you still there?</h2>
+        <p id="sessionIdleMessage">Your session will expire due to inactivity. You will be automatically logged out in <strong id="sessionIdleCountdown">60 seconds</strong> because of inactivity.</p>
+        <div class="session-idle-actions">
+            <button type="button" class="btn btn-secondary" id="sessionIdleSignOut">Sign out</button>
+            <button type="button" class="btn btn-primary" id="sessionIdleStay">Stay signed in</button>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    var dialog = document.getElementById('sessionIdleWarning');
+    var logoutForm = document.getElementById('logoutForm');
+    if (!dialog) return;
+
+    var timeoutSeconds = Math.max(1, parseInt(dialog.dataset.timeoutSeconds || '600', 10));
+    var warningSeconds = Math.min(timeoutSeconds, Math.max(1, parseInt(dialog.dataset.warningSeconds || '60', 10)));
+    var remainingSeconds = Math.max(0, parseInt(dialog.dataset.remainingSeconds || String(timeoutSeconds), 10));
+    var csrfField = logoutForm ? logoutForm.querySelector('input[name="_auth_csrf"]') : null;
+    var stayButton = document.getElementById('sessionIdleStay');
+    var signOutButton = document.getElementById('sessionIdleSignOut');
+    var countdown = document.getElementById('sessionIdleCountdown');
+    var lastTick = performance.now();
+    var lastPing = -Infinity;
+    var pingPending = false;
+    var warningAcknowledgedUntilActivity = false;
+
+    function showDialog() {
+        if (!dialog.hidden) return;
+        dialog.hidden = false;
+        dialog.classList.add('is-visible');
+        dialog.setAttribute('aria-hidden', 'false');
+        if (stayButton) stayButton.focus();
+    }
+
+    function hideDialog() {
+        dialog.classList.remove('is-visible');
+        dialog.setAttribute('aria-hidden', 'true');
+        dialog.hidden = true;
+    }
+
+    function renderCountdown() {
+        if (!countdown) return;
+        var shownSeconds = Math.max(0, Math.ceil(remainingSeconds));
+        countdown.textContent = shownSeconds + ' second' + (shownSeconds === 1 ? '' : 's');
+    }
+
+    function goToLogin() {
+        window.location.reload();
+    }
+
+    function sendActivity() {
+        if (pingPending || !csrfField || !csrfField.value) return;
+        var throttleMs = Math.min(30000, Math.max(1000, Math.floor(timeoutSeconds * 1000 / 3)));
+        if (performance.now() - lastPing < throttleMs) return;
+
+        pingPending = true;
+        lastPing = performance.now();
+        var body = new URLSearchParams();
+        body.set('_auth_csrf', csrfField.value);
+
+        fetch('session_activity.php', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: body
+        }).then(function (response) {
+            if (!response.ok) throw new Error('Session expired');
+            return response.json();
+        }).then(function (data) {
+            if (!data.success) throw new Error('Session expired');
+            remainingSeconds = Math.max(0, parseInt(data.remaining_seconds || String(timeoutSeconds), 10));
+            lastTick = performance.now();
+            if (stayButton) stayButton.disabled = false;
+            hideDialog();
+            renderCountdown();
+        }).catch(goToLogin).finally(function () {
+            pingPending = false;
+        });
+    }
+
+    if (stayButton) stayButton.addEventListener('click', function () {
+        warningAcknowledgedUntilActivity = true;
+        sendActivity();
+    });
+    if (signOutButton && logoutForm) signOutButton.addEventListener('click', function () { logoutForm.requestSubmit(); });
+
+    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (eventName) {
+        document.addEventListener(eventName, function (event) {
+            if (event.target && event.target.closest && event.target.closest('#sessionIdleStay, #sessionIdleSignOut')) return;
+            warningAcknowledgedUntilActivity = false;
+            sendActivity();
+        }, { passive: eventName !== 'keydown' });
+    });
+
+    window.setInterval(function () {
+        var now = performance.now();
+        remainingSeconds -= Math.max(0, (now - lastTick) / 1000);
+        lastTick = now;
+
+        if (remainingSeconds <= warningSeconds && !warningAcknowledgedUntilActivity) showDialog();
+        renderCountdown();
+
+        if (remainingSeconds <= 0) {
+            if (stayButton) stayButton.disabled = true;
+            var message = document.getElementById('sessionIdleMessage');
+            if (message) message.textContent = 'Your session has expired. Sign in again to continue.';
+        }
+    }, 250);
 })();
 </script>
 <?php endif; ?>

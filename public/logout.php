@@ -14,7 +14,7 @@ if (array_key_exists('_save_quit_exit', $_POST)) {
     $logoutUser = auth_require_login($pdo);
     if (!auth_can_save_and_quit($pdo, $logoutUser)) {
         http_response_code(403);
-        exit('Access denied. Save & Quit is restricted to Liza and Tin.');
+        exit('You do not have permission to use Save & Quit.');
     }
 }
 

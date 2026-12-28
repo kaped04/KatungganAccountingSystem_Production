@@ -128,7 +128,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup
     header('Content-Type: application/json; charset=UTF-8');
     if (!auth_can_save_and_quit($pdo, $authUser)) {
         http_response_code(403);
-        echo json_encode(['success' => false, 'error' => 'Save & Quit access is restricted to Liza and Tin.']);
+        echo json_encode(['success' => false, 'error' => 'You do not have permission to use Save & Quit.']);
         exit;
     }
     $submittedCsrf = (string)($_POST['_csrf'] ?? '');
@@ -523,8 +523,6 @@ $accessLevels = [
 ];
 $additionalPermissionChoices = [
     'Daily Sales / Shift Summary' => ['submit' => 'Submit', 'check' => 'Check', 'return' => 'Return for correction'],
-    'Collections & Revenue' => ['approve_refund' => 'Approve refunds'],
-    'Guest Deposits' => ['approve_refund' => 'Approve refunds'],
     'Inventory' => ['stock_in' => 'Record stock in', 'stock_out' => 'Record stock out', 'adjust_stock' => 'Adjust stock', 'manage_catalog' => 'Manage inventory catalog'],
     'Purchase & Payables' => ['receive_delivery' => 'Receive delivery', 'approve_excess_delivery' => 'Approve excess delivery'],
     'Expenses' => ['void' => 'Void expense'],

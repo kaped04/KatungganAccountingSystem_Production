@@ -12,12 +12,6 @@ if ($user !== null) {
 
 $error = '';
 $showForgotPassword = false;
-foreach ((array)($_SESSION['login_failed_attempts'] ?? []) as $attempts) {
-    if ((int)$attempts >= 1) {
-        $showForgotPassword = true;
-        break;
-    }
-}
 $next = auth_safe_redirect_target((string)($_POST['next'] ?? $_GET['next'] ?? 'index.php'));
 $csrf = auth_csrf_token();
 
@@ -44,148 +38,147 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if ($username === '' || $password === '') {
         $error = 'Please enter both your username and password.';
     } else {
+        $authenticatedAccount = null;
         try {
             $pdo->beginTransaction();
 
-            $stmt = $pdo->prepare(
-                "SELECT u.id, u.username, u.full_name, u.profile_photo_path, u.password_hash, u.role_id, u.status,
-                        u.failed_login_attempts, u.locked_until,
-                        (u.locked_until IS NOT NULL AND u.locked_until > NOW()) AS is_locked,
-                        TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS seconds_remaining,
-                        u.must_change_password, r.name AS role_name
-                 FROM app_users u
-                 JOIN app_roles r ON r.id = u.role_id
-                 WHERE u.username = ?
-                 LIMIT 1
-                 FOR UPDATE"
-            );
-            $stmt->execute([$username]);
-            $account = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (random_int(1, 128) === 1) {
+                $pdo->exec("UPDATE app_users u
+                    LEFT JOIN app_login_rate_limits rl ON rl.user_id = u.id AND rl.scope = 'username'
+                    SET u.failed_login_attempts = 0,
+                        u.locked_until = CASE WHEN u.locked_until IS NOT NULL AND u.locked_until <= NOW() THEN NULL ELSE u.locked_until END
+                    WHERE (u.locked_until IS NOT NULL AND u.locked_until <= NOW())
+                        OR (u.failed_login_attempts > 0
+                            AND rl.window_started_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)
+                            AND (rl.locked_until IS NULL OR rl.locked_until < NOW()))");
+                $pdo->exec('DELETE FROM app_login_rate_limits WHERE window_started_at < DATE_SUB(NOW(), INTERVAL 1 DAY) AND (locked_until IS NULL OR locked_until < NOW())');
+            }
 
-            $userKey = strtolower($username);
-            $isLocked = false;
-            $lockoutRemainingMinutes = 0;
+            $ipRateState = auth_login_rate_state($pdo, 'ip', auth_login_client_ip());
+            if ($ipRateState['locked_seconds'] > 0) {
+                password_verify($password, '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
+                $pdo->commit();
+                usleep(250000);
+                $error = 'Too many sign-in attempts. Please try again later.';
+            } else {
+                $stmt = $pdo->prepare(
+                    "SELECT u.id, u.username, u.full_name, u.profile_photo_path, u.password_hash, u.role_id, u.status,
+                            u.failed_login_attempts, u.locked_until,
+                            (u.locked_until IS NOT NULL AND u.locked_until > NOW()) AS is_locked,
+                            TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS seconds_remaining,
+                            u.must_change_password, r.name AS role_name
+                     FROM app_users u
+                     JOIN app_roles r ON r.id = u.role_id
+                     WHERE u.username = ?
+                     LIMIT 1
+                     FOR UPDATE"
+                );
+                $stmt->execute([$username]);
+                $account = $stmt->fetch(PDO::FETCH_ASSOC);
+                $usernameRateState = auth_login_rate_state(
+                    $pdo,
+                    'username',
+                    strtolower($username),
+                    $account ? (int)$account['id'] : null
+                );
 
-            if ($account) {
-                if (!empty($account['is_locked'])) {
+                $isLocked = $usernameRateState['locked_seconds'] > 0;
+                if ($account && !empty($account['is_locked'])) {
                     $isLocked = true;
-                    $lockoutRemainingMinutes = (int)max(1, (int)ceil((int)$account['seconds_remaining'] / 60));
-                } elseif ($account['locked_until'] !== null) {
-                    // Lockout period has expired: automatically clear lockout and failed attempts
+                } elseif ($account && $account['locked_until'] !== null) {
                     $pdo->prepare('UPDATE app_users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
                         ->execute([(int)$account['id']]);
                     $account['failed_login_attempts'] = 0;
                     $account['locked_until'] = null;
                 }
-            } else {
-                // Non-existent user session tracking
-                $sessionLockedUntil = $_SESSION['login_lockout_until'][$userKey] ?? null;
-                if (auth_is_user_locked_out($sessionLockedUntil)) {
-                    $isLocked = true;
-                    $lockoutRemainingMinutes = auth_lockout_remaining_minutes($sessionLockedUntil);
-                } elseif ($sessionLockedUntil !== null) {
-                    unset($_SESSION['login_lockout_until'][$userKey]);
-                    $_SESSION['login_failed_attempts'][$userKey] = 0;
-                }
-            }
 
-            if ($isLocked) {
-                // Reject immediately during active lockout, even if correct password is provided
-                password_verify($password, '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
-                $pdo->commit();
-                usleep(250000);
-                $showForgotPassword = true;
-                $error = "Account is temporarily locked due to too many failed login attempts. Please try again in {$lockoutRemainingMinutes} minute" . ($lockoutRemainingMinutes === 1 ? '' : 's') . ", or contact your Administrator.";
-            } else {
-                // Password verification
-                $isPasswordValid = false;
-                if ($account) {
-                    $isPasswordValid = password_verify($password, (string)$account['password_hash']);
-                } else {
+                if ($isLocked) {
                     password_verify($password, '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
-                }
+                    $pdo->commit();
+                    usleep(250000);
+                    $showForgotPassword = true;
+                    $error = 'Too many sign-in attempts. Please try again later.';
+                } else {
+                    $isPasswordValid = $account
+                        ? password_verify($password, (string)$account['password_hash'])
+                        : password_verify($password, '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
 
-                if ($account && $isPasswordValid) {
-                    if ($account['status'] !== 'Active') {
-                        $pdo->commit();
-                        usleep(250000);
-                        $error = 'This account has been deactivated. Please contact your Administrator.';
-                    } else {
-                        // Successful login: reset failed attempts and lockout
-                        session_regenerate_id(true);
-                        $_SESSION['auth_user_id'] = (int)$account['id'];
-                        $_SESSION['auth_username'] = (string)$account['username'];
-                        $_SESSION['user_id'] = (int)$account['id'];
-                        $_SESSION['user_name'] = (string)$account['full_name'];
-                        $_SESSION['user_role'] = (string)$account['role_name'];
-                        $_SESSION['user_profile_photo'] = $account['profile_photo_path'] !== null ? (string)$account['profile_photo_path'] : null;
-                        $_SESSION['role_id'] = (int)$account['role_id'];
-                        $_SESSION['must_change_password'] = !empty($account['must_change_password']);
-                        $_SESSION['auth_pwd_token'] = substr(hash('sha256', (string)$account['password_hash']), 0, 16);
-
-                        unset($_SESSION['expenses_previous_identity'], $_SESSION['pi_user_name'], $_SESSION['pi_user_role']);
-                        unset($_SESSION['login_failed_attempts'][$userKey], $_SESSION['login_lockout_until'][$userKey]);
-
+                    if ($account && $account['status'] === 'Active' && $isPasswordValid) {
                         $pdo->prepare('UPDATE app_users SET last_login = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
                             ->execute([(int)$account['id']]);
+                        $pdo->prepare('UPDATE app_login_rate_limits SET failed_attempts = 0, locked_until = NULL, window_started_at = NOW() WHERE scope = ? AND identifier_hash = ?')
+                            ->execute(['username', $usernameRateState['hash']]);
                         $pdo->commit();
-
-                        // Mandatory password change check on first login or after reset
-                        if (!empty($account['must_change_password'])) {
-                            header('Location: change_password.php');
-                            exit;
-                        }
-
-                        header('Location: ' . auth_resolve_login_redirect($pdo, $next));
-                        exit;
-                    }
-                } else {
-                    // Password is incorrect or account not found
-                    $currentAttempts = 0;
-                    if ($account) {
-                        $currentAttempts = (int)($account['failed_login_attempts'] ?? 0);
+                        $authenticatedAccount = $account;
                     } else {
-                        $currentAttempts = (int)($_SESSION['login_failed_attempts'][$userKey] ?? 0);
+                        if ($account) {
+                            $currentAttempts = max(
+                                (int)($account['failed_login_attempts'] ?? 0),
+                                (int)$usernameRateState['attempts']
+                            );
+                            $newAttempts = $currentAttempts + 1;
+                            if ($newAttempts >= 3) {
+                                $pdo->prepare('UPDATE app_users SET failed_login_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?')
+                                    ->execute([$newAttempts, (int)$account['id']]);
+                            } else {
+                                $pdo->prepare('UPDATE app_users SET failed_login_attempts = ? WHERE id = ?')
+                                    ->execute([$newAttempts, (int)$account['id']]);
+                            }
+                        } else {
+                            $currentAttempts = (int)$usernameRateState['attempts'];
+                            $newAttempts = $currentAttempts + 1;
+                        }
+
+                        $attemptState = $usernameRateState;
+                        $attemptState['attempts'] = $currentAttempts;
+                        auth_login_rate_record_failure($pdo, 'username', $attemptState, 3, 900);
+                        auth_login_rate_record_failure($pdo, 'ip', $ipRateState, 40, 300);
+                        $pdo->commit();
+                        usleep(250000);
+                        $showForgotPassword = true;
+                        if ($newAttempts >= 3) {
+                            $error = 'Too many sign-in attempts. Please try again later.';
+                        } else {
+                            $error = 'Invalid username or password.';
+                        }
                     }
-
-                    $newAttempts = $currentAttempts + 1;
-                    $showForgotPassword = true;
-
-                    if ($newAttempts >= 3) {
-                        if ($account) {
-                            $pdo->prepare('UPDATE app_users SET failed_login_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE id = ?')
-                                ->execute([$newAttempts, (int)$account['id']]);
-                        }
-                        $_SESSION['login_failed_attempts'][$userKey] = $newAttempts;
-                        $_SESSION['login_lockout_until'][$userKey] = date('Y-m-d H:i:s', time() + 900);
-
-                        $error = 'You have entered an incorrect password 3 times. Account is temporarily locked for 15 minutes. Please try again later or contact your Administrator.';
-                    } elseif ($newAttempts === 1) {
-                        if ($account) {
-                            $pdo->prepare('UPDATE app_users SET failed_login_attempts = ? WHERE id = ?')
-                                ->execute([$newAttempts, (int)$account['id']]);
-                        }
-                        $_SESSION['login_failed_attempts'][$userKey] = $newAttempts;
-                        $error = 'Incorrect password. Please try again.';
-                    } elseif ($newAttempts === 2) {
-                        if ($account) {
-                            $pdo->prepare('UPDATE app_users SET failed_login_attempts = ? WHERE id = ?')
-                                ->execute([$newAttempts, (int)$account['id']]);
-                        }
-                        $_SESSION['login_failed_attempts'][$userKey] = $newAttempts;
-                        $error = 'Incorrect password. You have one attempt remaining.';
-                    }
-
-                    $pdo->commit();
-                    usleep(250000); // 250ms anti-bruteforce delay
                 }
             }
+
         } catch (Throwable $exception) {
             if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
+            auth_clear_identity();
             error_log('Shared login failed: ' . $exception->getMessage());
             $error = 'Sign in is temporarily unavailable. Please try again.';
+        }
+
+        if (is_array($authenticatedAccount)) {
+            auth_clear_identity();
+            if (!session_regenerate_id(true)) {
+                auth_clear_identity();
+                $error = 'Sign in is temporarily unavailable. Please try again.';
+            } else {
+                $_SESSION['auth_user_id'] = (int)$authenticatedAccount['id'];
+                $_SESSION['auth_username'] = (string)$authenticatedAccount['username'];
+                $_SESSION['user_id'] = (int)$authenticatedAccount['id'];
+                $_SESSION['user_name'] = (string)$authenticatedAccount['full_name'];
+                $_SESSION['user_role'] = (string)$authenticatedAccount['role_name'];
+                $_SESSION['user_profile_photo'] = $authenticatedAccount['profile_photo_path'] !== null ? (string)$authenticatedAccount['profile_photo_path'] : null;
+                $_SESSION['role_id'] = (int)$authenticatedAccount['role_id'];
+                $_SESSION['must_change_password'] = !empty($authenticatedAccount['must_change_password']);
+                $_SESSION['auth_pwd_token'] = substr(hash('sha256', (string)$authenticatedAccount['password_hash']), 0, 16);
+                $_SESSION['auth_last_activity_at'] = time();
+                unset($_SESSION['expenses_previous_identity'], $_SESSION['pi_user_name'], $_SESSION['pi_user_role']);
+
+                if (!empty($authenticatedAccount['must_change_password'])) {
+                    header('Location: change_password.php');
+                    exit;
+                }
+                header('Location: ' . auth_resolve_login_redirect($pdo, $next));
+                exit;
+            }
         }
     }
 }

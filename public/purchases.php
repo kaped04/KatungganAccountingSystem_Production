@@ -15,14 +15,13 @@ require_once __DIR__ . '/../app/pagination.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Purchase & Payables', 'view');
 $currentUser = pi_current_user();
+// Purchase order detail values are visible to every user who can view this page.
+// This does not grant access to financial reports or any purchasing action.
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
-$canViewPurchaseItemCosts = $canViewPurchaseFinancials || strtolower(trim((string)($authUser['role'] ?? ''))) === 'staff';
 // Creating purchase orders requires add permission; receiving and cancelling follow page access.
 $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
-$canRecordSupplierPayments = $canViewPurchaseFinancials && $canCreatePo;
 $canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'receive_delivery');
 $canApproveExcess = auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
-$canClosePo = auth_user_can($pdo, 'Purchase & Payables', 'delete');
 $canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'edit');
 $successMessage = '';
 $errorMessage = '';
@@ -178,11 +177,7 @@ if (isset($_GET['api'])) {
             }
 
             // Items
-            $itemColumns = $canViewPurchaseFinancials
-                ? 'poi.*'
-                : ($canViewPurchaseItemCosts
-                    ? 'poi.id, poi.purchase_order_id, poi.inventory_item_id, poi.quantity_ordered, poi.quantity_received, poi.quantity_cancelled, poi.unit_cost, poi.created_at, poi.updated_at'
-                    : 'poi.id, poi.purchase_order_id, poi.inventory_item_id, poi.quantity_ordered, poi.quantity_received, poi.quantity_cancelled, poi.created_at, poi.updated_at');
+            $itemColumns = 'poi.*';
             $itemsStmt = $pdo->prepare(" 
                 SELECT {$itemColumns}, ii.item_code, ii.name AS item_name, ii.unit
                 FROM purchase_order_items poi
@@ -196,9 +191,7 @@ if (isset($_GET['api'])) {
             $hasUnpriced = false;
             $pricedSubtotal = 0.0;
             $acceptedGoodsValue = 0.0;
-            $receiptCostSelect = $canViewPurchaseItemCosts
-                ? "SUM(CASE WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) THEN CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END ELSE NULL END)"
-                : 'NULL';
+            $receiptCostSelect = "SUM(CASE WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')) THEN CASE WHEN sri.total_cost IS NOT NULL THEN sri.total_cost ELSE sri.unit_cost * sri.quantity_accepted END ELSE NULL END)";
 
             $sriTotStmt = $pdo->prepare("
                 SELECT 
@@ -243,9 +236,7 @@ if (isset($_GET['api'])) {
                 $it['received_suppliers'] = (string)($sriTot['received_suppliers'] ?? '');
                 $it['received_invoice_numbers'] = (string)($sriTot['received_invoice_numbers'] ?? '');
                 $it['received_receipt_references'] = (string)($sriTot['received_receipt_references'] ?? '');
-                $it['received_cost_display'] = !$canViewPurchaseItemCosts
-                    ? 'Restricted'
-                    : ($it['total_received_cost'] !== null ? pi_money($it['total_received_cost']) : '—');
+                $it['received_cost_display'] = $it['total_received_cost'] !== null ? pi_money($it['total_received_cost']) : "\xE2\x80\x94";
                 $it['total_rejected'] = (float)($sriTot['total_rejected'] ?? 0);
                 $it['total_excess'] = (float)($sriTot['total_excess'] ?? 0);
                 $it['total_pending_excess'] = (float)($sriTot['total_pending_excess'] ?? 0);
@@ -267,15 +258,10 @@ if (isset($_GET['api'])) {
                 }
                 $it['is_pending_receivable'] = pi_is_pending_receivable($it);
 
-                if (!$canViewPurchaseItemCosts) {
-                    $it['cost_display'] = 'Restricted';
-                    $it['line_total_display'] = 'Restricted';
-                    $it['po_cost_display'] = 'Restricted';
-                    $it['po_line_total_display'] = 'Restricted';
-                } elseif ($it['unit_cost'] === null) {
+                if ($it['unit_cost'] === null) {
                     $hasUnpriced = true;
                     $it['po_cost_display'] = 'Not yet priced';
-                    $it['po_line_total_display'] = '—';
+                    $it['po_line_total_display'] = "\xE2\x80\x94";
                 } else {
                     $costVal = (float)$it['unit_cost'];
                     if ($ordered !== null) {
@@ -284,30 +270,18 @@ if (isset($_GET['api'])) {
                         $it['po_line_total_display'] = pi_money($lineTotal);
                     } else {
                         $hasUnpriced = true;
-                        $it['po_line_total_display'] = '—';
+                        $it['po_line_total_display'] = "\xE2\x80\x94";
                     }
                     $it['po_cost_display'] = pi_money($costVal);
                 }
 
-                if (!$canViewPurchaseItemCosts) {
-                    $it['cost_display'] = 'Restricted';
-                    $it['line_total_display'] = 'Restricted';
-                } elseif ($dbReceivedQty > 0.0001) {
-                    $it['cost_display'] = $it['received_unit_cost'] !== null
-                        ? pi_money($it['received_unit_cost'])
-                        : '—';
-                    $it['line_total_display'] = $it['total_received_cost'] !== null
-                        ? pi_money($it['total_received_cost'])
-                        : '—';
+                if ($dbReceivedQty > 0.0001) {
+                    $it['cost_display'] = $it['received_unit_cost'] !== null ? pi_money($it['received_unit_cost']) : "\xE2\x80\x94";
+                    $it['line_total_display'] = $it['total_received_cost'] !== null ? pi_money($it['total_received_cost']) : "\xE2\x80\x94";
                     $acceptedGoodsValue += (float)($it['total_received_cost'] ?? 0);
                 } else {
-                    $it['cost_display'] = '—';
-                    $it['line_total_display'] = '—';
-                }
-                if (!$canViewPurchaseFinancials && $canViewPurchaseItemCosts) {
-                    unset($it['unit_cost'], $it['received_unit_cost']);
-                    $it['cost_display'] = 'Restricted';
-                    $it['po_cost_display'] = 'Restricted';
+                    $it['cost_display'] = "\xE2\x80\x94";
+                    $it['line_total_display'] = "\xE2\x80\x94";
                 }
             }
             unset($it);
@@ -338,14 +312,7 @@ if (isset($_GET['api'])) {
                 WHERE sri.receipt_id = ?
                 ORDER BY sri.id ASC
             ");
-            $supplierPaymentsStmt = $canViewPurchaseFinancials
-                ? $pdo->prepare("
-                    SELECT payment_reference, payment_date, amount, payment_method, remarks
-                    FROM supplier_payments
-                    WHERE receipt_id = ?
-                    ORDER BY id ASC
-                ")
-                : null;
+
 
             $totalReceivedCost = 0.0;
             $hasValidReceivedCost = false;
@@ -373,20 +340,10 @@ if (isset($_GET['api'])) {
                     $ri['received_unit_cost'] = $receivedQty > 0.0001 && $lineCost !== null
                         ? round($lineCost / $receivedQty, 2)
                         : null;
-                    if (!$canViewPurchaseItemCosts) {
-                        unset($ri['unit_cost'], $ri['total_cost'], $ri['received_total_cost'], $ri['received_unit_cost']);
-                    } elseif (!$canViewPurchaseFinancials) {
-                        unset($ri['unit_cost'], $ri['total_cost'], $ri['received_unit_cost']);
-                    }
+
                 }
                 unset($ri);
 
-                if (!$canViewPurchaseItemCosts) {
-                    $r['total_receipt_cost'] = null;
-                }
-                if (!$canViewPurchaseFinancials) {
-                    $r['amount_paid'] = null;
-                }
                 $r['invoice_attachment_url'] = !empty($r['invoice_attachment'])
                     ? 'receipt_attachment.php?source=receipt&id=' . (int)$r['id']
                     : null;
@@ -397,7 +354,7 @@ if (isset($_GET['api'])) {
                 if (!in_array($rAppStatus, ['Rejected', 'Cancelled'], true)) {
                     $validReceiptsCount++;
                     $rcvCost = (float)($r['total_receipt_cost'] ?? 0);
-                    if ($canViewPurchaseItemCosts && $r['total_receipt_cost'] === null && $hasReceiptItemCost) {
+                    if ($r['total_receipt_cost'] === null && $hasReceiptItemCost) {
                         $rcvCost = $receiptItemsCost;
                         $r['total_receipt_cost'] = $rcvCost;
                     }
@@ -407,39 +364,10 @@ if (isset($_GET['api'])) {
                     }
                 }
 
-                if ($supplierPaymentsStmt !== null) {
-                    $supplierPaymentsStmt->execute([(int)$r['id']]);
-                    $r['supplier_payments'] = $supplierPaymentsStmt->fetchAll(PDO::FETCH_ASSOC);
-                    $supplierPaymentsTotal = array_sum(array_map(
-                        static fn(array $payment): float => (float)$payment['amount'],
-                        array_filter(
-                            $r['supplier_payments'],
-                            static fn(array $payment): bool => ($payment['remarks'] ?? '') !== 'Paid at receipt confirmation'
-                        )
-                    ));
-                    $receiptPaid = (float)($r['amount_paid'] ?? 0);
-                    if (($r['payment_status'] ?? null) === 'Paid' && $receiptPaid <= 0.009) {
-                        $receiptPaid = (float)($r['total_receipt_cost'] ?? 0);
-                    }
-                    $r['total_paid'] = min(
-                        (float)($r['total_receipt_cost'] ?? 0),
-                        $receiptPaid + $supplierPaymentsTotal
-                    );
-                    $r['payable_remaining'] = in_array($r['payment_status'], ['Paid', 'Unpaid'], true)
-                        && !in_array($rAppStatus, ['Rejected', 'Cancelled'], true)
-                        ? max(0.0, (float)($r['total_receipt_cost'] ?? 0) - $r['total_paid'])
-                        : null;
-                    $r['supplier_payments_total'] = $supplierPaymentsTotal;
-                } else {
-                    $r['supplier_payments'] = [];
-                    $r['total_paid'] = null;
-                    $r['payable_remaining'] = null;
-                    $r['supplier_payments_total'] = null;
-                }
+
             }
             unset($r);
 
-            if ($canViewPurchaseFinancials) {
                 $po['has_unpriced'] = $hasUnpriced;
                 $po['priced_subtotal'] = $pricedSubtotal;
                 $po['accepted_goods_value'] = $acceptedGoodsValue;
@@ -456,19 +384,15 @@ if (isset($_GET['api'])) {
                         ? ($hasUnpriced ? pi_money($pricedSubtotal) . ' (Incomplete)' : pi_money($pricedSubtotal))
                         : '—';
                 }
-            }
 
             echo json_encode([
                 'po' => $po,
                 'items' => $items,
                 'pending_items' => $pendingItems,
                 'receipts' => $receipts,
-                'can_view_financials' => $canViewPurchaseFinancials,
-                'can_view_item_costs' => $canViewPurchaseItemCosts,
+                'can_view_financials' => true,
                 'can_receive_delivery' => $canReceiveDelivery,
-                'can_record_supplier_payments' => $canRecordSupplierPayments,
                 'can_approve_excess' => $canApproveExcess,
-                'can_close_po' => $canClosePo,
                 'can_cancel_po' => $canCancelPo,
                 'current_user_name' => $currentUser['name'] . ' [' . $currentUser['role'] . ']',
                 'csrf_token' => pi_csrf_token()
@@ -502,15 +426,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         'receive_items' => ['Purchase & Payables', 'receive_delivery'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
-        'close_po' => ['Purchase & Payables', 'delete'],
     ][$action] ?? null;
     if ($action === 'create_po') {
         auth_require_permission($pdo, 'Purchase & Payables', 'add');
-    } elseif ($action === 'close_po') {
-        if (!$canClosePo) {
-            http_response_code(403);
-            exit('You do not have permission to close purchase orders.');
-        }
     } elseif ($action === 'cancel_po') {
         if (!$canCancelPo) {
             http_response_code(403);
@@ -694,7 +612,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             if (!$po) {
                 throw new RuntimeException('Purchase Order not found. Goods cannot be received without a valid Purchase Order.');
             }
-            if (in_array($po['status'], ['Cancelled', 'Closed', 'Rejected', 'Received', 'Fully Received', 'Completed'], true)) {
+            if (in_array($po['status'], ['Cancelled', 'Rejected', 'Received', 'Fully Received', 'Completed'], true)) {
                 throw new RuntimeException("Cannot receive items for order with status '{$po['status']}'. The order is finalized.");
             }
 
@@ -776,167 +694,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             exit;
         }
 
-        if ($action === 'record_supplier_payment') {
-            auth_require_permission($pdo, 'Purchase & Payables', 'add');
-            if (!$canViewPurchaseFinancials) {
-                http_response_code(403);
-                exit('Access denied. Financial permission is required to record supplier payments.');
-            }
-
-            $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT)
-                ?: filter_input(INPUT_POST, 'receipt_id', FILTER_VALIDATE_INT);
-            $paymentKey = trim((string)($_POST['payment_key'] ?? ''));
-            $paymentMethod = trim((string)($_POST['payment_method'] ?? ''));
-            $amountRaw = trim((string)($_POST['amount'] ?? ''));
-            $externalReference = trim((string)($_POST['external_reference'] ?? ''));
-            if (!$receiptId || $receiptId < 1) {
-                throw new RuntimeException('A valid receipt is required to record a supplier payment.');
-            }
-            if (preg_match('/^[A-Za-z0-9_-]{16,100}$/', $paymentKey) !== 1) {
-                throw new RuntimeException('The payment form expired. Reload the Purchase Order and try again.');
-            }
-            if (!in_array($paymentMethod, ['Cash', 'Card', 'Online', 'Security Bank', 'Maya'], true)) {
-                throw new RuntimeException('Choose Cash, Card, or Online as the supplier payment method.');
-            }
-            if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $amountRaw) !== 1 || !is_finite((float)$amountRaw) || (float)$amountRaw <= 0) {
-                throw new RuntimeException('Enter a supplier payment amount greater than zero with up to two decimal places.');
-            }
-            if (in_array($paymentMethod, ['Security Bank', 'Maya'], true)
-                && ($externalReference === '' || mb_strlen($externalReference) > 100)) {
-                throw new RuntimeException('Enter the payment reference for the selected bank or Maya payment.');
-            }
-            if (mb_strlen($externalReference) > 100) {
-                throw new RuntimeException('Payment reference cannot exceed 100 characters.');
-            }
-
-            $pdo->beginTransaction();
-            $receiptStmt = $pdo->prepare("
-                SELECT sr.*, po.po_number
-                FROM stock_receipts sr
-                JOIN purchase_orders po ON po.id = sr.purchase_order_id
-                WHERE sr.id = ?
-                FOR UPDATE
-            ");
-            $receiptStmt->execute([$receiptId]);
-            $receipt = $receiptStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$receipt) {
-                throw new RuntimeException('The selected Purchase Order receipt was not found.');
-            }
-            if (in_array($receipt['approval_status'], ['Rejected', 'Cancelled'], true)) {
-                throw new RuntimeException('A rejected or cancelled receipt cannot be paid.');
-            }
-            if (!in_array($receipt['payment_status'], ['Paid', 'Unpaid'], true)) {
-                throw new RuntimeException('This receipt has no Accounts Payable balance available for payment.');
-            }
-
-            $paymentKeyHash = hash('sha256', $paymentKey);
-            $duplicateStmt = $pdo->prepare('SELECT receipt_id FROM supplier_payments WHERE payment_key = ? LIMIT 1 FOR UPDATE');
-            $duplicateStmt->execute([$paymentKeyHash]);
-            $existingReceiptId = $duplicateStmt->fetchColumn();
-            if ($existingReceiptId !== false) {
-                if ((int)$existingReceiptId !== (int)$receiptId) {
-                    throw new RuntimeException('This payment submission key was already used for another receipt.');
-                }
-                $pdo->rollBack();
-                pi_set_flash('info', 'This supplier payment was already recorded.');
-                header('Location: purchases.php?view_po=' . (int)$receipt['purchase_order_id']);
-                exit;
-            }
-
-            $receiptCostStmt = $pdo->prepare("
-                SELECT COALESCE(SUM(
-                    CASE
-                        WHEN sri.total_cost IS NOT NULL AND sri.total_cost > 0 THEN sri.total_cost
-                        WHEN sri.unit_cost IS NOT NULL THEN sri.quantity_accepted * sri.unit_cost
-                        ELSE 0
-                    END
-                ), 0)
-                FROM stock_receipt_items sri
-                WHERE sri.receipt_id = ?
-            ");
-            $receiptCostStmt->execute([$receiptId]);
-            $receiptCost = round((float)$receiptCostStmt->fetchColumn(), 2);
-            if ($receiptCost <= 0.009) {
-                throw new RuntimeException('This receipt has no valued inventory balance to pay.');
-            }
-
-            $postedReceiptEntry = $pdo->prepare("
-                SELECT id
-                FROM journal_entries
-                WHERE source_table = 'stock_receipts' AND source_id = ? AND status = 'Posted'
-                LIMIT 1
-            ");
-            $postedReceiptEntry->execute([$receiptId]);
-            if ($postedReceiptEntry->fetchColumn() === false) {
-                throw new RuntimeException('The receipt Accounts Payable entry must be posted before recording payment.');
-            }
-
-            $initialPaid = round((float)$receipt['amount_paid'], 2);
-            if ($receipt['payment_status'] === 'Paid' && $initialPaid <= 0.009) {
-                $initialPaid = $receiptCost;
-            }
-            $supplierPaymentsStmt = $pdo->prepare('SELECT COALESCE(SUM(amount), 0) FROM supplier_payments WHERE receipt_id = ?');
-            $supplierPaymentsStmt->execute([$receiptId]);
-            $alreadyPaid = round((float)$supplierPaymentsStmt->fetchColumn(), 2);
-            $balanceDue = max(0.0, round($receiptCost - min($receiptCost, $initialPaid) - $alreadyPaid, 2));
-            $paymentAmount = round((float)$amountRaw, 2);
-            if ($balanceDue <= 0.009) {
-                throw new RuntimeException('This receipt has no remaining Accounts Payable balance.');
-            }
-            if ($paymentAmount > $balanceDue + 0.009) {
-                throw new RuntimeException('The payment cannot exceed the remaining Accounts Payable balance of ' . pi_money($balanceDue) . '.');
-            }
-
-            $paymentReference = pi_generate_payment_reference($pdo);
-            $paymentRemarks = $externalReference !== '' ? 'External payment reference: ' . $externalReference : null;
-            $paymentDate = date('Y-m-d');
-            $actor = $currentUser['name'] . ' [' . $currentUser['role'] . ']';
-            $paymentInsert = $pdo->prepare("
-                INSERT INTO supplier_payments (
-                    invoice_id, receipt_id, payment_reference, payment_date, amount,
-                    payment_method, payment_key, remarks, recorded_by
-                ) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-            ");
-            $paymentInsert->execute([
-                $receiptId,
-                $paymentReference,
-                $paymentDate,
-                number_format($paymentAmount, 2, '.', ''),
-                $paymentMethod,
-                $paymentKeyHash,
-                $paymentRemarks,
-                substr($actor, 0, 100),
-            ]);
-            $paymentId = (int)$pdo->lastInsertId();
-            $actorUser = [
-                'id' => (int)$currentUser['id'],
-                'username' => (string)$currentUser['username'],
-                'name' => (string)$currentUser['name'],
-                'role' => (string)$currentUser['role'],
-                'role_id' => (int)$currentUser['role_id'],
-            ];
-            $journalEntryId = gl_create_source_draft(
-                $pdo,
-                'supplier_payments',
-                $paymentId,
-                $paymentDate,
-                "Supplier Payment {$paymentReference} · Receipt {$receipt['receipt_reference']}",
-                $actorUser
-            );
-            gl_post_source_entry($pdo, $journalEntryId, $actorUser, false);
-            pi_audit($pdo, 'Record Supplier Payment', 'supplier_payments', $paymentId, [
-                'receipt_reference' => $receipt['receipt_reference'],
-                'payment_reference' => $paymentReference,
-                'payment_method' => $paymentMethod,
-                'amount' => $paymentAmount,
-                'remaining_balance' => round($balanceDue - $paymentAmount, 2),
-            ]);
-
-            $pdo->commit();
-            pi_set_flash('success', "Supplier payment {$paymentReference} was recorded and posted to the General Ledger.");
-            header('Location: purchases.php?view_po=' . (int)$receipt['purchase_order_id']);
-            exit;
-        }
 
 
 
@@ -1149,109 +906,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
             $pdo->commit();
             pi_set_flash('success', "Excess delivery on receipt {$receipt['receipt_reference']} was rejected. No additional inventory added.");
-            header('Location: purchases.php');
-            exit;
-        }
-
-        // ==========================================
-        // 2d. SHORT-CLOSE PURCHASE ORDER (Unfulfilled balance cancellation)
-        // ==========================================
-        if ($action === 'close_po') {
-            if (!$canClosePo) {
-                http_response_code(403);
-                exit('Access denied. You do not have permission to close purchase orders.');
-            }
-
-            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'po_id', FILTER_VALIDATE_INT);
-            $closeReason = trim($_POST['close_reason'] ?? '');
-
-            if (!$poId) throw new RuntimeException('Invalid purchase order.');
-            if ($closeReason === '') {
-                throw new RuntimeException('Please provide a reason for closing the outstanding order balance.');
-            }
-
-            $pdo->beginTransaction();
-
-            $poStmt = $pdo->prepare("SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE");
-            $poStmt->execute([$poId]);
-            $po = $poStmt->fetch(PDO::FETCH_ASSOC);
-
-            if (!$po) throw new RuntimeException('Purchase order not found.');
-            if (in_array($po['status'], ['Cancelled', 'Closed', 'Fully Received', 'Over-Received'], true)) {
-                throw new RuntimeException("Cannot close purchase order with status '{$po['status']}'.");
-            }
-
-            $poiStmt = $pdo->prepare("SELECT * FROM purchase_order_items WHERE purchase_order_id = ? FOR UPDATE");
-            $poiStmt->execute([$poId]);
-            $items = $poiStmt->fetchAll(PDO::FETCH_ASSOC);
-
-            $acceptedTotalsStmt = $pdo->prepare("
-                SELECT
-                    sri.purchase_order_item_id,
-                    COALESCE(SUM(CASE
-                        WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
-                            AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
-                        THEN COALESCE(sri.quantity_accepted, 0)
-                        ELSE 0
-                    END), 0) AS quantity_received
-                FROM stock_receipt_items sri
-                JOIN stock_receipts sr ON sr.id = sri.receipt_id
-                WHERE sr.purchase_order_id = ?
-                GROUP BY sri.purchase_order_item_id
-            ");
-            $acceptedTotalsStmt->execute([$poId]);
-            $acceptedTotals = [];
-            foreach ($acceptedTotalsStmt->fetchAll(PDO::FETCH_ASSOC) as $acceptedTotal) {
-                $acceptedTotals[(int)$acceptedTotal['purchase_order_item_id']] = (float)$acceptedTotal['quantity_received'];
-            }
-
-            $closerIdentity = $currentUser['name'] . ' [' . $currentUser['role'] . ']';
-
-            $updPoi = $pdo->prepare("
-                UPDATE purchase_order_items
-                SET quantity_cancelled = :cancelled,
-                    updated_at = NOW()
-                WHERE id = :id
-            ");
-
-            foreach ($items as $it) {
-                if ($it['quantity_ordered'] !== null) {
-                    $cancelled = (float)($it['quantity_cancelled'] ?? 0);
-                    $received = $acceptedTotals[(int)$it['id']] ?? 0.0;
-                    $rem = max(0.0, (float)$it['quantity_ordered'] - $received - $cancelled);
-                    $cancelled += $rem;
-                } else {
-                    $cancelled = 0.000;
-                }
-                $updPoi->execute([
-                    ':cancelled' => $cancelled,
-                    ':id' => $it['id']
-                ]);
-            }
-
-            $updPo = $pdo->prepare("
-                UPDATE purchase_orders
-                SET status = 'Closed',
-                    closed_by = :closed_by,
-                    closed_at = NOW(),
-                    close_reason = :close_reason,
-                    updated_at = NOW()
-                WHERE id = :id
-            ");
-            $updPo->execute([
-                ':closed_by' => $closerIdentity,
-                ':close_reason' => $closeReason,
-                ':id' => $poId
-            ]);
-
-            pi_audit($pdo, 'Short-Close Purchase Order', 'purchase_orders', $poId, [
-                'po_number' => $po['po_number'],
-                'closed_by' => $closerIdentity,
-                'close_reason' => $closeReason
-            ]);
-
-            $pdo->commit();
-            pi_set_flash('success', "Purchase Order {$po['po_number']} has been closed. Outstanding quantities cancelled.");
             header('Location: purchases.php');
             exit;
         }
@@ -2029,50 +1683,14 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 </div>
 
 <!-- ========================================================================= -->
-<!-- SHORT-CLOSE PO MODAL                                                      -->
-<!-- ========================================================================= -->
-<div class="modal" id="closePoModal" aria-hidden="true">
-    <div class="modal-dialog">
-        <form method="POST" action="purchases.php" id="closePoForm">
-            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="close_po">
-            <input type="hidden" name="po_id" id="closePoId" value="">
-
-            <div class="modal-header">
-                <div>
-                    <h2>Short-Close Purchase Order</h2>
-                    <p>Cancel outstanding unfulfilled quantities and close order.</p>
-                </div>
-                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-            </div>
-
-            <div class="modal-body">
-                <p>Are you sure you want to close Purchase Order <strong id="closePoNumberDisplay">-</strong>?</p>
-                <div class="notice notice-warning" style="margin: 12px 0;">
-                    Remaining undelivered quantities will be cancelled. Previously accepted goods remain in inventory and accounts payable.
-                </div>
-                <div class="filter-field">
-                    <label for="closeReasonInput">Reason for Short-Closing *</label>
-                    <textarea id="closeReasonInput" name="close_reason" required rows="3" placeholder="e.g. Supplier out of stock / discontinued item; balance cancelled by mutual agreement." style="width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 8px; font: inherit;"></textarea>
-                </div>
-            </div>
-
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Back</button>
-                <button type="submit" class="btn btn-danger">Confirm Short-Close PO</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ========================================================================= -->
 <!-- PO DETAILS MODAL                                                          -->
 <!-- ========================================================================= -->
 <div class="modal" id="poDetailsModal" aria-hidden="true">
     <div class="modal-dialog modal-paper">
         <div class="modal-header">
-            <div>
+            <div class="po-details-titleline">
                 <h2>Purchase Order Details</h2>
+                <span class="po-details-number" id="poDetailsHeaderNumber" hidden></span>
             </div>
             <div class="po-details-header-actions">
                 <span class="status-pill status-draft" id="poDetailsHeaderStatus" hidden></span>
@@ -2087,57 +1705,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         <div class="modal-footer">
             <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
         </div>
-    </div>
-</div>
-
-<!-- ========================================================================= -->
-<!-- SUPPLIER PAYMENT MODAL                                                    -->
-<!-- ========================================================================= -->
-<div class="modal" id="supplierPaymentModal" aria-hidden="true">
-    <div class="modal-dialog">
-        <form method="POST" action="purchases.php" id="supplierPaymentForm">
-            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
-            <input type="hidden" name="action" value="record_supplier_payment">
-            <input type="hidden" name="receipt_id" id="supplierPaymentReceiptId" value="">
-            <input type="hidden" name="payment_key" id="supplierPaymentKey" value="">
-
-            <div class="modal-header">
-                <div>
-                    <h2>Record Supplier Payment</h2>
-                    <p>Purchase Order receipt: <strong data-payment-receipt-reference>—</strong></p>
-                </div>
-                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-            </div>
-
-            <div class="modal-body">
-                <div class="notice notice-info" style="margin-bottom: 14px;">
-                    Remaining Accounts Payable: <strong id="supplierPaymentBalance">₱0.00</strong>
-                </div>
-                <div class="filter-field">
-                    <label for="supplierPaymentMethod">Payment Method *</label>
-                    <select name="payment_method" id="supplierPaymentMethod" required>
-                        <option value="Cash" selected>Cash</option>
-                        <option value="Card">Card</option>
-                        <option value="Online">Online</option>
-                    </select>
-                </div>
-                <div id="supplierPaymentDetails" hidden>
-                    <div class="filter-field">
-                        <label for="supplierPaymentAmount">Amount Paid (₱) *</label>
-                        <input type="text" name="amount" id="supplierPaymentAmount" inputmode="decimal" pattern="\d{1,12}(?:\.\d{1,2})?" maxlength="15" placeholder="Enter amount paid" autocomplete="off" required>
-                    </div>
-                    <div class="filter-field" id="supplierPaymentReferenceField" hidden>
-                        <label for="supplierPaymentExternalReference">Payment Reference *</label>
-                        <input type="text" name="external_reference" id="supplierPaymentExternalReference" maxlength="100">
-                    </div>
-                </div>
-            </div>
-
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Record Payment</button>
-            </div>
-        </form>
     </div>
 </div>
 

@@ -923,6 +923,190 @@ a.summary-card:hover,
   color: var(--primary, #08306b);
 }
 
+/* Match Accounting Management tabs and filter cards to Collections & Revenue. */
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-container {
+  margin: 0 0 16px;
+  padding: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider {
+  display: flex;
+  gap: 6px;
+  min-width: max-content;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 18px 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted, #64748b);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn:hover,
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn.active {
+  color: var(--primary, #08306b);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn.active {
+  font-weight: 600;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn.active::after {
+  position: absolute;
+  right: 12px;
+  bottom: 0;
+  left: 12px;
+  z-index: 1;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--primary, #08306b);
+  content: "";
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-btn:focus-visible {
+  outline: 2px solid var(--primary, #08306b);
+  outline-offset: -2px;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-slider-pill {
+  display: none;
+}
+
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter:has(#frReportFilters) {
+  margin-bottom: 18px;
+  overflow: visible;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+  background: var(--surface, #ffffff);
+  box-shadow: var(--shadow, 0 2px 8px rgb(15 23 42 / 6%));
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter:has(#glFilters),
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter:has(.coa-filter-form) {
+  margin: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form {
+  gap: 10px;
+  align-items: end;
+  padding: 16px 20px;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) #glFilters {
+  grid-template-columns: 145px 110px minmax(190px, 260px) minmax(210px, 1fr);
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form {
+  grid-template-columns: minmax(205px, 240px) 130px 155px 120px minmax(300px, 1fr);
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form label {
+  gap: 7px;
+  color: var(--primary, #08306b);
+  font-size: 12px;
+  font-weight: 500;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form input,
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form select {
+  min-height: 40px;
+  padding: 9px 11px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text, #1e293b);
+  font: inherit;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) #glFilters .accounting-filter-actions,
+.accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form .accounting-filter-actions {
+  grid-column: auto;
+  justify-self: stretch;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-actions .btn-clear-filters {
+  color: #ffffff;
+  border-color: var(--primary, #08306b);
+  background: var(--primary, #08306b);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-actions .btn-clear-filters:hover {
+  color: #ffffff;
+  border-color: var(--primary-dark, #06234f);
+  background: var(--primary-dark, #06234f);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-export-slot {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .accounting-export-menu-wrap {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .coa-account-type-tabs {
+  margin: 0;
+  padding: 0 20px;
+  border-bottom-width: 1px;
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) .coa-account-type-tab {
+  padding: 8px 14px 10px;
+}
+
+@media (max-width: 1050px) {
+  .accounting-page:has(#accountingExportSlot-general-ledger) #glFilters,
+  .accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form,
+  .accounting-page:has(#accountingExportSlot-general-ledger) #frReportFilters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .accounting-page:has(#accountingExportSlot-general-ledger) .accounting-search {
+    grid-column: 1 / -1;
+  }
+  .accounting-page:has(#accountingExportSlot-general-ledger) #glFilters,
+  .accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  .accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-form,
+  .accounting-page:has(#accountingExportSlot-general-ledger) #frReportFilters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
+  }
+  .accounting-page:has(#accountingExportSlot-general-ledger) .accounting-filter-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .accounting-page:has(#accountingExportSlot-general-ledger) #glFilters,
+  .accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .pagination-controls {
   grid-column: 2;
   justify-self: center;

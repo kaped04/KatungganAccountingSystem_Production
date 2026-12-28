@@ -636,34 +636,6 @@ function pi_generate_receipt_reference(PDO $pdo): string
 }
 
 /**
- * Generate next unique Payment Reference (format: PMT-YYYY-XXXX)
- */
-function pi_generate_payment_reference(PDO $pdo): string
-{
-    $year = date('Y');
-    $prefix = "PMT-{$year}-";
-
-    $stmt = $pdo->prepare("
-        SELECT payment_reference
-        FROM supplier_payments
-        WHERE payment_reference LIKE :prefix
-        ORDER BY id DESC
-        LIMIT 1
-    ");
-    $stmt->execute([':prefix' => "{$prefix}%"]);
-    $last = $stmt->fetchColumn();
-
-    if ($last) {
-        $num = (int) substr($last, strlen($prefix));
-        $next = $num + 1;
-    } else {
-        $next = 1;
-    }
-
-    return sprintf("%s%04d", $prefix, $next);
-}
-
-/**
  * Generate next unique GRNI Resolution Reference (format: RES-YYYY-XXXX)
  */
 function pi_generate_resolution_reference(PDO $pdo): string
@@ -969,12 +941,6 @@ function pi_record_receipt_groups(
             amount_paid,created_at
         ) VALUES (?,?,?,?,?,0,'Received',?,0,?,?, 'Valued',?,?,?,'Unbilled',?,?,?, ?,NULL,?,NOW())
     ");
-    $paymentInsert = $pdo->prepare("
-        INSERT INTO supplier_payments (
-            invoice_id,receipt_id,payment_reference,payment_date,amount,
-            payment_method,payment_key,remarks,recorded_by
-        ) VALUES (NULL,?,?,?,?,?,?,?,?)
-    ");
     $detailInsert = $pdo->prepare("
         INSERT INTO stock_receipt_items (
             receipt_id,purchase_order_item_id,inventory_item_id,quantity_received,
@@ -1020,23 +986,6 @@ function pi_record_receipt_groups(
             ]);
             $receiptId = (int)$pdo->lastInsertId();
             $references[] = $receiptReference;
-            $paymentReference = 'PAY-' . $receiptReference;
-            $paymentIdempotencyKey = hash('sha256', 'receipt-payment:' . $receiptKeys[$index]);
-            $paymentDate = substr((string)$group['receipt_date'], 0, 10);
-            $paymentInsert->execute([
-                $receiptId,
-                $paymentReference,
-                $paymentDate,
-                number_format((float)$group['total_cost'], 2, '.', ''),
-                $group['payment_method'],
-                $paymentIdempotencyKey,
-                'Paid at receipt confirmation',
-                substr($actor, 0, 100),
-            ]);
-            $paymentId = (int)$pdo->lastInsertId();
-            if ($paymentId < 1) {
-                throw new RuntimeException('The receipt payment transaction could not be recorded.');
-            }
 
             foreach ($group['items'] as $item) {
                 $detailInsert->execute([
@@ -1105,13 +1054,7 @@ function pi_record_receipt_groups(
                 gl_post_source_entry($pdo, $journalEntryId, $actorUser, false);
                 $pdo->prepare('UPDATE stock_receipts SET journal_entry_id=? WHERE id=?')->execute([$journalEntryId, $receiptId]);
             }
-            pi_audit($pdo, 'Record Receipt Payment', 'supplier_payments', $paymentId, [
-                'receipt_reference' => $receiptReference,
-                'payment_reference' => $paymentReference,
-                'payment_method' => $group['payment_method'],
-                'amount' => $group['total_cost'],
-                'journal_entry_source' => 'stock_receipts',
-            ], $actor);
+
 
             pi_audit($pdo, 'Goods Received', 'stock_receipts', $receiptId, [
                 'po_number' => $po['po_number'],
@@ -1381,16 +1324,11 @@ function pi_update_po_status(PDO $pdo, int $poId): string
     return $newStatus;
 }
 
-/** Total invoice settlement from receipt-group payments and recorded supplier payments. */
+/** Total invoice settlement allocated from recorded receipt payment values. */
 function pi_invoice_paid_total(PDO $pdo, int $invoiceId): float
 {
     $stmt = $pdo->prepare("
         SELECT
-            COALESCE((
-                SELECT SUM(p.amount)
-                FROM supplier_payments p
-                WHERE p.invoice_id = i.id
-            ), 0) +
             COALESCE((
                 SELECT SUM(
                     CASE

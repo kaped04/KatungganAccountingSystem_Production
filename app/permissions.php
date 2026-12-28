@@ -105,33 +105,6 @@ function userCan(
 }
 
 /**
- * Determine whether the current request expects a JSON/AJAX response.
- */
-function auth_request_expects_json(): bool
-{
-    if (isset($_GET['api'])) {
-        return true;
-    }
-
-    $getAction = (string)($_GET['action'] ?? '');
-    if (in_array($getAction, ['check_control_number', 'get_deposit_details', 'receipt_selection_data', 'generate_voucher_reference'], true)) {
-        return true;
-    }
-
-    $postAction = (string)($_POST['action'] ?? '');
-    if (in_array($postAction, ['receipt_selection_totals', 'ajax_backup'], true)) {
-        return true;
-    }
-
-    if (strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {
-        return true;
-    }
-
-    $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
-    return str_contains($accept, 'application/json') && !str_contains($accept, 'text/html');
-}
-
-/**
  * Send an HTTP 403 Access Denied response appropriate for AJAX, POST, or browser GET requests.
  * Browser GET requests display an Access Denied notice and redirect to the user's authorized page.
  */

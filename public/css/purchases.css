@@ -594,7 +594,6 @@ body.purchases-page .modal-dialog,
 #receiveItemsModal .modal-dialog,
 #poDetailsModal .modal-dialog,
 #cancelPoModal .modal-dialog,
-#closePoModal .modal-dialog,
 #quickAddInventoryModal .modal-dialog {
   max-width: 650px !important;
   width: min(650px, 95vw) !important;
@@ -618,7 +617,6 @@ body.purchases-page .modal-header,
 #receiveItemsModal .modal-header,
 #poDetailsModal .modal-header,
 #cancelPoModal .modal-header,
-#closePoModal .modal-header,
 #quickAddInventoryModal .modal-header {
   padding: 16px 22px !important;
   border-bottom: 1px solid var(--border) !important;
@@ -629,7 +627,6 @@ body.purchases-page .modal-header h2,
 #receiveItemsModal .modal-header h2,
 #poDetailsModal .modal-header h2,
 #cancelPoModal .modal-header h2,
-#closePoModal .modal-header h2,
 #quickAddInventoryModal .modal-header h2 {
   font-family: "Poppins", "Segoe UI", Arial, sans-serif !important;
   font-size: 18px !important;
@@ -644,7 +641,6 @@ body.purchases-page .modal-header p,
 #receiveItemsModal .modal-header p,
 #poDetailsModal .modal-header p,
 #cancelPoModal .modal-header p,
-#closePoModal .modal-header p,
 #quickAddInventoryModal .modal-header p {
   font-size: 13px !important;
   color: var(--muted) !important;
@@ -657,7 +653,6 @@ body.purchases-page .modal-body,
 #receiveItemsModal .modal-body,
 #poDetailsModal .modal-body,
 #cancelPoModal .modal-body,
-#closePoModal .modal-body,
 #quickAddInventoryModal .modal-body {
   padding: 18px 22px !important;
 }
@@ -669,7 +664,6 @@ body.purchases-page .filter-field label,
 #receiveItemsModal label,
 #poDetailsModal label,
 #cancelPoModal label,
-#closePoModal label,
 #quickAddInventoryModal label {
   font-size: 13px !important;
   font-weight: 600 !important;
@@ -692,8 +686,6 @@ body.purchases-page .filter-field select,
 #receiveItemsModal select,
 #cancelPoModal input:not([type="checkbox"]):not([type="radio"]),
 #cancelPoModal select,
-#closePoModal input:not([type="checkbox"]):not([type="radio"]),
-#closePoModal select,
 #quickAddInventoryModal input:not([type="checkbox"]):not([type="radio"]),
 #quickAddInventoryModal select {
   font-size: 13px !important;
@@ -711,7 +703,6 @@ body.purchases-page .filter-field textarea,
 #createPoModal textarea,
 #receiveItemsModal textarea,
 #cancelPoModal textarea,
-#closePoModal textarea,
 #quickAddInventoryModal textarea {
   font-size: 13px !important;
   min-height: 56px !important;
@@ -726,7 +717,6 @@ body.purchases-page .modal-footer,
 #receiveItemsModal .modal-footer,
 #poDetailsModal .modal-footer,
 #cancelPoModal .modal-footer,
-#closePoModal .modal-footer,
 #quickAddInventoryModal .modal-footer {
   padding: 14px 22px !important;
   border-top: 1px solid var(--border) !important;
@@ -743,8 +733,6 @@ body.purchases-page .modal-footer .btn,
 #poDetailsModal .modal-footer .btn,
 #cancelPoModal .modal-footer button,
 #cancelPoModal .modal-footer .btn,
-#closePoModal .modal-footer button,
-#closePoModal .modal-footer .btn,
 #quickAddInventoryModal .modal-footer button,
 #quickAddInventoryModal .modal-footer .btn {
   min-height: 36px !important;
@@ -1493,12 +1481,6 @@ body.purchases-page .summary-card .summary-note {
 }
 
 @media (max-width: 768px) {
-  #poDetailsModal .po-details-heading {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
-  }
-
   #poDetailsModal .order-info-meta-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2686,6 +2668,101 @@ body.purchases-page .summary-card .summary-note {
   vertical-align: middle;
 }
 
+/* Purchase Order Details: scalable receipt history cards. */
+#poDetailsModal .receipt-history-group {
+  margin: 0 0 16px;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-left-width: 4px;
+  border-radius: 11px;
+  background: #ffffff;
+  box-shadow: 0 2px 7px rgb(15 23 42 / 5%);
+}
+#poDetailsModal .receipt-history-group:nth-child(4n + 1) { border-left-color: #2563eb; }
+#poDetailsModal .receipt-history-group:nth-child(4n + 2) { border-left-color: #7c3aed; }
+#poDetailsModal .receipt-history-group:nth-child(4n + 3) { border-left-color: #0d9488; }
+#poDetailsModal .receipt-history-group:nth-child(4n + 4) { border-left-color: #4f46e5; }
+
+#poDetailsModal .receipt-history-group-header {
+  align-items: center;
+  gap: 14px;
+  padding: 2px 0 12px;
+}
+#poDetailsModal .receipt-history-group-header strong {
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+#poDetailsModal .receipt-history-group-header .description-sub {
+  margin-top: 3px;
+  color: #64748b;
+  font-size: 11.5px;
+}
+#poDetailsModal .receipt-history-group-header .status-pill.status-approved,
+#poDetailsModal .receipt-history-items .status-pill.status-fully-received {
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+#poDetailsModal .receipt-history-meta {
+  gap: 10px 16px;
+  margin-top: 0;
+  padding: 12px 14px;
+  border-top: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+#poDetailsModal .receipt-history-meta .label {
+  color: #475569;
+  font-size: 11px;
+  font-weight: 600;
+}
+#poDetailsModal .receipt-history-meta > div > strong {
+  color: #0f172a;
+  font-weight: 650;
+}
+#poDetailsModal .receipt-history-meta > div:nth-child(3) > .status-pill.status-fully-received {
+  color: #047857;
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+#poDetailsModal .receipt-history-items-wrap {
+  margin-top: 12px;
+}
+#poDetailsModal .receipt-history-items th,
+#poDetailsModal .receipt-history-items td {
+  padding: 9px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  white-space: nowrap;
+}
+#poDetailsModal .receipt-history-items thead th {
+  color: #475569;
+  background: #f1f5f9;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+#poDetailsModal .receipt-history-items th:first-child,
+#poDetailsModal .receipt-history-items td:first-child {
+  text-align: left !important;
+  white-space: normal;
+}
+#poDetailsModal .receipt-history-items th.numeric,
+#poDetailsModal .receipt-history-items td.numeric {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+#poDetailsModal .receipt-history-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+  color: #475569;
+}
+
 #printPoModal .print-po-modal-body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2730,4 +2807,119 @@ body.purchases-page .summary-card .summary-note {
   #printPoModal .print-po-modal-body,
   #printPoModal .report-date-range { grid-template-columns: 1fr; }
   #printPoModal .report-date-range { grid-column: auto; }
+}
+
+/* Purchase Order Details: compact modal heading and top summary card. */
+#poDetailsModal .modal-dialog {
+  position: relative;
+}
+#poDetailsModal .modal-header {
+  min-height: 62px;
+  align-items: center;
+  padding: 14px 22px !important;
+  border-bottom: 1px solid #e2e8f0 !important;
+}
+#poDetailsModal .modal-header h2 {
+  margin: 0 !important;
+  color: #0f172a !important;
+  font-size: 22px !important;
+  font-weight: 700 !important;
+  line-height: 1.3 !important;
+}
+#poDetailsModal .po-details-titleline {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+#poDetailsModal .po-details-number {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 4px 8px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+#poDetailsModal .po-details-number[hidden] {
+  display: none;
+}
+#poDetailsModal .po-details-header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+#poDetailsModal .order-info-banner-compact {
+  display: block;
+  margin: 16px 0;
+  padding: 14px 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+#poDetailsModal .order-info-meta-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+#poDetailsModal .order-info-meta-row > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+#poDetailsModal .order-info-meta-row .label {
+  display: block;
+  margin: 0;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  line-height: 1.35;
+  text-transform: uppercase;
+}
+#poDetailsModal .po-details-summary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.045em;
+  line-height: 1.35;
+}
+#poDetailsModal .po-details-summary-label svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#poDetailsModal .order-info-meta-row strong {
+  display: block;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+@media (max-width: 680px) {
+  #poDetailsModal .order-info-meta-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 520px) {
+  #poDetailsModal .order-info-meta-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

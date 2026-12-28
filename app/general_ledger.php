@@ -52,7 +52,7 @@ function gl_audit_mapping_change(PDO $pdo, ?array $user, string $action, int $ma
 /** Create a unique, unposted queue entry only for a source record created now. */
 function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, string $date, string $description, array $user, ?string $customSourceKey = null): int
 {
-    $allowedSources = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions'];
+    $allowedSources = ['collections', 'expenses', 'supplier_invoices', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions'];
     if (!in_array($sourceTable, $allowedSources, true) || $sourceId < 1) {
         throw new InvalidArgumentException('Invalid General Ledger source.');
     }
@@ -64,7 +64,6 @@ function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, st
         'collections' => 'collection:' . $sourceId,
         'expenses' => 'expense:' . $sourceId,
         'supplier_invoices' => 'supplier_invoice:' . $sourceId,
-        'supplier_payments' => 'supplier_payment:' . $sourceId,
         'guest_deposits' => 'guest_deposit:' . $sourceId,
         'stock_receipts' => 'stock_receipt:' . $sourceId,
         'stock_movements' => 'stock_movement:' . $sourceId,
@@ -84,7 +83,6 @@ function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, st
         'collections' => 'Collections',
         'expenses' => 'Expenses',
         'supplier_invoices' => 'Purchases',
-        'supplier_payments' => 'Purchases',
         'guest_deposits' => 'Guest Deposits',
         'stock_receipts' => 'Purchases',
         'stock_movements' => 'Inventory',
@@ -94,7 +92,6 @@ function gl_create_source_draft(PDO $pdo, string $sourceTable, int $sourceId, st
         'collections' => 'D-C-',
         'expenses' => 'D-E-',
         'supplier_invoices' => 'D-SI-',
-        'supplier_payments' => 'D-SP-',
         'guest_deposits' => 'D-GD-',
         'stock_receipts' => 'D-SR-',
         'stock_movements' => 'D-SM-',
@@ -156,7 +153,6 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
             'Purchases|GRNI Clearing|LIABILITY' => '2030',
             'Purchases|Inventory Price Variance|ASSET' => '1200',
             'Purchases|Direct Purchase GRNI|LIABILITY' => '2030',
-            'Purchases|Supplier Payment|LIABILITY' => '2000',
             'Purchases Payment|Cash|ASSET' => '1000',
             'Purchases Payment|Card|ASSET' => '1020',
             'Purchases Payment|Online|ASSET' => '1030',
@@ -186,7 +182,6 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
             // Guest Deposits
             'Guest Deposits|Advance Deposit|LIABILITY' => '2020',
             'Guest Deposits|Service Earned|REVENUE' => '4020',
-            'Guest Deposits|Deposit Refund|LIABILITY' => '2020',
             'Guest Deposits Payment|Cash|ASSET' => '1000',
             'Guest Deposits Payment|Card|ASSET' => '1020',
             'Guest Deposits Payment|Online|ASSET' => '1030',
@@ -943,48 +938,6 @@ function gl_source_lines(PDO $pdo, array $entry): array
         ];
     }
 
-    if ($entry['source_table'] === 'supplier_payments') {
-        $stmt = $pdo->prepare('
-            SELECT p.*, inv.invoice_number, inv.supplier_name AS inv_supplier,
-                   sr.receipt_reference, sr.supplier_name AS sr_supplier
-            FROM supplier_payments p
-            LEFT JOIN supplier_invoices inv ON inv.id = p.invoice_id
-            LEFT JOIN stock_receipts sr ON sr.id = p.receipt_id
-            WHERE p.id=? FOR UPDATE
-        ');
-        $stmt->execute([(int)$entry['source_id']]);
-        $source = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (!$source) throw new RuntimeException('Supplier payment not found.');
-        $amount = round((float)$source['amount'], 2);
-        if ($amount <= 0) throw new RuntimeException('The payment amount must be greater than zero.');
-
-        $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Payment', 'LIABILITY', 'Liability');
-        $method = trim((string)$source['payment_method']);
-        $cash = gl_active_mapping($pdo, 'Purchases Payment', $method !== '' ? $method : 'Cash', 'ASSET', 'Asset');
-
-        $docRef = !empty($source['invoice_number']) ? 'Invoice ' . $source['invoice_number'] : (!empty($source['receipt_reference']) ? 'Receipt ' . $source['receipt_reference'] : 'Purchase');
-        $supplierDesc = trim((string)(!empty($source['inv_supplier']) ? $source['inv_supplier'] : ($source['sr_supplier'] ?? '')));
-        $lines = [
-            [
-                'account_id' => (int)$ap['account_id'],
-                'description' => 'Payment applied · Ref ' . $source['payment_reference'] . ' · ' . $docRef,
-                'debit' => $amount,
-                'credit' => 0.0,
-            ],
-            [
-                'account_id' => (int)$cash['account_id'],
-                'description' => 'Paid via ' . $source['payment_method'] . ' · Ref ' . $source['payment_reference'] . ($supplierDesc !== '' ? ' · ' . $supplierDesc : ''),
-                'debit' => 0.0,
-                'credit' => $amount,
-            ],
-        ];
-        return [
-            'date' => $source['payment_date'],
-            'description' => 'Supplier Payment · Ref ' . $source['payment_reference'] . ' · ' . $docRef,
-            'lines' => $lines
-        ];
-    }
-
     if ($entry['source_table'] === 'guest_deposits') {
         $stmt = $pdo->prepare('SELECT * FROM guest_deposits WHERE id=? FOR UPDATE');
         $stmt->execute([(int)$entry['source_id']]);
@@ -1018,34 +971,6 @@ function gl_source_lines(PDO $pdo, array $entry): array
             return [
                 'date' => $source['service_earned_date'] ?: date('Y-m-d'),
                 'description' => 'Service Earned · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
-                'lines' => $lines
-            ];
-        } elseif (str_starts_with($sourceKey, 'guest_deposit_refund:')) {
-            // Actual refund payment disbursed
-            $parts = explode(':', $sourceKey);
-            $customRefund = isset($parts[2]) ? (float)$parts[2] : 0.0;
-            $amount = ($customRefund > 0) ? round($customRefund, 2) : round((float)$source['refund_actual_amount'], 2);
-            if ($amount <= 0) throw new RuntimeException('The refund amount must be greater than zero.');
-            $liability = gl_active_mapping($pdo, 'Guest Deposits', 'Deposit Refund', 'LIABILITY', 'Liability');
-            $refundMethod = trim((string)($source['refund_payment_method'] ?? 'Cash'));
-            $cash = gl_active_mapping($pdo, 'Guest Deposits Payment', $refundMethod !== '' ? $refundMethod : 'Cash', 'ASSET', 'Asset');
-            $lines = [
-                [
-                    'account_id' => (int)$liability['account_id'],
-                    'description' => 'Guest Deposit Refund · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
-                    'debit' => $amount,
-                    'credit' => 0.0,
-                ],
-                [
-                    'account_id' => (int)$cash['account_id'],
-                    'description' => 'Refund disbursed via ' . $refundMethod . ' · ' . $source['deposit_number'],
-                    'debit' => 0.0,
-                    'credit' => $amount,
-                ],
-            ];
-            return [
-                'date' => !empty($source['refund_paid_at']) ? substr($source['refund_paid_at'], 0, 10) : date('Y-m-d'),
-                'description' => 'Deposit Refund · ' . $source['deposit_number'] . ' · ' . $source['guest_name'],
                 'lines' => $lines
             ];
         } else {
@@ -1090,7 +1015,7 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
     $stmt->execute([$entryId]);
     $entry = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$entry || $entry['status'] !== 'Draft') throw new RuntimeException('Only an unposted Draft entry can be posted.');
-    $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'supplier_payments', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving', 'manual_bank_transfer'];
+    $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving', 'manual_bank_transfer'];
     if (!in_array($entry['source_table'], $supportedTables, true)) throw new RuntimeException('This draft is not linked to a supported source transaction.');
     $source = null;
     if (in_array($entry['source_table'], ['manual_revolving', 'manual_bank_transfer'], true)) {

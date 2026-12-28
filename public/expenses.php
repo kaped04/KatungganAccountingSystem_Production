@@ -399,7 +399,7 @@ $expensePage = (int)($_GET['page'] ?? 1);
 try {
     $schemaReady=(bool)$pdo->query("SHOW TABLES LIKE 'expenses'")->fetchColumn();
     if ($schemaReady) {
-        $requiredInventoryTables = ['stock_receipts', 'stock_receipt_items', 'purchase_orders', 'supplier_payments'];
+        $requiredInventoryTables = ['stock_receipts', 'stock_receipt_items', 'purchase_orders'];
         $missingInventoryTables = [];
         foreach ($requiredInventoryTables as $tableName) {
             if (!$pdo->query('SHOW TABLES LIKE ' . $pdo->quote($tableName))->fetchColumn()) {
@@ -450,17 +450,9 @@ try {
                             WHEN sr.payment_status = 'Paid' AND COALESCE(sr.amount_paid, 0) <= 0.009
                                 THEN COALESCE(sr.total_receipt_cost, receipt_totals.receipt_cost, 0)
                             ELSE COALESCE(sr.amount_paid, 0)
-                        END + COALESCE(supplier_payment_totals.amount_paid, 0)
+                        END
                     ) AS paid_total,
-                    CASE
-                        WHEN COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') = 'Unpaid'
-                            THEN COALESCE(NULLIF(supplier_payment_totals.payment_methods, ''), 'Unpaid')
-                        WHEN COALESCE(supplier_payment_totals.payment_methods, '') = ''
-                            THEN sr.payment_method
-                        WHEN FIND_IN_SET(sr.payment_method, supplier_payment_totals.payment_methods) > 0
-                            THEN supplier_payment_totals.payment_methods
-                        ELSE CONCAT(sr.payment_method, ', ', supplier_payment_totals.payment_methods)
-                    END AS payment_method
+                    COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') AS payment_method
                 FROM stock_receipts sr
                 JOIN purchase_orders po ON po.id = sr.purchase_order_id
                 LEFT JOIN (
@@ -474,16 +466,6 @@ try {
                     FROM stock_receipt_items sri
                     GROUP BY sri.receipt_id
                 ) receipt_totals ON receipt_totals.receipt_id = sr.id
-                LEFT JOIN (
-                    SELECT
-                        receipt_id,
-                        COALESCE(SUM(amount), 0) AS amount_paid,
-                        GROUP_CONCAT(DISTINCT payment_method ORDER BY payment_method SEPARATOR ', ') AS payment_methods
-                    FROM supplier_payments
-                    WHERE receipt_id IS NOT NULL
-                        AND COALESCE(remarks, '') <> 'Paid at receipt confirmation'
-                    GROUP BY receipt_id
-                ) supplier_payment_totals ON supplier_payment_totals.receipt_id = sr.id
                 WHERE sr.is_direct_purchase = 0
                     AND sr.approval_status IN ('Received', 'Excess Approved', 'Excess Rejected')
             ";

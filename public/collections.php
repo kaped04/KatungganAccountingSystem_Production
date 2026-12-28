@@ -885,7 +885,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             exit('Only a Manager can record cash receipt for a checked shift report.');
         }
         auth_require_permission($pdo, 'Daily Sales / Shift Summary', 'check');
-    } elseif (in_array($postedAction, ['gd_service_earned', 'gd_cancel', 'gd_request_refund', 'gd_review_refund', 'gd_disburse_refund'], true)) {
+    } elseif (in_array($postedAction, ['gd_service_earned', 'gd_cancel'], true)) {
         // Authorized within specific action blocks
     } elseif ($postedAction === 'mark_notifications_read') {
         if (isset($pdo) && $pdo instanceof PDO) {
@@ -1158,7 +1158,7 @@ if (
 */
 if (
     ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' &&
-    in_array((string)($_POST['action'] ?? ''), ['gd_service_earned', 'gd_cancel', 'gd_request_refund', 'gd_review_refund', 'gd_disburse_refund'], true)
+    in_array((string)($_POST['action'] ?? ''), ['gd_service_earned', 'gd_cancel'], true)
 ) {
     $gdAction = (string)$_POST['action'];
     $postedReportId = filter_var($_POST['report_id'] ?? null, FILTER_VALIDATE_INT);
@@ -1176,7 +1176,7 @@ if (
             if ($dep['status'] !== 'Active Deposit') throw new RuntimeException('Only an Active Deposit can be marked as Service Earned.');
 
             $earnedInput = filter_var($_POST['earned_amount'] ?? 0, FILTER_VALIDATE_FLOAT);
-            $maxEarnable = round((float)$dep['amount_received'] - (float)$dep['refund_actual_amount'], 2);
+            $maxEarnable = round((float)$dep['amount_received'], 2);
             if (!$earnedInput || $earnedInput <= 0 || $earnedInput > $maxEarnable) {
                 $earnedAmount = $maxEarnable;
             } else {
@@ -1210,152 +1210,7 @@ if (
             $pdo->commit();
 
             $_SESSION['collections_success_notice'] = 'Reservation cancelled. Retained ₱' . number_format((float)$dep['amount_received'], 2) . ' under default non-refundable policy.';
-        } elseif ($gdAction === 'gd_request_refund') {
-            auth_require_permission($pdo, 'Collections & Revenue', 'add');
-            $category = trim((string)($_POST['refund_category'] ?? ''));
-            $reqAmount = filter_var($_POST['requested_amount'] ?? 0, FILTER_VALIDATE_FLOAT);
-            $reason = trim((string)($_POST['refund_reason'] ?? ''));
-            $notes = trim((string)($_POST['supporting_notes'] ?? ''));
 
-            $allowedCats = [
-                'Severe Weather / Resort Closure',
-                'Medical Emergency',
-                'Government Travel Ban / Natural Calamity',
-                'Resort Operational Disruption',
-                'Authorized Management Discretion'
-            ];
-            if (!in_array($category, $allowedCats, true)) throw new RuntimeException('Select a valid refund exception category.');
-            if (!$reqAmount || $reqAmount <= 0) throw new RuntimeException('Requested refund amount must be greater than zero.');
-            if ($reason === '') throw new RuntimeException('Refund reason is required.');
-
-            $stmt = $pdo->prepare('SELECT * FROM guest_deposits WHERE id = ? FOR UPDATE');
-            $stmt->execute([$depId]);
-            $dep = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!$dep) throw new RuntimeException('Guest deposit not found.');
-
-            $maxRefundable = (float)$dep['amount_received'] - (float)$dep['refund_actual_amount'];
-            if ($reqAmount > $maxRefundable) throw new RuntimeException('Requested amount (₱' . number_format($reqAmount, 2) . ') exceeds available deposit balance (₱' . number_format($maxRefundable, 2) . ').');
-
-            $pdo->beginTransaction();
-            $upd = $pdo->prepare("
-                UPDATE guest_deposits 
-                SET refund_status = 'Pending Review',
-                    refund_exception_category = ?,
-                    refund_requested_amount = ?,
-                    refund_reason = ?,
-                    refund_supporting_notes = ?,
-                    refund_requested_by = ?,
-                    refund_requested_at = NOW()
-                WHERE id = ?
-            ");
-            $upd->execute([$category, $reqAmount, $reason, $notes, $authUser['name'], $depId]);
-
-            notifications_create($pdo, 'Manager', null, 'New Refund Exception Request', "Staff {$authUser['name']} requested a ₱" . number_format($reqAmount, 2) . " refund exception for Deposit {$dep['deposit_number']} ({$category}).", 'collections.php');
-            notifications_create($pdo, 'Admin', null, 'New Refund Exception Request', "Staff {$authUser['name']} requested a ₱" . number_format($reqAmount, 2) . " refund exception for Deposit {$dep['deposit_number']} ({$category}).", 'collections.php');
-            $pdo->commit();
-
-            $_SESSION['collections_success_notice'] = 'Refund exception request submitted for Deposit ' . $dep['deposit_number'] . '. Awaiting Manager/Admin review.';
-        } elseif ($gdAction === 'gd_review_refund') {
-            if (!auth_user_can($pdo, 'Collections & Revenue', 'approve_refund') && !auth_user_can($pdo, 'Guest Deposits', 'approve_refund')) {
-                http_response_code(403);
-                exit('You do not have permission to review and approve refund exceptions.');
-            }
-            $decision = trim((string)($_POST['decision'] ?? ''));
-            $reviewNotes = trim((string)($_POST['review_notes'] ?? ''));
-
-            $stmt = $pdo->prepare('SELECT * FROM guest_deposits WHERE id = ? FOR UPDATE');
-            $stmt->execute([$depId]);
-            $dep = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!$dep) throw new RuntimeException('Guest deposit not found.');
-            if ($dep['refund_status'] !== 'Pending Review') throw new RuntimeException('This refund request is not pending review.');
-
-            $pdo->beginTransaction();
-            if ($decision === 'Approve') {
-                $approvedAmount = filter_var($_POST['approved_amount'] ?? $dep['refund_requested_amount'], FILTER_VALIDATE_FLOAT);
-                $maxRefundable = (float)$dep['amount_received'] - (float)$dep['refund_actual_amount'];
-                if (!$approvedAmount || $approvedAmount <= 0 || $approvedAmount > $maxRefundable) {
-                    throw new RuntimeException('Approved amount must be between ₱0.01 and ₱' . number_format($maxRefundable, 2) . '.');
-                }
-                $upd = $pdo->prepare("
-                    UPDATE guest_deposits
-                    SET refund_status = 'Approved',
-                        refund_approved_amount = ?,
-                        refund_reviewed_by = ?,
-                        refund_reviewed_at = NOW(),
-                        refund_review_notes = ?
-                    WHERE id = ?
-                ");
-                $upd->execute([$approvedAmount, $authUser['name'], $reviewNotes, $depId]);
-                $pdo->commit();
-                $_SESSION['collections_success_notice'] = 'Refund exception approved for ₱' . number_format($approvedAmount, 2) . '. Cash payout can now be disbursed.';
-            } else {
-                if ($reviewNotes === '') throw new RuntimeException('Rejection reason/notes are required.');
-                $upd = $pdo->prepare("
-                    UPDATE guest_deposits
-                    SET refund_status = 'Rejected',
-                        refund_approved_amount = 0.00,
-                        refund_reviewed_by = ?,
-                        refund_reviewed_at = NOW(),
-                        refund_review_notes = ?
-                    WHERE id = ?
-                ");
-                $upd->execute([$authUser['name'], $reviewNotes, $depId]);
-                $pdo->commit();
-                $_SESSION['collections_success_notice'] = 'Refund exception request rejected. Standard non-refundable policy remains in effect.';
-            }
-        } elseif ($gdAction === 'gd_disburse_refund') {
-            if (!auth_user_can($pdo, 'Guest Deposits', 'record_payment')) {
-                http_response_code(403);
-                exit('You do not have permission to record and disburse refund payouts.');
-            }
-            $payoutAmount = filter_var($_POST['payout_amount'] ?? 0, FILTER_VALIDATE_FLOAT);
-            $payoutMethod = trim((string)($_POST['payout_method'] ?? 'Cash'));
-            $payoutRef = trim((string)($_POST['payout_reference'] ?? ''));
-
-            $stmt = $pdo->prepare('SELECT * FROM guest_deposits WHERE id = ? FOR UPDATE');
-            $stmt->execute([$depId]);
-            $dep = $stmt->fetch(PDO::FETCH_ASSOC);
-            if (!$dep) throw new RuntimeException('Guest deposit not found.');
-            if ($dep['refund_status'] !== 'Approved' && !($dep['refund_status'] === 'Partially Refunded' && (float)$dep['refund_approved_amount'] > (float)$dep['refund_actual_amount'])) {
-                throw new RuntimeException('A refund must be Approved before payment can be disbursed.');
-            }
-
-            $maxDisbursable = (float)$dep['refund_approved_amount'] - (float)$dep['refund_actual_amount'];
-            if ($payoutAmount <= 0 || $payoutAmount > $maxDisbursable) {
-                throw new RuntimeException('Payout amount (₱' . number_format($payoutAmount, 2) . ') cannot exceed the approved remaining refund (₱' . number_format($maxDisbursable, 2) . ').');
-            }
-
-            $pdo->beginTransaction();
-            $newActual = (float)$dep['refund_actual_amount'] + $payoutAmount;
-            $isFull = ($newActual >= (float)$dep['amount_received']);
-
-            $upd = $pdo->prepare("
-                UPDATE guest_deposits
-                SET refund_actual_amount = ?,
-                    refund_status = ?,
-                    status = CASE WHEN ? = 1 THEN 'Refunded' ELSE status END,
-                    refund_paid_at = NOW(),
-                    refund_paid_by = ?,
-                    refund_payment_method = ?,
-                    refund_payment_reference = ?
-                WHERE id = ?
-            ");
-            $upd->execute([
-                $newActual,
-                $isFull ? 'Fully Refunded' : 'Partially Refunded',
-                $isFull ? 1 : 0,
-                $authUser['name'],
-                $payoutMethod,
-                $payoutRef,
-                $depId
-            ]);
-
-            $sourceKey = 'guest_deposit_refund:' . $depId . ':' . number_format($payoutAmount, 2, '.', '');
-            $jeDraft = gl_create_source_draft($pdo, 'guest_deposits', $depId, date('Y-m-d'), 'Deposit Refund · ' . $dep['deposit_number'] . ' · ' . $dep['guest_name'], $authUser, $sourceKey);
-            gl_try_auto_post_source($pdo, $jeDraft, $authUser);
-            $pdo->commit();
-
-            $_SESSION['collections_success_notice'] = 'Refund payout of ₱' . number_format($payoutAmount, 2) . ' disbursed via ' . $payoutMethod . ' and recorded in General Ledger.';
         }
 
         header('Location: collections.php' . ($postedReportId ? '?report_id=' . (int)$postedReportId : ''));
@@ -3596,7 +3451,7 @@ if ($isRevenueChartsPartial) {
                                                         <td class="shift-row-actions">
                                                             <div class="shift-row-actions-inner">
                                                             <?php if ($itemIsDeposit): ?>
-                                                                <button type="button" class="btn btn-secondary btn-sm" onclick="openDepositDetailsModal(<?= escapeHtml(json_encode($gdRecord ?: ['collection_id' => $transaction['id'], 'deposit_number' => $reportItemControlNumber, 'amount_received' => $item['amount'], 'status' => 'Active Deposit'])) ?>, <?= (int)$id ?>)" style="padding: 4px 8px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--primary);">Deposit &amp; Refund</button>
+                                                                <button type="button" class="btn btn-secondary btn-sm" onclick="openDepositDetailsModal(<?= escapeHtml(json_encode($gdRecord ?: ['collection_id' => $transaction['id'], 'deposit_number' => $reportItemControlNumber, 'amount_received' => $item['amount'], 'status' => 'Active Deposit'])) ?>, <?= (int)$id ?>)" style="padding: 4px 8px; font-size: 12px; font-weight: 600; white-space: nowrap; color: var(--primary);">Deposit Details</button>
                                                             <?php endif; ?>
                                                             <?php if ($itemIndex === 0 && (
                                                                 $report['status'] === 'Open' ||
@@ -4389,261 +4244,7 @@ if ($isRevenueChartsPartial) {
     </div>
 </div>
 
-<!-- Modal: Inline Guest Deposit Details & Refund Management -->
-<div class="modal" id="collectionDepositDetailModal" role="dialog" aria-modal="true" aria-hidden="true">
-    <div class="modal-dialog modal-wide" style="max-width: 860px;">
-        <div class="modal-header" style="padding: 20px 24px; border-bottom: 1.5px solid #e2e8f0;">
-            <div>
-                <h2 style="font-size: 21px; font-weight: 700; color: #1e293b; margin: 0 0 4px;">Guest Deposit &amp; Refund Management</h2>
-                <p class="muted-text" style="font-size: 13px; color: #64748b; margin: 0;">Reservation intake, downpayment liability, stay completion, and refund exceptions.</p>
-            </div>
-            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
-        </div>
 
-        <div class="modal-body" style="padding: 22px 26px; max-height: calc(85vh - 130px); overflow-y: auto;">
-            <!-- Deposit Overview Grid -->
-            <div style="background: #f8fafc; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 18px 20px; margin-bottom: 20px;">
-                <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;">
-                    <div>
-                        <span style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px;">Deposit / Control No.</span>
-                        <div style="font-size: 18px; font-weight: 800; color: #0d3562; margin-top: 2px;" id="gdmDepositNumber">—</div>
-                    </div>
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        <span id="gdmStatusBadge" class="status-pill status-report-cash-received">Active Deposit</span>
-                        <span id="gdmRefundBadge" class="status-pill status-report-open" style="display: none;">No Refund</span>
-                    </div>
-                </div>
-
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; font-size: 14px;">
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Workflow Classification:</span>
-                        <strong style="color: #1e3a8a; font-size: 14px;">Room &middot; Guest Deposit (Advance)</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Guest Name:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmGuestName">—</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Booking / Res Ref:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmBookingRef">—</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Room / Cottage:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmAccommodation">—</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Expected Stay Dates:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmDates">—</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Total Reservation:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmReservationTotal">₱0.00</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Deposit Received:</span>
-                        <strong style="color: #166534; font-size: 16px;" id="gdmAmountReceived">₱0.00</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Remaining Balance:</span>
-                        <strong style="color: #d97706; font-size: 15px;" id="gdmRemainingBalance">₱0.00</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Payment Status:</span>
-                        <span class="status-pill status-report-open" id="gdmPaymentStatusBadge" style="display: inline-block; margin-top: 2px;">Unpaid</span>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Payment Method:</span>
-                        <strong style="color: #1e293b; font-size: 15px;" id="gdmPaymentMethod">Cash</strong>
-                    </div>
-                    <div>
-                        <span style="font-size: 12px; font-weight: 600; color: #64748b; display: block;">Disbursed Refund:</span>
-                        <strong style="color: #991b1b; font-size: 15px;" id="gdmRefundedAmount">₱0.00</strong>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Lifecycle Management Panels -->
-            <div id="gdmActionSections">
-                <!-- Panel A: Service Earned (Check-in Complete) -->
-                <div id="gdmPanelServiceEarned" style="display: none; background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
-                    <div>
-                        <h4 style="font-size: 15px; font-weight: 700; color: #166534; margin: 0 0 4px;">Accommodation Service Delivered</h4>
-                        <p style="font-size: 13px; color: #15803d; margin: 0 0 10px;">The guest has checked in. This reclassifies the downpayment from liability (Account 2020) to earned Room Revenue (Account 4020).</p>
-                    </div>
-                    <form method="post" action="collections.php" style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;" data-confirm-message="Apply this guest downpayment to earned Room Revenue (Account 4020)?">
-                        <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                        <input type="hidden" name="action" value="gd_service_earned">
-                        <input type="hidden" name="deposit_id" id="gdmSeDepositId" value="">
-                        <input type="hidden" name="report_id" id="gdmSeReportId" value="">
-                        <div style="flex: 1; min-width: 200px;">
-                            <label style="font-size: 12px; font-weight: 600; color: #166534; display: block; margin-bottom: 3px;">Applicable Earned Amount (₱) *</label>
-                            <input type="number" step="0.01" min="0.01" name="earned_amount" id="gdmSeEarnedAmount" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #86efac; border-radius: 8px; font-size: 14px; font-weight: 700; color: #166534;">
-                        </div>
-                        <button type="submit" class="btn btn-primary" style="background: #166534; border-color: #166534; min-height: 42px; font-weight: 600; padding: 8px 18px;">
-                            ✓ Mark Service Delivered &amp; Earn Revenue
-                        </button>
-                    </form>
-                </div>
-
-                <!-- Panel B: Ordinary Cancellation (Default Non-Refundable Policy) -->
-                <div id="gdmPanelCancel" style="display: none; background: #fffbeb; border: 1.5px solid #fde047; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
-                    <h4 style="font-size: 15px; font-weight: 700; color: #854d0e; margin: 0 0 4px;">Ordinary Reservation Cancellation (Standard Non-Refundable Policy)</h4>
-                    <p style="font-size: 13px; color: #92400e; margin: 0 0 10px;">Under resort policy, ordinary guest cancellations are strictly non-refundable. Funds are retained on record and zero cash movement occurs.</p>
-                    <form method="post" action="collections.php" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;" data-confirm-message="Confirm cancellation of this reservation under standard non-refundable policy?">
-                        <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                        <input type="hidden" name="action" value="gd_cancel">
-                        <input type="hidden" name="deposit_id" id="gdmCancelDepositId" value="">
-                        <input type="hidden" name="report_id" id="gdmCancelReportId" value="">
-                        <input type="text" name="cancellation_reason" required placeholder="Reason for guest cancellation..." style="min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px; flex: 1; min-width: 260px;">
-                        <button type="submit" class="btn btn-secondary" style="min-height: 42px; color: #991b1b; border-color: #fca5a5; font-weight: 600;">Cancel Reservation (Retain Deposit)</button>
-                    </form>
-                </div>
-
-                <!-- Panel C: Request Emergency / Weather Refund Exception (Staff Submission) -->
-                <div id="gdmPanelRequestRefund" style="display: none; background: #eff6ff; border: 1.5px solid #bfdbfe; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
-                    <h4 style="font-size: 15px; font-weight: 700; color: #1e40af; margin: 0 0 4px;">Request Emergency / Weather Refund Exception</h4>
-                    <p style="font-size: 13px; color: #1e3a8a; margin: 0 0 12px;">Staff can submit a formal refund request for management review (e.g. Typhoon warning, Coast Guard sea travel bans, or medical emergency).</p>
-                    <form method="post" action="collections.php" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                        <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                        <input type="hidden" name="action" value="gd_request_refund">
-                        <input type="hidden" name="deposit_id" id="gdmReqDepositId" value="">
-                        <input type="hidden" name="report_id" id="gdmReqReportId" value="">
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Exception Category *</label>
-                            <select name="refund_category" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                                <option value="Severe Weather / Resort Closure">Severe Weather / Resort Closure</option>
-                                <option value="Safety Concerns">Safety Concerns</option>
-                                <option value="Resort-Initiated Cancellation">Resort-Initiated Cancellation</option>
-                                <option value="Medical or Family Emergency">Medical or Family Emergency</option>
-                                <option value="Other Approved Emergency">Other Approved Emergency</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Requested Refund Amount (₱) *</label>
-                            <input type="number" step="0.01" min="0.01" name="requested_amount" id="gdmReqAmountInput" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1;">
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Reason &amp; Circumstances *</label>
-                            <input type="text" name="refund_reason" required placeholder="Explain why an exception is requested (e.g. Typhoon Signal #2 port closure)..." style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1;">
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Supporting Notes / Advisory Bulletin (Optional)</label>
-                            <input type="text" name="supporting_notes" placeholder="PAGASA Bulletin #, Coast Guard Advisory, or Medical slip reference..." style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1; display: flex; justify-content: flex-end;">
-                            <button type="submit" class="btn btn-primary" style="min-height: 42px; font-weight: 600; padding: 8px 20px;">
-                                Submit Exception Request for Review
-                            </button>
-                        </div>
-                    </form>
-                </div>
-
-                <!-- Panel D: Manager / Admin Review & Approval -->
-                <div id="gdmPanelReviewRefund" style="display: none; background: #fdf4ff; border: 1.5px solid #f0abfc; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
-                    <h4 style="font-size: 15px; font-weight: 700; color: #86198f; margin: 0 0 4px;">Manager / Admin Exception Authorization</h4>
-                    <p style="font-size: 13px; color: #701a75; margin: 0 0 12px;">Review requested refund exception. <em>Important: Approval authorizes the payout on record; cash disbursement occurs in Step E below.</em></p>
-                    
-                    <div style="background: #fff; border: 1px solid #e9d5ff; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; font-size: 13px;">
-                        <div>Requested by: <strong id="gdmRevRequester">—</strong> on <span id="gdmRevRequestedAt">—</span></div>
-                        <div>Category: <strong id="gdmRevCategory">—</strong> &middot; Requested: <strong id="gdmRevAmount">₱0.00</strong></div>
-                        <div style="margin-top: 4px; color: #475569;">Reason: <span id="gdmRevReason">—</span></div>
-                    </div>
-
-                    <?php if (auth_user_can($pdo, 'Guest Deposits', 'approve_refund') || auth_user_can($pdo, 'Collections & Revenue', 'approve_refund')): ?>
-                    <form method="post" action="collections.php" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                        <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                        <input type="hidden" name="action" value="gd_review_refund">
-                        <input type="hidden" name="deposit_id" id="gdmRevDepositId" value="">
-                        <input type="hidden" name="report_id" id="gdmRevReportId" value="">
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Review Decision *</label>
-                            <select name="decision" id="gdmRevDecision" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                                <option value="Approve">✓ Approve Exception</option>
-                                <option value="Reject">✕ Reject Exception</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Approved Amount (₱) *</label>
-                            <input type="number" step="0.01" min="0.01" name="approved_amount" id="gdmRevApprovedAmount" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1;">
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Review Notes / Authorization Reason</label>
-                            <input type="text" name="review_notes" placeholder="Enter review justification or rejection details..." style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1; display: flex; justify-content: flex-end;">
-                            <button type="submit" class="btn btn-primary" style="background: #86198f; border-color: #86198f; min-height: 42px; font-weight: 600; padding: 8px 20px;">
-                                Save Review Decision
-                            </button>
-                        </div>
-                    </form>
-                    <?php else: ?>
-                    <p style="font-size: 13px; color: #64748b; font-style: italic; margin: 0;">⏳ Waiting for an authorized Manager or Admin to review and authorize this refund exception.</p>
-                    <?php endif; ?>
-                </div>
-
-                <!-- Panel E: Disburse Actual Cash / Bank Payout -->
-                <div id="gdmPanelDisbursePayout" style="display: none; background: #f8fafc; border: 1.5px solid #94a3b8; border-radius: 10px; padding: 16px 18px; margin-bottom: 16px;">
-                    <h4 style="font-size: 15px; font-weight: 700; color: #0f172a; margin: 0 0 4px;">Disburse Actual Refund Payout</h4>
-                    <p style="font-size: 13px; color: #475569; margin: 0 0 12px;">This registers the actual payment handed to or transferred to the guest. Automatically records Dr 2020 (Guest Deposits) / Cr Cash/Bank in the General Ledger.</p>
-                    
-                    <?php if (auth_user_can($pdo, 'Guest Deposits', 'record_payment')): ?>
-                    <form method="post" action="collections.php" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;" data-confirm-message="Disburse this refund payout and create the General Ledger payment entry?">
-                        <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                        <input type="hidden" name="action" value="gd_disburse_refund">
-                        <input type="hidden" name="deposit_id" id="gdmPayDepositId" value="">
-                        <input type="hidden" name="report_id" id="gdmPayReportId" value="">
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Payout Amount (₱) *</label>
-                            <input type="number" step="0.01" min="0.01" name="payout_amount" id="gdmPayAmount" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Payment Method *</label>
-                            <select name="payout_method" required style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                                <option value="Cash">Cash</option>
-                                <option value="GCash">GCash</option>
-                            </select>
-                        </div>
-
-                        <div>
-                            <label style="font-size: 13px; font-weight: 600; color: #334155; display: block; margin-bottom: 4px;">Reference # / Voucher</label>
-                            <input type="text" name="payout_reference" placeholder="Check/Ref # or Voucher..." style="width: 100%; min-height: 42px; padding: 8px 12px; border: 1.5px solid #cbd5e1; border-radius: 8px; font-size: 14px;">
-                        </div>
-
-                        <div style="grid-column: 1 / -1; display: flex; justify-content: flex-end;">
-                            <button type="submit" class="btn btn-primary" style="background: #0f172a; border-color: #0f172a; min-height: 42px; font-weight: 600; padding: 8px 20px;">
-                                ✓ Disburse Payout &amp; Post to General Ledger
-                            </button>
-                        </div>
-                    </form>
-                    <?php else: ?>
-                    <p style="font-size: 13px; color: #64748b; font-style: italic; margin: 0;">Manager or Administrator authorization required to record cash refund disbursement.</p>
-                    <?php endif; ?>
-                </div>
-
-                <!-- Audit Log Section -->
-                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; font-size: 12px; color: #64748b;">
-                    <strong style="color: #334155; display: block; margin-bottom: 6px;">Lifecycle Audit Trail:</strong>
-                    <div id="gdmAuditTrailDetails">No actions recorded yet.</div>
-                </div>
-            </div>
-        </div>
-
-        <div class="modal-footer" style="padding: 14px 24px; border-top: 1.5px solid #e2e8f0; display: flex; justify-content: flex-end;">
-            <button type="button" class="btn btn-secondary" data-close-modal style="min-height: 42px; font-weight: 600; padding: 8px 20px;">Close</button>
-        </div>
-    </div>
-</div>
 
 <div class="modal shift-confirmation-modal" id="actionConfirmationModal" role="alertdialog" aria-modal="true"
     aria-labelledby="actionConfirmationTitle" aria-describedby="actionConfirmationMessage" aria-hidden="true">
@@ -4653,7 +4254,6 @@ if ($isRevenueChartsPartial) {
                 <h2 id="actionConfirmationTitle">Confirm Action</h2>
                 <p>Please review this action before continuing.</p>
             </div>
-            <button type="button" class="modal-close" data-action-confirm-cancel aria-label="Cancel">×</button>
         </div>
         <div class="modal-body">
             <p id="actionConfirmationMessage"></p>

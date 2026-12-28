@@ -892,53 +892,89 @@ foreach ($balances as $row) {
 foreach ($rawTotals as &$sum) $sum = round($sum, 2);
 unset($sum);
 
-// 1. REVENUE (Exact client-specified sequence and approved remarks)
-$revenueStructure = [
-    ['key' => 'food',         'code' => '4000', 'name' => 'Food',         'remark' => ''],
-    ['key' => 'beverage',     'code' => '4010', 'name' => 'Beverage',     'remark' => 'Includes corkage'],
-    ['key' => 'room_service', 'code' => '4030', 'name' => 'Room Service', 'remark' => 'Includes Rental Pool Bar'],
-    ['key' => 'pool_fb',      'code' => '4040', 'name' => 'Pool F&B',      'remark' => 'Includes pool towels'],
-    ['key' => 'souvenir',     'code' => '4050', 'name' => 'Souvenir',     'remark' => ''],
-    ['key' => 'room',         'code' => '4020', 'name' => 'Room',         'remark' => ''],
-    ['key' => 'cafe',         'code' => '4060', 'name' => 'Café',         'remark' => ''],
-    ['key' => 'entrance',     'code' => '4070', 'name' => 'Entrance',     'remark' => 'Includes Pool + Lunch Package'],
-    ['key' => 'transpo',      'code' => '4080', 'name' => 'Transpo',      'remark' => ''],
-    ['key' => 'tour',         'code' => '4090', 'name' => 'Tour',         'remark' => ''],
-    ['key' => 'event',        'code' => '4100', 'name' => 'Event',        'remark' => ''],
-    ['key' => 'others',       'code' => '4190', 'name' => 'Others',       'remark' => ''],
-];
+// 1. REVENUE
+// Show operational collection categories from the same saved source rows used by
+// the dashboard, then reconcile the category rows to posted/provisional GL totals.
+$revenueCategoryBaseSql = "CASE WHEN cri.id IS NULL THEN TRIM(c.revenue_category) ELSE TRIM(cri.category) END";
+$revenueCategoryDisplaySql = "CASE
+    WHEN {$revenueCategoryBaseSql} = 'Others'
+         AND COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')) IS NOT NULL
+    THEN CONCAT('Others: ', COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')))
+    ELSE {$revenueCategoryBaseSql}
+END";
+$revenueCategoryAmountSql = 'CASE WHEN cri.id IS NULL THEN c.amount ELSE cri.amount END';
+$revenueCategoryRowsQuery = $pdo->prepare("SELECT
+        {$revenueCategoryDisplaySql} AS category,
+        COALESCE(SUM({$revenueCategoryAmountSql}), 0) AS value
+    FROM collections c
+    LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
+    WHERE c.status = 'Posted'
+        AND c.transaction_date BETWEEN ? AND ?
+        AND LOWER(TRIM({$revenueCategoryBaseSql})) <> 'guest deposit'
+        AND NOT (LOWER(TRIM({$revenueCategoryBaseSql})) = 'room' AND LOWER(TRIM(COALESCE(c.room_transaction_type, ''))) = 'guest deposit')
+    GROUP BY {$revenueCategoryDisplaySql}
+    ORDER BY category");
+$revenueCategoryRowsQuery->execute([$fromFR, $toFR]);
+$revenueSourceTotals = [];
+$revenueSourceTotal = 0.0;
+foreach ($revenueCategoryRowsQuery->fetchAll(PDO::FETCH_ASSOC) as $sourceCategoryRow) {
+    $category = trim((string)$sourceCategoryRow['category']);
+    if ($category === '') continue;
+    $value = round((float)$sourceCategoryRow['value'], 2);
+    $revenueSourceTotals[$category] = $value;
+    $revenueSourceTotal += $value;
+}
+$revenueSourceTotal = round($revenueSourceTotal, 2);
 
+$revenueAccountByCategory = [];
+$revenueMappings = $pdo->query("SELECT m.transaction_category, coa.account_code
+    FROM accounting_category_mappings m
+    JOIN chart_of_accounts coa ON coa.id = m.account_id AND coa.is_active = 1
+    WHERE m.module_name = 'Collections' AND m.account_role = 'REVENUE' AND m.is_active = 1")->fetchAll(PDO::FETCH_ASSOC);
+foreach ($revenueMappings as $mapping) {
+    $revenueAccountByCategory[trim((string)$mapping['transaction_category'])] = (string)$mapping['account_code'];
+}
+$specialRevenueMappingCategories = [
+    'Pool Towel' => 'Pool F&B',
+    'Corkage' => 'Beverage',
+    'Rental Pool Bar' => 'Pool F&B',
+    'Pool + Lunch Package' => 'Entrance',
+];
+$standardRevenueCategories = ['Food', 'Beverage', 'Room Service', 'Pool F&B', 'Souvenir', 'Room', 'Cafe', 'Entrance', 'Transpo', 'Tour', 'Event', 'Others'];
 $revenueRows = [];
-$totalRevenue = 0.0;
-$mappedRevCodes = [];
-foreach ($revenueStructure as $item) {
-    $code = $item['code'];
-    $val = isset($balancesByCode[$code]) ? (float)$balancesByCode[$code]['value'] : 0.0;
+$includedRevenueCategories = [];
+foreach ($standardRevenueCategories as $category) {
+    $mappingCategory = $specialRevenueMappingCategories[$category] ?? $category;
     $revenueRows[] = [
-        'code'   => $code,
-        'name'   => $item['name'],
-        'remark' => $item['remark'],
-        'value'  => $val,
+        'code' => $revenueAccountByCategory[$mappingCategory] ?? '',
+        'name' => $category,
+        'remark' => '',
+        'value' => (float)($revenueSourceTotals[$category] ?? 0.0),
     ];
-    $totalRevenue += $val;
-    $mappedRevCodes[] = $code;
+    $includedRevenueCategories[$category] = true;
 }
-foreach ($balances as $b) {
-    if ($b['report_group'] === 'Revenue' && !in_array($b['account_code'], $mappedRevCodes, true)) {
-        $val = (float)$b['value'];
-        if ($val != 0.0) {
-            foreach ($revenueRows as &$r) {
-                if ($r['code'] === '4190') {
-                    $r['value'] += $val;
-                    $totalRevenue += $val;
-                    break;
-                }
-            }
-            unset($r);
-        }
-    }
+foreach ($revenueSourceTotals as $category => $value) {
+    if (isset($includedRevenueCategories[$category])) continue;
+    $mappingCategory = $specialRevenueMappingCategories[$category] ?? $category;
+    $baseCategory = str_starts_with($category, 'Others: ') ? 'Others' : $mappingCategory;
+    $revenueRows[] = [
+        'code' => $revenueAccountByCategory[$baseCategory] ?? ($revenueAccountByCategory[$mappingCategory] ?? ''),
+        'name' => $category,
+        'remark' => '',
+        'value' => (float)$value,
+    ];
 }
-$totalRevenue = round($totalRevenue, 2);
+$totalRevenue = (float)$rawTotals['Revenue'];
+$unallocatedRevenue = round($totalRevenue - $revenueSourceTotal, 2);
+if (abs($unallocatedRevenue) >= 0.005) {
+    $revenueRows[] = [
+        'code' => '',
+        'name' => 'Other posted revenue',
+        'remark' => 'Revenue not tied to an operational collection category',
+        'value' => $unallocatedRevenue,
+    ];
+}
+$totalRevenue = round(array_sum(array_column($revenueRows, 'value')), 2);
 
 // 2. COST OF SERVICES
 $cosStructure = [
@@ -1142,7 +1178,7 @@ if ($cashAccountIds !== []) {
         GROUP BY COALESCE(NULLIF(je.source_table,''),'manual')
     ");
     $periodQuery->execute(array_merge([$fromFR, $toFR], $cashAccountIds));
-    $operatingSources = ['collections','guest_deposits','expenses','supplier_invoices','supplier_payments','stock_receipts'];
+    $operatingSources = ['collections','guest_deposits','expenses','supplier_invoices','stock_receipts'];
     foreach ($periodQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $movement = round((float)$row['net_cash'], 2);
         if (in_array((string)$row['source_table'], $operatingSources, true)) {
@@ -1312,23 +1348,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 <p class="page-description">General ledger traceability, chart of accounts, and financial statements based on posted accounting activity.</p>
             </div>
             <div class="header-actions" id="accountingHeaderActions">
-                <?php if ($canExportGL || $canExportCOA || $canExportReports || $canViewGL || $canViewCOA || $canViewReports): ?>
-                    <div class="report-export-menu-wrap accounting-export-menu-wrap">
-                        <button type="button" class="report-export-toggle" id="accountingExportToggle" aria-label="Export accounting report" aria-haspopup="menu" aria-controls="accountingExportMenu" aria-expanded="false">
-                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
-                                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
-                            </svg>
-                        </button>
-                        <div class="report-export-menu" id="accountingExportMenu" role="menu" aria-label="Accounting report export options" hidden>
-                            <?php if ($canViewGL || $canViewCOA || $canViewReports): ?>
-                                <button type="button" id="btnGlPrint" role="menuitem">Download PDF</button>
-                            <?php endif; ?>
-                            <?php if ($canExportGL || $canExportCOA || $canExportReports): ?>
-                                <a id="exportCsvBtn" role="menuitem" href="?export=gl_csv" <?= (($currentTab === 'general-ledger' && !$canExportGL) || ($currentTab === 'chart-of-accounts' && !$canExportCOA) || ($currentTab === 'financial-reports' && !$canExportReports)) ? 'hidden' : '' ?>>Export CSV</a>
-                            <?php endif; ?>
-                        </div>
-                    </div>
-                <?php endif; ?>
                 <?php if ($canAddCOA): ?>
                     <button type="button" class="btn btn-primary" id="openAddAccountBtn" style="display: none;">+ Add Account</button>
                 <?php endif; ?>
@@ -1502,36 +1521,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </details>
             <?php endif; ?>
 
-            <!-- General Ledger Filter Section -->
-            <section class="accounting-filter">
-                <form method="get" class="accounting-filter-form gl-filter-form" id="glFilters">
-                    <input type="hidden" name="tab" value="general-ledger">
-                    <label>
-                        Month
-                        <select name="gl_month">
-                            <option value="">All months</option>
-                            <?php for ($monthNumber = 1; $monthNumber <= 12; $monthNumber++): $monthOption = sprintf('%02d', $monthNumber); ?>
-                                <option value="<?= $monthOption ?>" <?= $glMonth === $monthOption ? 'selected' : '' ?>><?= date('F', mktime(0, 0, 0, $monthNumber, 1)) ?></option>
-                            <?php endfor; ?>
-                        </select>
-                    </label>
-                    <label>
-                        Year
-                        <input type="number" name="gl_year" min="1000" max="9999" step="1" inputmode="numeric" value="<?= gl_h($glYear) ?>" placeholder="All years">
-                    </label>
-                    <label class="accounting-search">
-                        Search
-                        <input type="search" name="search" value="<?= gl_h($search) ?>" placeholder="Search entry #, description, source...">
-                    </label>
-                    <div class="accounting-filter-actions">
-                        <?php if ($perPageChoiceGL !== '25'): ?>
-                            <input type="hidden" name="per_page" value="<?= gl_h($perPageChoiceGL) ?>">
-                        <?php endif; ?>
-                        <a class="btn btn-secondary" href="general_ledger.php?tab=general-ledger">Reset</a>
-                    </div>
-                </form>
-            </section>
-
             <!-- Journal Entries Table -->
             <section class="panel" id="journal-entries-section" style="scroll-margin-top: 80px;">
                 <div class="panel-header">
@@ -1540,6 +1529,48 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <p class="panel-subtitle">Drafts are kept for operational verification and excluded from financial reports until posted.</p>
                     </div>
                 </div>
+
+                <section class="accounting-filter">
+                    <form method="get" class="accounting-filter-form gl-filter-form" id="glFilters">
+                        <input type="hidden" name="tab" value="general-ledger">
+                        <label>
+                            Month
+                            <select name="gl_month">
+                                <option value="">All months</option>
+                                <?php for ($monthNumber = 1; $monthNumber <= 12; $monthNumber++): $monthOption = sprintf('%02d', $monthNumber); ?>
+                                    <option value="<?= $monthOption ?>" <?= $glMonth === $monthOption ? 'selected' : '' ?>><?= date('F', mktime(0, 0, 0, $monthNumber, 1)) ?></option>
+                                <?php endfor; ?>
+                            </select>
+                        </label>
+                        <label>
+                            Year
+                            <input type="number" name="gl_year" min="1000" max="9999" step="1" inputmode="numeric" value="<?= gl_h($glYear) ?>" placeholder="All years">
+                        </label>
+                        <label class="accounting-search">
+                            Search
+                            <input type="search" name="search" value="<?= gl_h($search) ?>" placeholder="Search entry #, description, source...">
+                        </label>
+                        <div class="accounting-filter-actions">
+                            <?php if ($perPageChoiceGL !== '25'): ?>
+                                <input type="hidden" name="per_page" value="<?= gl_h($perPageChoiceGL) ?>">
+                            <?php endif; ?>
+                            <a class="btn btn-clear-filters" href="general_ledger.php?tab=general-ledger">Clear filters</a>
+                            <div class="accounting-export-slot" id="accountingExportSlot-general-ledger">
+                                <?php if ($canExportGL || $canExportCOA || $canExportReports || $canViewGL || $canViewCOA || $canViewReports): ?>
+                                    <div class="report-export-menu-wrap accounting-export-menu-wrap">
+                                        <button type="button" class="report-export-toggle" id="accountingExportToggle" aria-label="Export accounting report" aria-haspopup="menu" aria-controls="accountingExportMenu" aria-expanded="false">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" /></svg>
+                                        </button>
+                                        <div class="report-export-menu" id="accountingExportMenu" role="menu" aria-label="Accounting report export options" hidden>
+                                            <?php if ($canViewGL || $canViewCOA || $canViewReports): ?><button type="button" id="btnGlPrint" role="menuitem">Download PDF</button><?php endif; ?>
+                                            <?php if ($canExportGL || $canExportCOA || $canExportReports): ?><a id="exportCsvBtn" role="menuitem" href="?export=gl_csv" <?= (($currentTab === 'general-ledger' && !$canExportGL) || ($currentTab === 'chart-of-accounts' && !$canExportCOA) || ($currentTab === 'financial-reports' && !$canExportReports)) ? 'hidden' : '' ?>>Export CSV</a><?php endif; ?>
+                                        </div>
+                                    </div>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </form>
+                </section>
 
                 <div class="table-wrap">
                     <table class="data-table">
@@ -1714,66 +1745,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <!-- PANE 2: CHART OF ACCOUNTS                                      -->
         <!-- ============================================================== -->
         <div id="pane-chart-of-accounts" class="accounting-pane <?= $currentTab === 'chart-of-accounts' ? 'active' : '' ?>">
-            <!-- Chart of Accounts Filters -->
-            <section class="accounting-filter">
-                <form method="get" class="accounting-filter-form">
-                    <input type="hidden" name="tab" value="chart-of-accounts">
-                    <input type="hidden" name="page" value="1">
-                    <label class="accounting-search">
-                        Search
-                        <input type="search" name="coa_search" value="<?= gl_h($searchCOA) ?>" placeholder="Search account code or name...">
-                    </label>
-                    <label>
-                        Account type
-                        <select name="coa_type">
-                            <option value="">All types</option>
-                            <?php foreach ($types as $t): ?>
-                                <option <?= $typeCOA === $t ? 'selected' : '' ?>><?= gl_h($t) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </label>
-                    <label>
-                        Report group
-                        <select name="coa_group">
-                            <option value="">All groups</option>
-                            <?php foreach ($groups as $g): ?>
-                                <option <?= $groupCOA === $g ? 'selected' : '' ?>><?= gl_h($g) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </label>
-                    <label>
-                        Status
-                        <select name="coa_active">
-                            <option value="">All Status</option>
-                            <option value="active" <?= $activeCOA === 'active' ? 'selected' : '' ?>>Active</option>
-                            <option value="inactive" <?= $activeCOA === 'inactive' ? 'selected' : '' ?>>Inactive</option>
-                        </select>
-                    </label>
-                    <div class="accounting-filter-actions">
-                        <button class="btn btn-primary" type="submit">Apply filters</button>
-                        <a href="general_ledger.php?tab=chart-of-accounts" class="btn btn-secondary">Reset</a>
-                    </div>
-                </form>
-            </section>
-
-            <div class="coa-account-type-tabs" role="tablist" aria-label="Filter accounts by type">
-                <?php
-                    $coaTabParams = $_GET;
-                    unset($coaTabParams['export'], $coaTabParams['page']);
-                    $coaTabParams['tab'] = 'chart-of-accounts';
-                    $coaTabs = array_combine($types, $types);
-                    foreach ($coaTabs as $coaTabValue => $coaTabLabel):
-                        $tabParams = $coaTabParams;
-                        $tabParams['coa_type'] = $coaTabValue;
-                        $tabUrl = 'general_ledger.php?' . http_build_query($tabParams) . '#coa-table-section';
-                        $tabCount = $coaTabCounts[$coaTabValue] ?? 0;
-                ?>
-                    <a href="<?= gl_h($tabUrl) ?>" class="coa-account-type-tab <?= $typeCOA === $coaTabValue ? 'active' : '' ?>" role="tab" aria-selected="<?= $typeCOA === $coaTabValue ? 'true' : 'false' ?>">
-                        <?= gl_h($coaTabLabel) ?><span class="coa-tab-badge"><?= number_format($tabCount) ?></span>
-                    </a>
-                <?php endforeach; ?>
-            </div>
-
             <!-- Chart of Accounts Data Table -->
             <section class="panel" id="coa-table-section" style="scroll-margin-top: 80px;">
                 <div class="panel-header">
@@ -1784,6 +1755,66 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <?php if ($canAddCOA): ?>
                         <button type="button" class="btn btn-primary" onclick="document.getElementById('openAddAccountBtn').click();">+ Add Account</button>
                     <?php endif; ?>
+                </div>
+
+                <section class="accounting-filter">
+                    <form method="get" class="accounting-filter-form coa-filter-form">
+                        <input type="hidden" name="tab" value="chart-of-accounts">
+                        <input type="hidden" name="page" value="1">
+                        <label class="accounting-search">
+                            Search
+                            <input type="search" name="coa_search" value="<?= gl_h($searchCOA) ?>" placeholder="Search account code or name...">
+                        </label>
+                        <label>
+                            Account type
+                            <select name="coa_type">
+                                <option value="">All types</option>
+                                <?php foreach ($types as $t): ?>
+                                    <option <?= $typeCOA === $t ? 'selected' : '' ?>><?= gl_h($t) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <label>
+                            Report group
+                            <select name="coa_group">
+                                <option value="">All groups</option>
+                                <?php foreach ($groups as $g): ?>
+                                    <option <?= $groupCOA === $g ? 'selected' : '' ?>><?= gl_h($g) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </label>
+                        <label>
+                            Status
+                            <select name="coa_active">
+                                <option value="">All Status</option>
+                                <option value="active" <?= $activeCOA === 'active' ? 'selected' : '' ?>>Active</option>
+                                <option value="inactive" <?= $activeCOA === 'inactive' ? 'selected' : '' ?>>Inactive</option>
+                            </select>
+                        </label>
+                        <div class="accounting-filter-actions">
+                            <button class="btn btn-primary" type="submit">Apply filters</button>
+                            <a href="general_ledger.php?tab=chart-of-accounts" class="btn btn-clear-filters">Clear filters</a>
+                            <div class="accounting-export-slot" id="accountingExportSlot-chart-of-accounts"></div>
+                        </div>
+                    </form>
+                </section>
+
+                <div class="coa-account-type-tabs" role="tablist" aria-label="Filter accounts by type">
+                    <?php
+                        $coaTabParams = $_GET;
+                        unset($coaTabParams['export'], $coaTabParams['page']);
+                        $coaTabParams['tab'] = 'chart-of-accounts';
+                        $coaTabs = array_combine($types, $types);
+                        foreach ($coaTabs as $coaTabValue => $coaTabLabel):
+                            $tabParams = $coaTabParams;
+                            $tabParams['coa_type'] = $coaTabValue;
+                            $tabUrl = 'general_ledger.php?' . http_build_query($tabParams) . '#coa-table-section';
+                            $tabCount = $coaTabCounts[$coaTabValue] ?? 0;
+                    ?>
+                        <a href="<?= gl_h($tabUrl) ?>" class="coa-account-type-tab <?= $typeCOA === $coaTabValue ? 'active' : '' ?>" role="tab" aria-selected="<?= $typeCOA === $coaTabValue ? 'true' : 'false' ?>">
+                            <?= gl_h($coaTabLabel) ?><span class="coa-tab-badge"><?= number_format($tabCount) ?></span>
+                        </a>
+                    <?php endforeach; ?>
                 </div>
 
                 <div class="table-wrap">
@@ -1909,6 +1940,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     </label>
                     <div class="accounting-filter-actions">
                         <button class="btn btn-primary" type="submit">Generate Statement</button>
+                        <div class="accounting-export-slot" id="accountingExportSlot-financial-reports"></div>
                     </div>
                 </form>
             </section>
@@ -2244,7 +2276,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         </div>
                         <span class="status-pill status-posted">Posted entries only</span>
                     </div>
-                    <p class="muted-text" style="margin: 0 0 12px;">Cash and cash equivalents are identified from active asset accounts with 10xx account codes. Receipt, supplier-payment, expense, collection, and guest-deposit entries are classified as operating activity; other posted sources are shown separately.</p>
+                    <p class="muted-text" style="margin: 0 0 12px;">Cash and cash equivalents are identified from active asset accounts with 10xx account codes. Receipt, supplier invoice and receipt, expense, collection, and guest-deposit entries are classified as operating activity; other posted sources are shown separately.</p>
                     <div class="table-wrap">
                         <table class="data-table">
                             <thead><tr><th>Cash Flow</th><th class="numeric">Amount</th></tr></thead>
@@ -2705,6 +2737,13 @@ window.accountingReportConfig = {
     const glFilterForm = document.getElementById('glFilters');
     let selectedTab = <?= json_encode($currentTab) ?>;
 
+    function placeAccountingExportMenu(targetTab) {
+        const slot = document.getElementById('accountingExportSlot-' + targetTab);
+        if (accountingExportWrap && slot && accountingExportWrap.parentElement !== slot) {
+            slot.appendChild(accountingExportWrap);
+        }
+    }
+
     function updateFinancialReportExport() {
         if (!exportCsvBtn || !reportFilterForm) return;
         const params = new URLSearchParams(new FormData(reportFilterForm));
@@ -2714,6 +2753,7 @@ window.accountingReportConfig = {
     }
 
     function updateAccountingExports(targetTab) {
+        placeAccountingExportMenu(targetTab);
         const permissions = window.accountingReportConfig?.permissions || {};
         const exportKey = targetTab === 'chart-of-accounts' ? 'exportCoa' :
                          (targetTab === 'financial-reports' ? 'exportReports' : 'exportGl');

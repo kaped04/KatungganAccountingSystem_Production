@@ -7,7 +7,7 @@ The production connection deliberately rejects any other database name.
 
 Import [`katunggan_accounting_production.sql`](./katunggan_accounting_production.sql)
 into a new, empty MariaDB database. The export creates the database if needed,
-creates the 28 application tables and their indexes/foreign keys, and seeds
+creates the 29 application tables and their indexes/foreign keys, and seeds
 reference data (roles, permissions, chart of accounts, mappings, and settings).
 It does not create user accounts or operational transactions.
 
@@ -71,7 +71,7 @@ adds the initial Tub Collections category and maps it to the existing Other
 Revenue account (4190); it does not add a chart account or change posted entries.
 Existing installations that already applied migration 039 should also apply
 `migrations/042_normalize_tub_revenue_category.sql` to normalize the legacy
-“Tub in Tub” spelling in Collection mappings and source records to “Tub”.
+â€œTub in Tubâ€ spelling in Collection mappings and source records to â€œTubâ€.
 [`migrations/040_shift_report_category_control_numbers.sql`](./migrations/040_shift_report_category_control_numbers.sql)
 adds per-category control numbers and report links to revenue items, backfilling
 existing values from parent collection records.
@@ -80,6 +80,15 @@ adds a manually entered control number to each new revenue-category row. It
 backfills only the category row's transaction date from its existing parent
 collection; historical category control numbers remain NULL and continue to
 display the parent collection control number.
+
+[`migrations/043_remove_supplier_payment_short_close_guest_refund.sql`](./migrations/043_remove_supplier_payment_short_close_guest_refund.sql)
+archives supplier payment, short-close metadata, and guest refund fields in the
+audit log before removing those feature-specific structures and permissions.
+Receipt payment fields remain part of the receiving workflow.
+[`migrations/044_persistent_login_rate_limits.sql`](./migrations/044_persistent_login_rate_limits.sql)
+adds hashed, server-side login throttle state for unknown usernames and source
+IP addresses. Apply it to existing installations before deploying the updated
+login page.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

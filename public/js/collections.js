@@ -3616,42 +3616,26 @@ window.openDepositDetailsModal = function (dep, reportId) {
 
   function formatPeso(val) {
     const num = parseFloat(val) || 0;
-    return (
-      "₱" +
-      num.toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })
-    );
+    return "?" + num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   const depId = dep.id || "";
-  const depNum = dep.deposit_number || "";
   const amtReceived = parseFloat(dep.amount_received) || 0;
-  const amtRefunded = parseFloat(dep.refund_actual_amount) || 0;
-  const amtRetained =
-    parseFloat(dep.retained_amount) || amtReceived - amtRefunded;
-
-  const numEl = document.getElementById("gdmDepositNumber");
-  if (numEl) numEl.textContent = depNum || "#" + depId;
-  const guestEl = document.getElementById("gdmGuestName");
-  if (guestEl) guestEl.textContent = dep.guest_name || "Resort Guest";
-  const refEl = document.getElementById("gdmBookingRef");
-  if (refEl) refEl.textContent = dep.booking_reference || "—";
-  const accEl = document.getElementById("gdmAccommodation");
-  if (accEl) accEl.textContent = dep.accommodation_details || "—";
-  const datesEl = document.getElementById("gdmDates");
-  if (datesEl)
-    datesEl.textContent =
-      (dep.check_in_date || "—") + " to " + (dep.check_out_date || "—");
   const resTotal = parseFloat(dep.reservation_total) || amtReceived;
-  const resTotEl = document.getElementById("gdmReservationTotal");
-  if (resTotEl) resTotEl.textContent = formatPeso(resTotal);
-  const amtRecEl = document.getElementById("gdmAmountReceived");
-  if (amtRecEl) amtRecEl.textContent = formatPeso(amtReceived);
-  const remBalEl = document.getElementById("gdmRemainingBalance");
-  const remainingBalance = Math.max(0, resTotal - amtReceived);
-  if (remBalEl) remBalEl.textContent = formatPeso(remainingBalance);
+  const setText = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+
+  setText("gdmDepositNumber", dep.deposit_number || "#" + depId);
+  setText("gdmGuestName", dep.guest_name || "Resort Guest");
+  setText("gdmBookingRef", dep.booking_reference || "?");
+  setText("gdmAccommodation", dep.accommodation_details || "?");
+  setText("gdmDates", (dep.check_in_date || "?") + " to " + (dep.check_out_date || "?"));
+  setText("gdmReservationTotal", formatPeso(resTotal));
+  setText("gdmAmountReceived", formatPeso(amtReceived));
+  setText("gdmRemainingBalance", formatPeso(Math.max(0, resTotal - amtReceived)));
+  setText("gdmPaymentMethod", dep.payment_method || "Cash");
 
   const payStatusBadge = document.getElementById("gdmPaymentStatusBadge");
   if (payStatusBadge) {
@@ -3666,227 +3650,48 @@ window.openDepositDetailsModal = function (dep, reportId) {
       payStatusBadge.style.background = "#fef3c7";
       payStatusBadge.style.color = "#92400e";
       payStatusBadge.style.borderColor = "#fde68a";
-    } else if (resTotal > 0 && amtReceived >= resTotal) {
+    } else {
       payStatusBadge.textContent = "Fully Paid";
       payStatusBadge.style.background = "#dcfce7";
       payStatusBadge.style.color = "#166534";
       payStatusBadge.style.borderColor = "#86efac";
-    } else {
-      payStatusBadge.textContent = "Active Deposit";
-      payStatusBadge.style.background = "#eff6ff";
-      payStatusBadge.style.color = "#1d4ed8";
-      payStatusBadge.style.borderColor = "#bfdbfe";
     }
   }
 
-  const seEarnedInput = document.getElementById("gdmSeEarnedAmount");
-  const maxEarnable = Math.max(0, amtReceived - amtRefunded);
-  if (seEarnedInput) {
-    seEarnedInput.max = maxEarnable;
-    seEarnedInput.value = maxEarnable > 0 ? maxEarnable.toFixed(2) : "0.00";
+  const earnedInput = document.getElementById("gdmSeEarnedAmount");
+  if (earnedInput) {
+    earnedInput.max = amtReceived;
+    earnedInput.value = amtReceived > 0 ? amtReceived.toFixed(2) : "0.00";
   }
-
-  const pmEl = document.getElementById("gdmPaymentMethod");
-  if (pmEl) pmEl.textContent = dep.payment_method || "Cash";
-  const refAmtEl = document.getElementById("gdmRefundedAmount");
-  if (refAmtEl) refAmtEl.textContent = formatPeso(amtRefunded);
-
-  // Badges
   const statusBadge = document.getElementById("gdmStatusBadge");
   if (statusBadge) {
     statusBadge.textContent = dep.status || "Active Deposit";
-    statusBadge.className =
-      "status-pill " +
-      (dep.status === "Service Earned"
-        ? "status-report-checked"
-        : dep.status === "Cancelled"
-          ? "status-cancelled"
-          : dep.status === "Refunded"
-            ? "status-cancelled"
-            : "status-report-cash-received");
+    statusBadge.className = "status-pill " + (dep.status === "Service Earned" ? "status-report-checked" : dep.status === "Cancelled" ? "status-cancelled" : "status-report-cash-received");
   }
 
-  const refundBadge = document.getElementById("gdmRefundBadge");
-  if (refundBadge) {
-    if (dep.refund_status && dep.refund_status !== "No Refund Requested") {
-      refundBadge.style.display = "inline-block";
-      refundBadge.textContent = dep.refund_status;
-      refundBadge.className =
-        "status-pill " +
-        (dep.refund_status === "Approved"
-          ? "status-report-checked"
-          : dep.refund_status === "Pending Review"
-            ? "status-report-submitted"
-            : dep.refund_status === "Rejected"
-              ? "status-cancelled"
-              : "status-report-open");
-    } else {
-      refundBadge.style.display = "none";
-    }
-  }
-
-  // Set hidden inputs across forms
-  [
-    "gdmSeDepositId",
-    "gdmCancelDepositId",
-    "gdmReqDepositId",
-    "gdmRevDepositId",
-    "gdmPayDepositId",
-  ].forEach(function (id) {
+  ["gdmSeDepositId", "gdmCancelDepositId"].forEach(function (id) {
     const el = document.getElementById(id);
     if (el) el.value = depId;
   });
-  [
-    "gdmSeReportId",
-    "gdmCancelReportId",
-    "gdmReqReportId",
-    "gdmRevReportId",
-    "gdmPayReportId",
-  ].forEach(function (id) {
+  ["gdmSeReportId", "gdmCancelReportId"].forEach(function (id) {
     const el = document.getElementById(id);
     if (el) el.value = reportId || "";
   });
 
-  // Panels
-  const panelSE = document.getElementById("gdmPanelServiceEarned");
-  const panelCancel = document.getElementById("gdmPanelCancel");
-  const panelReq = document.getElementById("gdmPanelRequestRefund");
-  const panelRev = document.getElementById("gdmPanelReviewRefund");
-  const panelPay = document.getElementById("gdmPanelDisbursePayout");
-
-  const maxRefundable = amtReceived - amtRefunded;
-  const reqAmountInput = document.getElementById("gdmReqAmountInput");
-  if (reqAmountInput) {
-    reqAmountInput.max = maxRefundable;
-    reqAmountInput.value =
-      maxRefundable > 0 ? maxRefundable.toFixed(2) : "0.00";
-  }
-
   const isActive = dep.status === "Active Deposit";
-  const isPendingReview = dep.refund_status === "Pending Review";
-  const isApproved = dep.refund_status === "Approved";
-  const isPartiallyRefunded =
-    dep.refund_status === "Partially Refunded" &&
-    parseFloat(dep.refund_approved_amount) > amtRefunded;
+  const servicePanel = document.getElementById("gdmPanelServiceEarned");
+  const cancelPanel = document.getElementById("gdmPanelCancel");
+  if (servicePanel) servicePanel.style.display = isActive ? "block" : "none";
+  if (cancelPanel) cancelPanel.style.display = isActive ? "block" : "none";
 
-  if (panelSE)
-    panelSE.style.display =
-      isActive && !isPendingReview && !isApproved ? "block" : "none";
-  if (panelCancel)
-    panelCancel.style.display =
-      isActive && !isPendingReview && !isApproved ? "block" : "none";
-  if (panelReq)
-    panelReq.style.display =
-      isActive &&
-      (!dep.refund_status ||
-        dep.refund_status === "No Refund Requested" ||
-        dep.refund_status === "Rejected")
-        ? "block"
-        : "none";
-
-  if (panelRev) {
-    panelRev.style.display = isPendingReview ? "block" : "none";
-    if (isPendingReview) {
-      document.getElementById("gdmRevRequester").textContent =
-        dep.refund_requested_by || "Staff";
-      document.getElementById("gdmRevRequestedAt").textContent =
-        dep.refund_requested_at || "—";
-      document.getElementById("gdmRevCategory").textContent =
-        dep.refund_exception_category || "Exception";
-      document.getElementById("gdmRevAmount").textContent = formatPeso(
-        dep.refund_requested_amount || 0,
-      );
-      document.getElementById("gdmRevReason").textContent =
-        dep.refund_reason || "—";
-      const revAppInput = document.getElementById("gdmRevApprovedAmount");
-      if (revAppInput) {
-        revAppInput.max = maxRefundable;
-        revAppInput.value = (
-          parseFloat(dep.refund_requested_amount) || maxRefundable
-        ).toFixed(2);
-      }
-    }
-  }
-
-  if (panelPay) {
-    panelPay.style.display =
-      isApproved || isPartiallyRefunded ? "block" : "none";
-    if (isApproved || isPartiallyRefunded) {
-      const approvedAmt = parseFloat(dep.refund_approved_amount) || 0;
-      const remainingToDisburse = approvedAmt - amtRefunded;
-      const payAmtInput = document.getElementById("gdmPayAmount");
-      if (payAmtInput) {
-        payAmtInput.max = remainingToDisburse;
-        payAmtInput.value =
-          remainingToDisburse > 0 ? remainingToDisburse.toFixed(2) : "0.00";
-      }
-    }
-  }
-
-  // Audit Trail
   const auditDiv = document.getElementById("gdmAuditTrailDetails");
   if (auditDiv) {
     const trail = [];
-    if (dep.created_at)
-      trail.push(
-        "• Deposit recorded on " +
-          dep.created_at +
-          (dep.recorded_by ? " by " + dep.recorded_by : ""),
-      );
-    if (dep.service_earned_date)
-      trail.push(
-        "• Accommodation service delivered & applied to Room Revenue on " +
-          dep.service_earned_date +
-          (dep.service_earned_by ? " by " + dep.service_earned_by : ""),
-      );
-    if (dep.cancellation_date)
-      trail.push(
-        "• Reservation cancelled on " +
-          dep.cancellation_date +
-          (dep.cancelled_by ? " by " + dep.cancelled_by : "") +
-          (dep.cancellation_reason ? " (" + dep.cancellation_reason + ")" : ""),
-      );
-    if (dep.refund_requested_at)
-      trail.push(
-        "• Refund exception requested for " +
-          formatPeso(dep.refund_requested_amount) +
-          " on " +
-          dep.refund_requested_at +
-          (dep.refund_requested_by ? " by " + dep.refund_requested_by : ""),
-      );
-    if (dep.refund_reviewed_at)
-      trail.push(
-        "• Refund request " +
-          (dep.refund_status === "Rejected"
-            ? "REJECTED"
-            : "APPROVED for " + formatPeso(dep.refund_approved_amount)) +
-          " on " +
-          dep.refund_reviewed_at +
-          (dep.refund_reviewed_by ? " by " + dep.refund_reviewed_by : "") +
-          (dep.refund_review_notes
-            ? " [Notes: " + dep.refund_review_notes + "]"
-            : ""),
-      );
-    if (dep.refund_paid_at)
-      trail.push(
-        "• Refund payout of " +
-          formatPeso(dep.refund_actual_amount) +
-          " disbursed on " +
-          dep.refund_paid_at +
-          (dep.refund_paid_by ? " by " + dep.refund_paid_by : "") +
-          (dep.refund_payment_method
-            ? " via " + dep.refund_payment_method
-            : "") +
-          (dep.refund_payment_reference
-            ? " (Ref: " + dep.refund_payment_reference + ")"
-            : ""),
-      );
-    auditDiv.innerHTML =
-      trail.length > 0
-        ? trail.join("<br>")
-        : "No extra lifecycle entries recorded.";
+    if (dep.created_at) trail.push("? Deposit recorded on " + dep.created_at + (dep.recorded_by ? " by " + dep.recorded_by : ""));
+    if (dep.service_earned_date) trail.push("? Accommodation service delivered & applied to Room Revenue on " + dep.service_earned_date + (dep.service_earned_by ? " by " + dep.service_earned_by : ""));
+    if (dep.cancellation_date) trail.push("? Reservation cancelled on " + dep.cancellation_date + (dep.cancelled_by ? " by " + dep.cancelled_by : "") + (dep.cancellation_reason ? " (" + dep.cancellation_reason + ")" : ""));
+    auditDiv.innerHTML = trail.length ? trail.join("<br>") : "No extra lifecycle entries recorded.";
   }
-
   modal.classList.add("show");
   modal.style.display = "flex";
   modal.setAttribute("aria-hidden", "false");

@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+const AUTH_SESSION_IDLE_TIMEOUT_SECONDS = 600;
+const AUTH_SESSION_WARNING_SECONDS = 60;
+
 function auth_default_temporary_password(): string
 {
     return rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
@@ -245,6 +248,8 @@ function auth_start_session(): void
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
     ini_set('session.use_trans_sid', '0');
+    // Keep session storage available beyond the application-enforced inactivity limit.
+    ini_set('session.gc_maxlifetime', '3600');
 
     $https = auth_is_https();
     session_set_cookie_params([
@@ -258,6 +263,75 @@ function auth_start_session(): void
 }
 
 auth_start_session();
+
+/** Resolve a client address from REMOTE_ADDR, consulting forwarded data only for configured proxies. */
+function auth_login_client_ip(): string
+{
+    $remoteAddress = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+    if (!filter_var($remoteAddress, FILTER_VALIDATE_IP)) {
+        return 'unknown-client';
+    }
+
+    $trustedProxies = (array)(auth_security_config()['trusted_proxies'] ?? []);
+    if (auth_ip_matches_trusted_proxy($remoteAddress, $trustedProxies)) {
+        $forwardedFor = trim((string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''));
+        if ($forwardedFor !== '') {
+            foreach (array_reverse(array_map('trim', explode(',', $forwardedFor))) as $forwardedAddress) {
+                if (filter_var($forwardedAddress, FILTER_VALIDATE_IP)) {
+                    return $forwardedAddress;
+                }
+            }
+        }
+    }
+
+    return $remoteAddress;
+}
+
+/** Create or lock persistent login-rate state. Call only from a database transaction. */
+function auth_login_rate_state(PDO $pdo, string $scope, string $identifier, ?int $userId = null): array
+{
+    if (!in_array($scope, ['ip', 'username'], true)) {
+        throw new InvalidArgumentException('Invalid login rate-limit scope.');
+    }
+
+    $identifierHash = hash('sha256', $scope . "\0" . $identifier);
+    $insert = $pdo->prepare("INSERT INTO app_login_rate_limits (scope, identifier_hash, user_id, failed_attempts, window_started_at)
+        VALUES (?, ?, ?, 0, NOW())
+        ON DUPLICATE KEY UPDATE identifier_hash = VALUES(identifier_hash), user_id = COALESCE(VALUES(user_id), user_id)");
+    $insert->execute([$scope, $identifierHash, $scope === 'username' ? $userId : null]);
+
+    $select = $pdo->prepare('SELECT failed_attempts, window_started_at, locked_until, TIMESTAMPDIFF(SECOND, NOW(), locked_until) AS seconds_remaining, TIMESTAMPDIFF(SECOND, window_started_at, NOW()) AS window_age_seconds FROM app_login_rate_limits WHERE scope = ? AND identifier_hash = ? FOR UPDATE');
+    $select->execute([$scope, $identifierHash]);
+    $state = $select->fetch(PDO::FETCH_ASSOC);
+    if (!$state) {
+        throw new RuntimeException('Unable to load login rate-limit state.');
+    }
+
+    if ((int)$state['window_age_seconds'] >= 900) {
+        $pdo->prepare('UPDATE app_login_rate_limits SET failed_attempts = 0, window_started_at = NOW(), locked_until = NULL WHERE scope = ? AND identifier_hash = ?')
+            ->execute([$scope, $identifierHash]);
+        if ($scope === 'username' && $userId !== null) {
+            $pdo->prepare('UPDATE app_users SET failed_login_attempts = 0 WHERE id = ? AND (locked_until IS NULL OR locked_until <= NOW())')
+                ->execute([$userId]);
+        }
+        return ['hash' => $identifierHash, 'attempts' => 0, 'locked_seconds' => 0];
+    }
+
+    return [
+        'hash' => $identifierHash,
+        'attempts' => (int)$state['failed_attempts'],
+        'locked_seconds' => !empty($state['locked_until']) ? max(0, (int)$state['seconds_remaining']) : 0,
+    ];
+}
+
+function auth_login_rate_record_failure(PDO $pdo, string $scope, array $state, int $maximumAttempts, int $lockSeconds): void
+{
+    $attempts = (int)$state['attempts'] + 1;
+    $lockSeconds = max(1, min(86400, $lockSeconds));
+    $lockedUntilSql = $attempts >= $maximumAttempts ? "DATE_ADD(NOW(), INTERVAL {$lockSeconds} SECOND)" : 'NULL';
+    $pdo->prepare("UPDATE app_login_rate_limits SET failed_attempts = ?, locked_until = {$lockedUntilSql} WHERE scope = ? AND identifier_hash = ?")
+        ->execute([$attempts, $scope, (string)$state['hash']]);
+}
 
 function auth_send_no_store_headers(): void
 {
@@ -276,6 +350,7 @@ function auth_clear_identity(): void
     foreach ([
         'auth_user_id', 'auth_username', 'user_id', 'user_name', 'user_role', 'user_profile_photo', 'role_id',
         'pi_user_name', 'pi_user_role', 'expenses_previous_identity', 'auth_pwd_token', 'must_change_password',
+        'auth_last_activity_at',
     ] as $key) {
         unset($_SESSION[$key]);
     }
@@ -286,6 +361,13 @@ function auth_current_user(PDO $pdo): ?array
 {
     $userId = filter_var($_SESSION['auth_user_id'] ?? null, FILTER_VALIDATE_INT);
     if (!$userId || (int)($_SESSION['user_id'] ?? 0) !== (int)$userId) {
+        auth_clear_identity();
+        return null;
+    }
+
+    $requestStartedAt = time();
+    $lastActivityAt = filter_var($_SESSION['auth_last_activity_at'] ?? null, FILTER_VALIDATE_INT);
+    if ($lastActivityAt !== false && $lastActivityAt <= $requestStartedAt && ($requestStartedAt - $lastActivityAt) >= AUTH_SESSION_IDLE_TIMEOUT_SECONDS) {
         auth_clear_identity();
         return null;
     }
@@ -321,6 +403,7 @@ function auth_current_user(PDO $pdo): ?array
     $_SESSION['user_profile_photo'] = $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null;
     $_SESSION['role_id'] = (int)$user['role_id'];
     $_SESSION['must_change_password'] = !empty($user['must_change_password']);
+    $_SESSION['auth_last_activity_at'] = $requestStartedAt;
 
     return [
         'id' => (int)$user['id'],
@@ -332,6 +415,16 @@ function auth_current_user(PDO $pdo): ?array
         'profile_photo_path' => $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null,
         'must_change_password' => !empty($user['must_change_password']),
     ];
+}
+
+function auth_request_expects_json(): bool
+{
+    if (isset($_GET['api'])) return true;
+    if (in_array((string)($_GET['action'] ?? ''), ['check_control_number', 'get_deposit_details', 'receipt_selection_data', 'generate_voucher_reference'], true)) return true;
+    if (in_array((string)($_POST['action'] ?? ''), ['receipt_selection_totals', 'ajax_backup'], true)) return true;
+    if (strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') return true;
+    $accept = strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+    return str_contains($accept, 'application/json') && !str_contains($accept, 'text/html');
 }
 
 function auth_is_business_or_designated_it_admin(PDO $pdo, array $user): bool
@@ -439,7 +532,7 @@ function auth_require_login(PDO $pdo): array
         if (!empty($user['must_change_password'])) {
             $currentScript = basename((string)($_SERVER['SCRIPT_NAME'] ?? ''));
             if (!in_array($currentScript, ['change_password.php', 'logout.php'], true)) {
-                if (isset($_GET['api']) || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+                if (auth_request_expects_json()) {
                     http_response_code(403);
                     header('Content-Type: application/json; charset=UTF-8');
                     echo json_encode([
@@ -456,7 +549,7 @@ function auth_require_login(PDO $pdo): array
         return $user;
     }
 
-    if (isset($_GET['api']) || str_contains(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json')) {
+    if (auth_request_expects_json()) {
         http_response_code(401);
         header('Content-Type: application/json; charset=UTF-8');
         echo json_encode(['error' => 'Please sign in to continue.']);

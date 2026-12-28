@@ -128,18 +128,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    function validatePaidAmount(input, maximum) {
-        const value = input.value.trim();
-        let message = '';
-        if (value !== '' && !/^\d{1,12}(?:\.\d{1,2})?$/.test(value)) {
-            message = 'Enter a valid amount with up to two decimal places.';
-        } else if (value !== '' && Number(value) <= 0) {
-            message = 'Amount Paid must be greater than zero.';
-        } else if (value !== '' && maximum !== null && Number(value) > maximum + 0.009) {
-            message = 'Amount Paid cannot exceed the available balance.';
-        }
-        input.setCustomValidity(message);
-    }
 
     function formatDisplayDate(value) {
         const text = String(value || '');
@@ -1171,91 +1159,12 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     // =========================================================================
-    // SHORT-CLOSE PO MODAL
-    // =========================================================================
-    const closePoModal = document.getElementById('closePoModal');
-    const closePoId = document.getElementById('closePoId');
-    const closePoNumberDisplay = document.getElementById('closePoNumberDisplay');
-
-    document.querySelectorAll('.open-close-btn').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            if (closePoId) closePoId.value = btn.dataset.poId;
-            if (closePoNumberDisplay) closePoNumberDisplay.textContent = btn.dataset.poNumber;
-            openModal(closePoModal);
-        });
-    });
-
-    // =========================================================================
     // PO DETAILS MODAL (Enhanced with Native Banner, Audit Trail & Hidden SKU)
     // =========================================================================
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
     const poDetailsCancelButton = document.getElementById('poDetailsCancelBtn');
     const poDetailsHeaderStatus = document.getElementById('poDetailsHeaderStatus');
-    const supplierPaymentModal = document.getElementById('supplierPaymentModal');
-    const supplierPaymentForm = document.getElementById('supplierPaymentForm');
-    const supplierPaymentReceiptId = document.getElementById('supplierPaymentReceiptId');
-    const supplierPaymentKey = document.getElementById('supplierPaymentKey');
-    const supplierPaymentMethod = document.getElementById('supplierPaymentMethod');
-    const supplierPaymentDetails = document.getElementById('supplierPaymentDetails');
-    const supplierPaymentBalance = document.getElementById('supplierPaymentBalance');
-    const supplierPaymentAmount = document.getElementById('supplierPaymentAmount');
-    const supplierPaymentReference = document.getElementById('supplierPaymentExternalReference');
-    const supplierPaymentReferenceField = document.getElementById('supplierPaymentReferenceField');
-    const supplierPaymentReferenceLabel = supplierPaymentReferenceField?.querySelector('label');
-    let previousSupplierPaymentMethod = '';
-
-    supplierPaymentMethod?.addEventListener('change', function () {
-        const paymentConfig = {
-            Cash: { reference: false, referenceLabel: '' },
-            Card: { reference: true, referenceLabel: 'Payment Reference (optional)' },
-            Online: { reference: true, referenceLabel: 'Payment Reference (optional)' },
-            'Security Bank': { reference: true, referenceLabel: 'Security Bank Payment Reference *', referenceRequired: true },
-            Maya: { reference: true, referenceLabel: 'Maya Payment Reference Number *', referenceRequired: true }
-        }[supplierPaymentMethod.value];
-        if (supplierPaymentMethod.value !== previousSupplierPaymentMethod) supplierPaymentReference.value = '';
-        previousSupplierPaymentMethod = supplierPaymentMethod.value;
-        supplierPaymentDetails.hidden = !paymentConfig;
-        supplierPaymentAmount.required = Boolean(paymentConfig);
-        supplierPaymentReferenceField.hidden = !paymentConfig || !paymentConfig.reference;
-        supplierPaymentReference.required = Boolean(paymentConfig && paymentConfig.referenceRequired);
-        supplierPaymentReferenceLabel.textContent = paymentConfig ? paymentConfig.referenceLabel : 'Payment Reference';
-        supplierPaymentReference.placeholder = paymentConfig && paymentConfig.referenceRequired
-            ? (supplierPaymentMethod.value === 'Maya' ? 'Enter the Maya transaction reference number' : 'Enter the Security Bank payment reference')
-            : 'Optional payment reference';
-    });
-    supplierPaymentAmount?.addEventListener('input', function () {
-        const maximum = Number(supplierPaymentAmount.dataset.maxAmount || 0);
-        validatePaidAmount(supplierPaymentAmount, maximum);
-    });
-    supplierPaymentForm?.addEventListener('submit', function (event) {
-        const maximum = Number(supplierPaymentAmount.dataset.maxAmount || 0);
-        validatePaidAmount(supplierPaymentAmount, maximum);
-        if (!supplierPaymentAmount.checkValidity()) {
-            event.preventDefault();
-            supplierPaymentAmount.reportValidity();
-        }
-    });
-
-    poDetailsBody?.addEventListener('click', function (event) {
-        const button = event.target.closest('.record-supplier-payment-btn');
-        if (!button || !supplierPaymentForm) return;
-        supplierPaymentForm.reset();
-        previousSupplierPaymentMethod = '';
-        supplierPaymentMethod.value = 'Cash';
-        supplierPaymentReceiptId.value = button.dataset.receiptId || '';
-        supplierPaymentKey.value = Array.from(window.crypto.getRandomValues(new Uint8Array(32)))
-            .map(function (value) { return value.toString(16).padStart(2, '0'); })
-            .join('');
-        const balance = Number(button.dataset.balance || 0);
-        supplierPaymentBalance.textContent = formatMoney(balance);
-        supplierPaymentAmount.dataset.maxAmount = String(balance);
-        supplierPaymentAmount.setCustomValidity('');
-        supplierPaymentModal.querySelector('[data-payment-receipt-reference]').textContent = button.dataset.receiptReference || '—';
-        supplierPaymentMethod.dispatchEvent(new Event('change'));
-        openModal(supplierPaymentModal);
-    });
-
     poDetailsCancelButton?.addEventListener('click', function () {
         closeModal(poDetailsModal);
         if (cancelPoId) cancelPoId.value = this.dataset.poId || '';
@@ -1284,6 +1193,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!poId) return;
 
             poDetailsBody.innerHTML = '<div class="empty-state">Loading purchase order details...</div>';
+            const poNumberBadge = document.getElementById('poDetailsHeaderNumber');
+            if (poNumberBadge) {
+                poNumberBadge.textContent = '';
+                poNumberBadge.hidden = true;
+            }
             if (poDetailsCancelButton) poDetailsCancelButton.hidden = true;
             if (poDetailsCancelButton?.closest('.modal-footer')) poDetailsCancelButton.closest('.modal-footer').hidden = true;
             if (poDetailsHeaderStatus) poDetailsHeaderStatus.hidden = true;
@@ -1300,9 +1214,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     const po = data.po;
                     const items = data.items || [];
                     const receipts = data.receipts || [];
-                    const canViewFinancials = data.can_view_financials === true;
-                    const canViewItemCosts = data.can_view_item_costs === true;
-                    const canRecordSupplierPayments = data.can_record_supplier_payments === true;
                     const canApproveExcess = data.can_approve_excess === true;
                     const csrfToken = data.csrf_token || (document.querySelector('input[name="_csrf"]')?.value || '');
 
@@ -1315,33 +1226,28 @@ document.addEventListener('DOMContentLoaded', function () {
                     else if (st === 'Pending Excess Approval') statusPillClass = 'status-pending-approval';
                     else if (st === 'Partially Received') statusPillClass = 'status-partially-received';
                     else if (st === 'Fully Received' || st === 'Received' || st === 'Over-Received') statusPillClass = 'status-fully-received';
-                    else if (st === 'Closed') statusPillClass = 'status-draft';
                     else if (st === 'Cancelled' || st === 'Rejected') statusPillClass = 'status-rejected';
+                    else if (st === 'Closed') statusPillClass = 'status-draft';
 
                     if (poDetailsHeaderStatus) {
                         poDetailsHeaderStatus.className = 'status-pill ' + statusPillClass + ' po-details-status-pill';
                         poDetailsHeaderStatus.textContent = po.status || '?';
                         poDetailsHeaderStatus.hidden = false;
                     }
+                    const poNumberBadge = document.getElementById('poDetailsHeaderNumber');
+                    if (poNumberBadge) {
+                        poNumberBadge.textContent = po.po_number || '';
+                        poNumberBadge.hidden = !po.po_number;
+                    }
 
-                    html += '<div class="po-details-heading">';
-                    html += '<div class="order-info-po-number"><span class="label">PO Number</span><strong>' + escapeHtml(po.po_number) + '</strong></div>';
-                    html += '</div>';
                     html += '<div class="order-info-banner order-info-banner-compact">';
                     html += '<div class="order-info-meta-row">';
-                    html += '<div><span class="label">Date Created</span><strong>' + escapeHtml(formatDisplayDate(po.created_at || po.order_date)) + '</strong></div>';
-                    html += '<div><span class="label">Original Supplier</span><strong>' + escapeHtml(po.display_supplier || '—') + '</strong></div>';
-                    html += '<div><span class="label">Encoded By / Created By</span><strong>' + escapeHtml(po.created_by || '—') + '</strong></div>';
-                    if (canViewFinancials) {
-                        html += '<div><span class="label">Total Cost</span><strong>' + escapeHtml(po.grand_total_display || '—') + '</strong></div>';
-                    }
+                    html += '<div><span class="po-details-summary-label"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg>DATE CREATED</span><strong>' + escapeHtml(formatDisplayDate(po.created_at || po.order_date)) + '</strong></div>';
+                    html += '<div><span class="po-details-summary-label"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"></path><circle cx="12" cy="10" r="2.5"></circle></svg>ORIGINAL SUPPLIER</span><strong>' + escapeHtml(po.display_supplier || '\u2014') + '</strong></div>';
+                    html += '<div><span class="po-details-summary-label"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg>ENCODED BY</span><strong>' + escapeHtml(po.created_by || '\u2014') + '</strong></div>';
+                    html += '<div><span class="po-details-summary-label"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v18M17 7H9.5a3.5 3.5 0 0 0 0 7H14a3.5 3.5 0 0 1 0 7H6"></path></svg>TOTAL COST</span><strong>' + escapeHtml(po.grand_total_display || '\u2014') + '</strong></div>';
                     html += '</div>';
                     html += '</div>';
-
-                    // Closed Order Banner
-                    if (po.status === 'Closed') {
-                        html += '<div class="notice notice-warning" style="margin-bottom: 16px;"><strong>Order Short-Closed:</strong> Closed by ' + (po.closed_by || 'Management') + ' on ' + (po.closed_at || '—') + '. Reason: <em>' + (po.close_reason || 'Unfulfilled balance short-closed.') + '</em></div>';
-                    }
 
                     if (po.remarks) {
                         html += '<div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;"><strong>Order Notes:</strong> ' + po.remarks + '</div>';
@@ -1349,18 +1255,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
                     const pendingItems = Array.isArray(data.pending_items) ? data.pending_items : [];
                     if (pendingItems.length > 0) {
-                        html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Received Items</h3>';
+                        html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Pending Items</h3>';
                         html += '<div class="table-wrap"><table class="data-table"><thead><tr>';
-                        html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th class="numeric">Qty Received / Qty Pending</th><th>Status</th><th class="numeric">Actual Line Total / PO Line Total</th>';
+                        html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th>Status</th>';
                         html += '</tr></thead><tbody>';
                         pendingItems.forEach(function (it) {
                             const orderedQty = it.quantity_ordered === null || it.quantity_ordered === ''
                                 ? null
                                 : parseFloat(it.quantity_ordered);
                             const receivedQty = parseFloat(it.quantity_received || 0);
-                            const pendingQty = it.remaining_qty !== null && it.remaining_qty !== undefined
-                                ? it.remaining_qty
-                                : null;
                             const itemStatus = it.is_cancelled
                                 ? 'Cancelled'
                                 : (receivedQty > 0.0001 ? 'Partially Received' : 'Pending');
@@ -1371,9 +1274,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '<tr>';
                             html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
                             html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
-                            html += '<td class="numeric"><strong>' + formatQty(receivedQty) + ' / ' + formatQty(pendingQty) + '</strong></td>';
                             html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
-                            html += '<td class="numeric">' + (canViewItemCosts ? escapeHtml(it.po_line_total_display || '—') : 'Restricted') + '</td>';
                             html += '</tr>';
                         });
                         html += '</tbody></table></div>';
@@ -1412,19 +1313,14 @@ document.addEventListener('DOMContentLoaded', function () {
                                 html += '<div><a href="' + escapeHtml(r.invoice_attachment_url) + '" target="_blank" rel="noopener noreferrer">View Scan</a></div>';
                             }
                             html += '</div>';
-                            html += '<div><span class="label">Receipt Total</span><strong>' + (canViewItemCosts && r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : (canViewItemCosts ? '—' : 'Restricted')) + '</strong></div>';
+                            html += '<div><span class="label">Receipt Total</span><strong>' + (r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : '\u2014') + '</strong></div>';
                             html += '<div><span class="label">Payment</span>';
                             const receiptTotal = parseFloat(r.total_receipt_cost || 0);
                             let initialAmountPaid = parseFloat(r.amount_paid || 0);
                             if (initialAmountPaid <= 0.009 && r.payment_status === 'Paid') {
                                 initialAmountPaid = receiptTotal;
                             }
-                            const receiptPaymentRecorded = (r.supplier_payments || []).some(function (payment) {
-                                return payment.remarks === 'Paid at receipt confirmation';
-                            });
-                            const amountPaid = canViewFinancials && r.total_paid !== null && r.total_paid !== undefined
-                                ? parseFloat(r.total_paid || 0)
-                                : initialAmountPaid;
+                            const amountPaid = initialAmountPaid;
                             if (amountPaid >= receiptTotal - 0.009 && receiptTotal > 0) {
                                 html += '<span class="status-pill status-fully-received">Paid</span>';
                             } else if (amountPaid > 0.009) {
@@ -1432,27 +1328,13 @@ document.addEventListener('DOMContentLoaded', function () {
                             } else {
                                 html += '<span class="status-pill status-pending-approval">Unpaid</span>';
                             }
-                            if (amountPaid > 0.009 && canViewFinancials) {
+                            if (amountPaid > 0.009) {
                                 html += '<div class="description-sub">Total paid: ' + formatMoney(amountPaid) + '</div>';
                             }
-                            if (initialAmountPaid > 0.009 && canViewFinancials && !receiptPaymentRecorded) {
+                            if (initialAmountPaid > 0.009) {
                                 html += '<div class="description-sub">At receiving: ' + formatMoney(initialAmountPaid) + ' via ' + escapeHtml(r.payment_method || 'Cash') + '</div>';
                                 if (r.payment_account_name) html += '<div class="description-sub">Account: ' + escapeHtml(r.payment_account_name) + '</div>';
                                 if (r.payment_reference) html += '<div class="description-sub">Reference: ' + escapeHtml(r.payment_reference) + '</div>';
-                            }
-                            (r.supplier_payments || []).forEach(function (payment) {
-                                html += '<div class="description-sub">Supplier payment ' + escapeHtml(payment.payment_reference || '') + ': '
-                                    + formatMoney(parseFloat(payment.amount || 0)) + ' via ' + escapeHtml(payment.payment_method || '') + ' · '
-                                    + escapeHtml(formatDisplayDate(payment.payment_date || ''));
-                                if (payment.remarks && payment.remarks !== 'Paid at receipt confirmation') {
-                                    html += ' · ' + escapeHtml(payment.remarks);
-                                }
-                                html += '</div>';
-                            });
-                            if (canRecordSupplierPayments && parseFloat(r.payable_remaining || 0) > 0.009) {
-                                html += '<button type="button" class="btn btn-primary btn-sm record-supplier-payment-btn"'
-                                    + ' data-receipt-id="' + Number(r.id) + '" data-receipt-reference="' + escapeHtml(r.receipt_reference || '') + '"'
-                                    + ' data-balance="' + escapeHtml(String(r.payable_remaining)) + '">Record Supplier Payment</button>';
                             }
                             html += '</div></div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';
@@ -1473,7 +1355,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                     + ' <span class="status-pill ' + (itemStatus === 'Received' ? 'status-fully-received' : 'status-draft') + '">' + itemStatus + '</span></td>';
                                 html += '<td class="numeric">' + formatQty(item.quantity_ordered) + '</td>';
                                 html += '<td class="numeric">' + formatQty(item.quantity_received) + '</td>';
-                                html += '<td class="numeric">' + (canViewItemCosts && lineCost !== null ? formatMoney(lineCost) : (canViewItemCosts ? '—' : 'Restricted')) + '</td>';
+                                html += '<td class="numeric">' + (lineCost !== null ? formatMoney(lineCost) : '\u2014') + '</td>';
                                 html += '</tr>';
                             });
                             if (!r.items || r.items.length === 0) {
