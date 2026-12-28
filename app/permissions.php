@@ -91,13 +91,13 @@ function auth_shift_access(PDO $pdo, array $user): array
     $id = (int)($user['id'] ?? 0);
     $role = (string)($user['role'] ?? $user['role_name'] ?? '');
     $view = $id > 0 && !empty($grants['view']);
-    $prepare = $view && auth_is_staff_role_name($role);
+    $prepare = $view && !empty($grants['add']);
     $manager = $view && auth_user_is_manager(['role' => $role]);
     $check = $manager && !empty($grants['check']);
     $scope = match (true) {
         !$view => '0=1',
-        $prepare => "r.created_by_user_id = $id",
-        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received')",
+        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned for Correction') AND r.created_by_user_id = $id)",
+        $prepare => "r.created_by_user_id = $id OR r.status IN ('Checked','Cash Received')",
         default => "r.status IN ('Checked','Cash Received')",
     };
     return [
@@ -109,8 +109,8 @@ function auth_shift_access(PDO $pdo, array $user): array
         'cash' => $check,
         'history' => $view && strcasecmp($role, 'Admin') === 0,
         'scope' => $scope,
-        'statuses' => !$view ? [] : ($prepare ? ['Open','Submitted','Checked']
-            : ($manager ? ['Submitted','Checked'] : ['Checked'])),
+        'statuses' => !$view ? [] : ($manager ? ['Open','Submitted','Checked']
+            : ($prepare ? ['Open','Submitted','Checked'] : ['Checked'])),
     ];
 }
 

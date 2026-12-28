@@ -473,6 +473,7 @@ $menuItems = [
 })();
 </script>
 <?php endif; ?>
+<script src="js/system_messages.js?v=<?= filemtime(__DIR__ . '/../public/js/system_messages.js') ?>" defer></script>
 
 <?php if ($sidebarUser !== null && !defined('APP_SESSION_IDLE_WARNING_RENDERED')): define('APP_SESSION_IDLE_WARNING_RENDERED', true); ?>
 <div class="session-idle-overlay" id="sessionIdleWarning" role="dialog" aria-modal="true" aria-labelledby="sessionIdleTitle" aria-describedby="sessionIdleMessage" aria-hidden="true" hidden

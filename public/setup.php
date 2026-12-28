@@ -552,6 +552,7 @@ endif;
         });
     </script>
     <?php endif; ?>
+    <script src="js/system_messages.js?v=<?= filemtime(__DIR__ . '/js/system_messages.js') ?>"></script>
 </body>
 </html>
 

@@ -102,7 +102,9 @@ if ($canViewFinancial) {
 
 // Low-stock data contains no costs or financial values.
 $lowStockAlerts = [];
+$lowStockAlertCount = 0;
 if ($canViewInventory) {
+    $lowStockAlertCount = pi_inventory_metrics($pdo)['low_stock'];
     $invAlertStmt = $pdo->query(
         "SELECT ii.id, ii.item_code, ii.name, ii.unit, ii.reorder_level,
             COALESCE(SUM(CASE
@@ -368,9 +370,9 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
             </a>
             <?php endif; ?>
             <?php if ($canViewInventory): ?>
-                <a href="#low-stock-panel" class="summary-card">
+                <a href="inventory.php?status=Low+Stock" class="summary-card">
                     <div class="summary-label">Low Stock Alerts</div>
-                    <div class="summary-value"><?= number_format(count($lowStockAlerts)) ?></div>
+                    <div class="summary-value"><?= number_format($lowStockAlertCount) ?></div>
                 </a>
             <?php endif; ?>
         </div>

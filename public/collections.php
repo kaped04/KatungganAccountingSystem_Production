@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
@@ -112,54 +112,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'check_control_number') {
         exit;
     }
 
-    $placeholders = implode(',', array_fill(0, count($numbersToCheck), '?'));
-    $sql = "SELECT c.id, c.control_number, c.transaction_date
-             FROM collections c
-             WHERE c.transaction_date = ? AND c.control_number IN ($placeholders)";
-    $params = array_merge([$collectionDate], $numbersToCheck);
-
-    if ($collectionIdToExclude > 0) {
-        $sql .= " AND c.id <> ?";
-        $params[] = $collectionIdToExclude;
-    }
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $duplicateRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-
-    $itemSql = "SELECT ri.collection_id AS id, ri.control_number, ri.transaction_date
-                FROM collection_revenue_items ri
-                WHERE ri.transaction_date = ? AND ri.control_number IN ($placeholders)";
-    $itemParams = array_merge([$collectionDate], $numbersToCheck);
-    if ($collectionIdToExclude > 0) {
-        $itemSql .= " AND ri.collection_id <> ?";
-        $itemParams[] = $collectionIdToExclude;
-    }
-    $itemStmt = $pdo->prepare($itemSql);
-    $itemStmt->execute($itemParams);
-    $duplicateRows = array_merge($duplicateRows, $itemStmt->fetchAll(PDO::FETCH_ASSOC));
-
-    $duplicatesByNumber = [];
-    foreach ($duplicateRows as $duplicateRow) {
-        $duplicateNumber = trim((string)($duplicateRow['control_number'] ?? ''));
-        if ($duplicateNumber !== '') {
-            $duplicatesByNumber[mb_strtolower($duplicateNumber, 'UTF-8')] = $duplicateNumber;
-        }
-    }
-    $duplicateNumbers = array_values($duplicatesByNumber);
-    if ($duplicateNumbers) {
-        $firstDuplicate = $duplicateNumbers[0];
-        $duplicateMessage = count($duplicateNumbers) === 1
-            ? "Control number already used. Enter a different number."
-            : 'Duplicate control numbers: ' . implode(', ', $duplicateNumbers) . '. Enter different numbers.';
-        echo json_encode([
-            'exists' => true,
-            'duplicate_number' => $firstDuplicate,
-            'duplicate_numbers' => $duplicateNumbers,
-            'message' => $duplicateMessage,
-        ]);
-    } else {
-        echo json_encode(['exists' => false]);
-    }
+    // Control numbers are descriptive receipt references and may be reused.
+    echo json_encode(['exists' => false]);
     exit;
 }
 
@@ -324,15 +278,6 @@ function validDateValue($date)
     $parsed = DateTime::createFromFormat('!Y-m-d', $date);
 
     return $parsed !== false && $parsed->format('Y-m-d') === $date;
-}
-
-function isDuplicateReceiptNumberException(PDOException $exception): bool
-{
-    return (int)($exception->errorInfo[1] ?? 0) === 1062
-        && preg_match(
-            '/uq_(?:collections_date_control_number|cri_date_control_number|cri_report_control_number)/i',
-            $exception->getMessage(),
-        ) === 1;
 }
 
 function shiftReportIsOwnedByUser(array $report, array $user): bool
@@ -639,6 +584,7 @@ try {
                 http_response_code(404);
                 exit('The selected receipt could not be found in this report.');
             }
+            $openAddModal = true;
         }
     }
 
@@ -1007,7 +953,6 @@ if (
     }
 
     $normalizedReceipts = [];
-    $seenControlNumbers = [];
     $allowedCategories = $paperCategories;
 
     foreach ($submittedReceipts as $recIndex => $recData) {
@@ -1061,12 +1006,6 @@ if (
                 $errorMessage = 'Control number cannot exceed 30 characters.';
                 break 2;
             }
-            $itemControlKey = mb_strtolower($itemControlNumber, 'UTF-8');
-            if (isset($seenControlNumbers[$itemControlKey])) {
-                $errorMessage = "Control number \"{$itemControlNumber}\" is duplicated in this submission.";
-                break 2;
-            }
-            $seenControlNumbers[$itemControlKey] = $itemControlNumber;
             if (!in_array($cat, $allowedCategories, true) && $cat !== 'Guest Deposit') {
                 $errorMessage = "Invalid revenue category \"{$cat}\" in Receipt {$controlNumber}.";
                 break 2;
@@ -1267,29 +1206,13 @@ if (
                 $savedReportId = (int) $reportId;
             }
 
-            $findDuplicateControl = $pdo->prepare(
-                'SELECT id FROM collections
-                 WHERE transaction_date = :receipt_date
-                   AND control_number = :cn
-                   AND id <> :ex_id
-                 LIMIT 1'
-            );
-            $findDuplicateCategoryControl = $pdo->prepare(
-                'SELECT collection_id FROM collection_revenue_items
-                 WHERE transaction_date = :receipt_date
-                   AND control_number = :cn
-                   AND collection_id <> :ex_id
-                 LIMIT 1'
-            );
-
-            // Map existing collections for this report by control number
-            $existingCollectionsStmt = $pdo->prepare(
-                'SELECT id, control_number FROM collections WHERE daily_sales_report_id = ?'
-            );
-            $existingCollectionsStmt->execute([$savedReportId]);
-            $existingByControl = [];
-            foreach ($existingCollectionsStmt->fetchAll(PDO::FETCH_ASSOC) as $ec) {
-                $existingByControl[$ec['control_number']] = (int)$ec['id'];
+            $postedEditCollectionId = filter_var($_POST['collection_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            if ($postedEditCollectionId > 0) {
+                $editTarget = $pdo->prepare("SELECT id FROM collections WHERE id=? AND daily_sales_report_id=? AND status='Posted' FOR UPDATE");
+                $editTarget->execute([$postedEditCollectionId, $savedReportId]);
+                if (!$editTarget->fetchColumn()) {
+                    throw new RuntimeException('The receipt selected for editing is no longer available in this Open shift report.');
+                }
             }
 
             $insertCollection = $pdo->prepare("
@@ -1351,35 +1274,7 @@ if (
 
             foreach ($normalizedReceipts as $rec) {
                 $ctrl = $rec['control_number'];
-                $existingId = $existingByControl[$ctrl] ?? 0;
-
-                $findDuplicateControl->execute([
-                    ':receipt_date' => $businessDate,
-                    ':cn' => $ctrl,
-                    ':ex_id' => $existingId,
-                ]);
-                if ($findDuplicateControl->fetchColumn()) {
-                    throw new RuntimeException("Control number \"{$ctrl}\" is already used on {$businessDate}. Enter a different control number for this date.");
-                }
-                foreach ($rec['items'] as $categoryItem) {
-                    $categoryControl = (string)$categoryItem['control_number'];
-                    $findDuplicateControl->execute([
-                        ':receipt_date' => $businessDate,
-                        ':cn' => $categoryControl,
-                        ':ex_id' => $existingId,
-                    ]);
-                    if ($findDuplicateControl->fetchColumn()) {
-                        throw new RuntimeException("Control number \"{$categoryControl}\" is already used on {$businessDate}. Enter a different control number for this category.");
-                    }
-                    $findDuplicateCategoryControl->execute([
-                        ':receipt_date' => $businessDate,
-                        ':cn' => $categoryControl,
-                        ':ex_id' => $existingId,
-                    ]);
-                    if ($findDuplicateCategoryControl->fetchColumn()) {
-                        throw new RuntimeException("Control number \"{$categoryControl}\" is already used on {$businessDate}. Enter a different control number for this category.");
-                    }
-                }
+                $existingId = $postedEditCollectionId;
 
                 $primaryCat = count($rec['items']) === 1 ? $rec['items'][0]['category'] : 'Multiple';
                 $primaryDesc = (count($rec['items']) === 1 && $rec['items'][0]['category'] === 'Others')
@@ -1474,9 +1369,7 @@ if (
                 $pdo->rollBack();
             }
             error_log('Daily collection report save failed: ' . $exception->getMessage());
-            $errorMessage = isDuplicateReceiptNumberException($exception)
-                ? "That control number is already used on {$businessDate}. Enter a different control number for this date."
-                : 'Unable to save the daily collection report. Please verify the entries and try again.';
+            $errorMessage = 'Unable to save the daily collection report. Please verify the entries and try again.';
         }
     }
 }
@@ -1585,19 +1478,6 @@ if (
                 ]);
             $newReportId = (int) $pdo->lastInsertId();
 
-            $duplicateControl = $pdo->prepare(
-                'SELECT COUNT(*) FROM collections
-                 WHERE transaction_date = :transaction_date AND control_number = :control_number'
-            );
-            $duplicateControl->execute([
-                ':transaction_date' => $transactionDate,
-                ':control_number' => $controlNumber,
-            ]);
-            if ((int) $duplicateControl->fetchColumn() > 0) {
-                throw new RuntimeException(
-                    "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
-                );
-            }
             $insertCollection = $pdo->prepare(
                 "INSERT INTO collections (
                     daily_sales_report_id, transaction_date, department, control_number,
@@ -1645,9 +1525,7 @@ if (
                 $pdo->rollBack();
             }
             error_log('Shift and first collection creation failed: ' . $exception->getMessage());
-            $errorMessage = isDuplicateReceiptNumberException($exception)
-                ? "That control number is already used on {$transactionDate}. Enter a different control number for this date."
-                : 'Unable to create the shift and first transaction. Please verify the details and try again.';
+            $errorMessage = 'Unable to create the shift and first transaction. Please verify the details and try again.';
         }
     }
 } elseif (
@@ -1799,23 +1677,6 @@ if (
                 );
             }
 
-            $duplicateStatement = $pdo->prepare(
-                "SELECT COUNT(*)
-                 FROM collections
-                 WHERE transaction_date = :transaction_date
-                   AND control_number = :control_number"
-            );
-
-            $duplicateStatement->execute([
-                ':transaction_date' => $transactionDate,
-                ':control_number' => $controlNumber
-            ]);
-
-            if ((int) $duplicateStatement->fetchColumn() > 0) {
-                throw new RuntimeException(
-                    "Control number \"{$controlNumber}\" is already used on {$transactionDate}. Enter a different control number for this date."
-                );
-            }
             $savedCategory = $revenueCategory;
 
             $savedOtherDescription = $revenueCategory === 'Others'
@@ -1891,9 +1752,7 @@ if (
             }
 
             error_log('Collection insert failed: ' . $exception->getMessage());
-            $errorMessage = isDuplicateReceiptNumberException($exception)
-                ? "That control number is already used on {$transactionDate}. Enter a different control number for this date."
-                : 'Unable to save the collection. Please check the information and try again.';
+            $errorMessage = 'Unable to save the collection. Please check the information and try again.';
         }
     }
 }
@@ -2092,7 +1951,7 @@ try {
                                LIMIT 1) AS returned_at,
                              r.cash_received_by, r.cash_received_at, r.cash_handover_amount, r.remarks, r.status
                       FROM daily_sales_reports r';
-    $reportListOrder = ' ORDER BY r.business_date DESC, COALESCE(r.submitted_at, r.created_at) DESC, r.created_at DESC, r.id DESC';
+    $reportListOrder = ' ORDER BY COALESCE(r.submitted_at, r.created_at) DESC, r.id DESC';
     $reportListStatement = $pdo->query($reportListSql . " WHERE $shiftScope" . $reportListOrder);
     $shiftReports = $reportListStatement->fetchAll(PDO::FETCH_ASSOC);
     $reviewHistory = [];
@@ -2582,7 +2441,7 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
     }
 }
 
-$editorBusinessDate = $_POST['business_date'] ?? $defaultDate;
+$editorBusinessDate = $_POST['business_date'] ?? ($currentReport['business_date'] ?? $defaultDate);
 $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
 $dailyRegisterChartsMarkup = '';
 if ($canViewCollections) {
@@ -2708,7 +2567,7 @@ if ($isRevenueChartsPartial) {
                             <th class="numeric">Card</th>
                             <th class="numeric">Online</th>
                             <th class="submitted-by-header">Submitted By</th>
-                            <th>Transactions</th>
+                            <th style="text-align:center;">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="shiftReportsBody">
@@ -2720,8 +2579,21 @@ if ($isRevenueChartsPartial) {
                                 $id = (int) $report['id'];
                                 $totals = $reportTotals[$id];
                                 $transactions = $transactionsByReport[$id] ?? [];
+                                $editableCollectionId = 0;
+                                foreach ($transactions as $editableTransaction) {
+                                    if (($editableTransaction['status'] ?? '') === 'Posted') {
+                                        $editableCollectionId = (int)$editableTransaction['id'];
+                                        break;
+                                    }
+                                }
                                 $initiallyExpanded = $selectedReportId === $id;
                                 $displayReportStatus = shift_display_status((string)$report['status']);
+                                $canEditShiftReport = $displayReportStatus === 'Open'
+                                    && $canPrepareShift
+                                    && auth_user_can($pdo, 'Collections & Revenue', 'edit')
+                                    && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'edit')
+                                    && shiftReportIsOwnedByUser($report, $authUser)
+                                    && $editableCollectionId > 0;
                                 $submittedByName = trim((string)($report['submitted_by_name'] ?? ''));
                                 $preparedByUserId = (int)($report['created_by_user_id'] ?? 0);
                                 $submittedByUserId = (int)($report['submitted_by_user_id'] ?? 0);
@@ -2742,7 +2614,7 @@ if ($isRevenueChartsPartial) {
                                     role="button"
                                     aria-haspopup="dialog"
                                     title="Click to view shift details and itemized transactions">
-                                    <td><strong><?= pi_date($report['business_date']) ?></strong></td>
+                                    <td><strong><?= pi_date($report['business_date']) ?></strong><?php if (!empty($report['submitted_at'])): ?><br><small style="color:#64748b;font-size:11px;"><?= escapeHtml((new DateTimeImmutable((string)$report['submitted_at'], $philippineTimezone))->setTimezone($philippineTimezone)->format('h:i A')) ?></small><?php endif; ?></td>
                                     <td><?= escapeHtml($report['shift']) ?></td>
                                     <td>
                                         <?php
@@ -2767,11 +2639,15 @@ if ($isRevenueChartsPartial) {
                                     </td>
 
                                     <td class="shift-report-view-cell">
-                                        <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn"
-                                            data-open-shift-modal="<?= $id ?>"
-                                            title="Click to view details and transactions">
-                                            View
-                                        </button>
+                                        <?php if ($canEditShiftReport): ?>
+                                            <a class="btn btn-secondary btn-sm open-shift-modal-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= $editableCollectionId ?>&amp;edit=1#reportEditor" title="Edit this open shift report">
+                                                <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
+                                                Edit
+                                            </a>
+                                        <?php else: ?>
+                                            <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn"
+                                                data-open-shift-modal="<?= $id ?>" title="View shift details and transactions">View</button>
+                                        <?php endif; ?>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -2907,7 +2783,7 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric shift-payment-amount">Cash</th>
                                                 <th class="numeric shift-payment-amount">Card</th>
                                                 <th class="numeric shift-payment-amount">Online</th>
-                                                <th class="shift-actions-heading">Actions</th>
+                                            <th class="shift-actions-heading" style="text-align:center;">Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -2986,9 +2862,7 @@ if ($isRevenueChartsPartial) {
                                                                     $isReportOwner
                                                                 )
                                                             ) && $transaction['status'] === 'Posted' && auth_user_can($pdo, 'Collections & Revenue', 'edit') && $canPrepareShift && $isReportOwner): ?>
-                                                                <a class="btn btn-primary btn-sm shift-transaction-edit-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor" aria-label="Edit receipt <?= escapeHtml($transaction['control_number']) ?>" title="Edit receipt <?= escapeHtml($transaction['control_number']) ?>">
-                                                                    <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></svg>
-                                                                </a>
+                                                                <a class="btn btn-primary btn-sm shift-transaction-edit-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor">Edit</a>
                                                             <?php else: ?>
                                                                 <span style="color: #94a3b8;">—</span>
                                                             <?php endif; ?>
@@ -3025,19 +2899,11 @@ if ($isRevenueChartsPartial) {
                             <?php endif; ?>
 
                             <!-- Verification and Action Bar (Below Transactions) -->
-                            <?php if ($displayReportStatus !== 'Checked' || ($report['status'] === 'Checked' && $shiftAccess['cash'] && empty($report['cash_received_at']))): ?>
+                            <?php if ($displayReportStatus !== 'Checked'): ?>
                             <div class="shift-footer-actions">
-                                <?php if (in_array($report['status'], ['Submitted for Review', 'Submitted'], true)): ?>
-                                <div class="shift-footer-status">
-                                    <?php if (in_array($report['status'], ['Submitted for Review', 'Submitted'], true)): ?>
-                                        <span class="status-pill status-report-submitted" style="font-size: 12px; font-weight: 600; padding: 5px 12px;">Submitted</span>
-
-                                    <?php endif; ?>
-                                </div>
-                                <?php endif; ?>
                                 <div class="shift-footer-controls">
                                     <?php if ($canSubmitShift && $isReportOwner && in_array($report['status'], ['Open','Returned for Correction'], true)): ?>
-                                        <form method="post" action="collections.php" data-confirm-message="Submit this shift for independent review?">
+                                        <form method="post" action="collections.php" data-system-confirm="Submit this shift for independent review?">
                                             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                             <input type="hidden" name="action" value="submit_shift">
                                             <input type="hidden" name="report_id" value="<?= $id ?>">
@@ -3061,7 +2927,7 @@ if ($isRevenueChartsPartial) {
                                         in_array($report['status'], ['Submitted for Review', 'Submitted'], true)
                                         && !$isReportOwner && $canCheckShift
                                     ): ?>
-                                        <form class="shift-check-form" method="post" action="collections.php" data-confirm-message="Verify this shift summary?">
+                                        <form class="shift-check-form" method="post" action="collections.php" data-system-confirm="Verify this shift summary?">
                                             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
                                             <input type="hidden" name="action" value="check_shift">
                                             <input type="hidden" name="report_id" value="<?= $id ?>">
@@ -3069,18 +2935,6 @@ if ($isRevenueChartsPartial) {
                                         </form>
                                     <?php endif; ?>
 
-                                    <?php if (
-                                        $report['status'] === 'Checked'
-                                        && $shiftAccess['cash']
-                                        && empty($report['cash_received_at'])
-                                    ): ?>
-                                        <form method="post" action="collections.php" data-confirm-message="<?= escapeHtml('Record receipt of ' . formatAmount($totals['cash_amount']) . ' cash for this previously reviewed shift?') ?>">
-                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                            <input type="hidden" name="action" value="confirm_cash">
-                                            <input type="hidden" name="report_id" value="<?= $id ?>">
-                                            <button type="submit" class="btn btn-primary btn-sm" style="background: #166534; border-color: #166534; font-weight: 600; padding: 6px 14px;">Record Cash Receipt</button>
-                                        </form>
-                                    <?php endif; ?>
                                 </div>
                             </div>
                             <?php endif; ?>
@@ -3350,8 +3204,8 @@ if ($isRevenueChartsPartial) {
                     </button>
                 <?php endif; ?>
                 <div>
-                    <h2>Daily Collections &amp; Revenue Report</h2>
-                    <p>Enter revenue and collection details for the selected date.</p>
+                    <h2><?= $editingCollectionId !== null ? 'Edit Shift Report' : 'Daily Collections &amp; Revenue Report' ?></h2>
+                    <p><?= $editingCollectionId !== null ? 'Update the saved shift receipt details.' : 'Enter revenue and collection details for the selected date.' ?></p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -3623,7 +3477,7 @@ if ($isRevenueChartsPartial) {
 
             <div class="modal-footer paper-modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-primary">Save Report</button>
+                <button type="submit" class="btn btn-primary"><?= $editingCollectionId !== null ? 'Update Shift Report' : 'Save Report' ?></button>
             </div>
         </form>
     </div>

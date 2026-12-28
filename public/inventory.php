@@ -1366,33 +1366,10 @@ if (($_GET['export'] ?? '') === 'excel') {
 }
 
 // Inventory summary metrics always represent the full active catalog.
-$metricQuery = $pdo->query("
-    SELECT
-        COUNT(*) AS total_tracked,
-        COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock <= reorder_level THEN 1 ELSE 0 END), 0) AS low_stock,
-        COALESCE(SUM(CASE WHEN current_stock <= 0.0001 THEN 1 ELSE 0 END), 0) AS out_of_stock
-    FROM (
-        SELECT
-            ii.id,
-            COALESCE(ii.reorder_level, 0) AS reorder_level,
-            COALESCE(SUM(
-                CASE
-                    WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
-                    WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
-                    WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
-                    ELSE 0
-                END
-            ), 0.000) AS current_stock
-        FROM inventory_items ii
-        LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
-        WHERE ii.active = 1
-        GROUP BY ii.id, ii.reorder_level
-    ) AS active_inventory
-");
-$inventoryMetrics = $metricQuery->fetch(PDO::FETCH_ASSOC);
-$totalTrackedSKUs = (int)$inventoryMetrics['total_tracked'];
-$metricLowStock = (int)$inventoryMetrics['low_stock'];
-$metricOutOfStock = (int)$inventoryMetrics['out_of_stock'];
+$inventoryMetrics = pi_inventory_metrics($pdo);
+$totalTrackedSKUs = $inventoryMetrics['total_tracked'];
+$metricLowStock = $inventoryMetrics['low_stock'];
+$metricOutOfStock = $inventoryMetrics['out_of_stock'];
 
 // Apply stock-status filtering only to the displayed catalog.
 $displayCatalog = [];
@@ -2238,12 +2215,11 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                             <th>Unit</th>
                             <th class="numeric">On-Hand Stock</th>
                             <th class="numeric">Minimum Stock Level</th>
-                            <th class="numeric">Last Cost</th>
                             <th>Status</th>
                         </tr>
                     </thead>
                     <tbody id="invReportBody">
-                        <tr><td colspan="8" class="empty-state">Click Generate to load stock report.</td></tr>
+                        <tr><td colspan="7" class="empty-state">Click Generate to load stock report.</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -2304,9 +2280,6 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             </section>
         </div>
 
-        <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
-        </div>
     </div>
 </div>
 

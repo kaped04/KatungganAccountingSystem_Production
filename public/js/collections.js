@@ -1101,14 +1101,6 @@ document.addEventListener("DOMContentLoaded", function () {
     const parsed = parseControlNumberInput(value);
     if (parsed.error) return parsed.error;
     const key = value.toLocaleLowerCase();
-    const duplicateInForm = categoryControlInputs().some(function (other) {
-      return other !== input && other.value.trim().toLocaleLowerCase() === key;
-    });
-    if (duplicateInForm)
-      return "Control number already used. Enter a different number.";
-    if (input.dataset.serverDuplicate === "true")
-      return input.dataset.serverDuplicateMessage ||
-        "This control number is already in use on this date.";
     return "";
   }
 
@@ -1359,14 +1351,13 @@ document.addEventListener("DOMContentLoaded", function () {
           card.scrollIntoView({ behavior: "smooth", block: "center" });
           return;
         }
-        if (!cnVal || parsed.error || cnInput?.dataset.serverDuplicate === "true" || seen.has(cnKey)) {
+        if (!cnVal || parsed.error) {
           event.preventDefault();
           cnInput.dataset.validationTouched = "true";
           refreshControlNumberFeedback(cnInput);
           cnInput?.focus();
           return;
         }
-        seen.add(cnKey);
         if (!row.querySelector(".category-amount-input")?.value.trim()) {
           event.preventDefault();
           const amountInput = row.querySelector(".category-amount-input");
@@ -1941,7 +1932,7 @@ document.addEventListener("DOMContentLoaded", function () {
           );
         })
         .join("");
-      rows.push('<row r="' + rowNumber + '">' + cells + "</row>");
+      rows.push('<row r="' + rowNumber + '"' + (tableRowIndex === 0 ? ' ht="22" customHeight="1"' : '') + '>' + cells + "</row>");
       rowNumber++;
     });
 
@@ -1978,7 +1969,7 @@ document.addEventListener("DOMContentLoaded", function () {
       {
         name: "xl/styles.xml",
         content:
-          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" applyAlignment="1" xfId="0"><alignment horizontal="center" vertical="center" wrapText="0"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
       },
       { name: "xl/worksheets/sheet1.xml", content: worksheet },
     ];
@@ -2490,7 +2481,7 @@ document.addEventListener("DOMContentLoaded", function () {
       const shiftReportsTab = document.getElementById("shiftReportsTab");
       if (shiftReportsTab) activateCollectionView(shiftReportsTab);
       if (dateFilter) dateFilter.value = targetReportRow.dataset.date || "";
-      if (shiftFilter) shiftFilter.value = targetReportRow.dataset.shift || "";
+    if (shiftFilter) shiftFilter.value = "";
       if (statusFilter) statusFilter.value = "";
       const matchingRows = reportRows.filter(function (row) {
         return (
@@ -3070,7 +3061,7 @@ document.addEventListener("DOMContentLoaded", function () {
       textCell("A2", "Reporting Period: " + period, 2) +
       '</row><row r="3"/>';
     sheetRows +=
-      '<row r="4">' +
+      '<row r="4" ht="22" customHeight="1">' +
       headers
         .map(function (header, index) {
           return textCell(columnName(index + 1) + "4", header, 3);
@@ -3127,7 +3118,7 @@ document.addEventListener("DOMContentLoaded", function () {
       {
         name: "xl/styles.xml",
         content:
-          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" xfId="0"><alignment horizontal="center" vertical="center" wrapText="0"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
       },
       { name: "xl/worksheets/sheet1.xml", content: sheetXml },
     ];

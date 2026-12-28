@@ -57,7 +57,15 @@ document.addEventListener('DOMContentLoaded', function () {
     function closeModal(modal) {
         if (!modal) return;
         if (modal.id === 'editItemModal' && editItemForm && editItemForm.dataset.submitting !== 'true' && hasUnsavedEditChanges()) {
-            if (!window.confirm('You have unsaved changes. Are you sure you want to discard your edits?')) return false;
+            if (modal.dataset.discardConfirmed !== 'true') {
+                window.KatungganMessage?.confirm('You have unsaved changes. Are you sure you want to discard your edits?').then(function (confirmed) {
+                    if (!confirmed) return;
+                    modal.dataset.discardConfirmed = 'true';
+                    closeModal(modal);
+                });
+                return false;
+            }
+            delete modal.dataset.discardConfirmed;
         }
         modal.classList.remove('show');
         modal.setAttribute('aria-hidden', 'true');
@@ -1441,7 +1449,7 @@ document.addEventListener('DOMContentLoaded', function () {
         };
         let sheetRows = '<row r="1">' + cell('A1', window.KatungganSettings.businessName + ' - INVENTORY TRANSACTION REPORT', true) + '</row>';
         sheetRows += '<row r="2">' + cell('A2', 'Reporting Period: ' + report.period) + '</row>';
-        sheetRows += '<row r="4">' + columns.map(function (header, index) { return cell(columnName(index + 1) + '4', header, true); }).join('') + '</row>';
+        sheetRows += '<row r="4" ht="22" customHeight="1">' + columns.map(function (header, index) { return cell(columnName(index + 1) + '4', header, true); }).join('') + '</row>';
         tableRows.forEach(function (row, index) {
             const rowNumber = index + 5;
             sheetRows += '<row r="' + rowNumber + '">' + Array.from(row.cells).map(function (tableCell, cellIndex) {
@@ -1458,7 +1466,7 @@ document.addEventListener('DOMContentLoaded', function () {
             { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
             { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Transactions" sheetId="1" r:id="rId1"/></sheets></workbook>' },
             { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
-            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" applyAlignment="1" xfId="0"><alignment horizontal="center" vertical="center" wrapText="0"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
             { name: 'xl/worksheets/sheet1.xml', content: worksheet }
         ];
         const date = new Date().toISOString().slice(0, 10);
@@ -1517,9 +1525,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     html += '<td>' + r.name + '</td>';
                     html += '<td>' + (r.category || '—') + '</td>';
                     html += '<td>' + r.unit + '</td>';
-                    html += '<td class="numeric"><strong>' + formatQty(r.current_stock, r.unit) + '</strong></td>';
-                    html += '<td class="numeric">' + formatQty(r.reorder_level, r.unit) + '</td>';
-                    html += '<td class="numeric">' + costVal + '</td>';
+                    html += '<td class="numeric" style="text-align:center"><strong>' + formatQty(r.current_stock, r.unit) + '</strong></td>';
+                    html += '<td class="numeric" style="text-align:center">' + formatQty(r.reorder_level, r.unit) + '</td>';
                     html += '<td>' + r.stock_status + '</td>';
                     html += '</tr>';
                 });
@@ -1668,7 +1675,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function exportCurrentInvReportExcel() {
         if (!requireCurrentInvReport()) return;
-        const headers = ['Item Code', 'Product Name', 'Category', 'Unit', 'On-Hand Stock', 'Minimum Stock Level', 'Last Unit Cost', 'Status'];
+        const headers = ['Item Code', 'Product Name', 'Category', 'Unit', 'On-Hand Stock', 'Minimum Stock Level', 'Status'];
         const xmlTextCell = (reference, value, style) => '<c r="' + reference + '" t="inlineStr"' + (style ? ' s="' + style + '"' : '') + '><is><t xml:space="preserve">' + escapeInventoryXml(value) + '</t></is></c>';
         const xmlNumberCell = (reference, value, style) => {
             const number = Number(value);
@@ -1678,7 +1685,7 @@ document.addEventListener('DOMContentLoaded', function () {
         let sheetRows = '<row r="1">' + xmlTextCell('A1', window.KatungganSettings.businessName + ' - INVENTORY STOCK SHEET & COUNT REPORT', 1) + '</row>';
         sheetRows += '<row r="2">' + xmlTextCell('A2', 'Generated: ' + window.KatungganSettings.formatDate(new Date().toISOString())) + '</row>';
         sheetRows += '<row r="3">' + xmlTextCell('A3', 'Category: ' + (generatedInvFilters.category || 'All Categories')) + xmlTextCell('B3', 'Status: ' + (generatedInvFilters.status || 'All Status')) + '</row>';
-        sheetRows += '<row r="5">' + headers.map((header, index) => xmlTextCell(columnName(index + 1) + '5', header, 1)).join('') + '</row>';
+        sheetRows += '<row r="5" ht="22" customHeight="1">' + headers.map((header, index) => xmlTextCell(columnName(index + 1) + '5', header, 1)).join('') + '</row>';
         invRows.forEach(function (row, index) {
             const rowNumber = index + 6;
             const values = [
@@ -1688,8 +1695,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 xmlTextCell('D' + rowNumber, row.unit || ''),
                 xmlNumberCell('E' + rowNumber, row.current_stock, 2),
                 xmlNumberCell('F' + rowNumber, row.reorder_level, 2),
-                row.last_purchased_cost === null || row.last_purchased_cost === undefined || row.last_purchased_cost === '' ? xmlTextCell('G' + rowNumber, '') : xmlNumberCell('G' + rowNumber, row.last_purchased_cost, 3),
-                xmlTextCell('H' + rowNumber, row.stock_status || '')
+                xmlTextCell('G' + rowNumber, row.stock_status || '')
             ].join('');
             sheetRows += '<row r="' + rowNumber + '">' + values + '</row>';
         });
@@ -1703,7 +1709,7 @@ document.addEventListener('DOMContentLoaded', function () {
             { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
             { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory Report" sheetId="1" r:id="rId1"/></sheets></workbook>' },
             { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
-            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.###"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.###"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" applyAlignment="1" xfId="0"><alignment horizontal="center" vertical="center" wrapText="0"/></xf><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
             { name: 'xl/worksheets/sheet1.xml', content: worksheet }
         ];
         const safeFilters = ((generatedInvFilters.category || 'All_Categories') + '_' + (generatedInvFilters.status || 'All_Statuses')).replace(/[^a-zA-Z0-9_-]+/g, '_');

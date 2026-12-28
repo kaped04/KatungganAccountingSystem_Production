@@ -9,6 +9,7 @@ if (php_sapi_name() !== 'cli' && session_status() !== PHP_SESSION_ACTIVE) {
 }
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/permissions.php';
+require_once __DIR__ . '/notifications.php';
 
 /**
  * Escape HTML output safely
@@ -312,6 +313,43 @@ function pi_get_current_stock(PDO $pdo, int $itemId): float
 }
 
 /**
+ * Return the active inventory totals used by the Inventory summary and Dashboard.
+ * Low stock follows the Inventory tab rule: positive stock at/below reorder level.
+ */
+function pi_inventory_metrics(PDO $pdo): array
+{
+    $statement = $pdo->query("
+        SELECT
+            COUNT(*) AS total_tracked,
+            COALESCE(SUM(CASE WHEN current_stock > 0.0001 AND current_stock <= reorder_level THEN 1 ELSE 0 END), 0) AS low_stock,
+            COALESCE(SUM(CASE WHEN current_stock <= 0.0001 THEN 1 ELSE 0 END), 0) AS out_of_stock
+        FROM (
+            SELECT
+                ii.id,
+                COALESCE(ii.reorder_level, 0) AS reorder_level,
+                COALESCE(SUM(
+                    CASE
+                        WHEN sm.movement_type IN ('Opening Stock', 'Stock In', 'Purchase Receipt', 'purchase_received', 'Positive Adjustment', 'Correction: Stock In') THEN sm.quantity_added
+                        WHEN sm.movement_type IN ('Stock Out', 'stock_out', 'Negative Adjustment', 'Correction: Stock Out') THEN -sm.quantity_removed
+                        WHEN sm.movement_type = 'Reversal' THEN (sm.quantity_added - sm.quantity_removed)
+                        ELSE 0
+                    END
+                ), 0.000) AS current_stock
+            FROM inventory_items ii
+            LEFT JOIN stock_movements sm ON sm.inventory_item_id = ii.id
+            WHERE ii.active = 1
+            GROUP BY ii.id, ii.reorder_level
+        ) AS active_inventory
+    ");
+    $metrics = $statement->fetch(PDO::FETCH_ASSOC) ?: [];
+    return [
+        'total_tracked' => (int)($metrics['total_tracked'] ?? 0),
+        'low_stock' => (int)($metrics['low_stock'] ?? 0),
+        'out_of_stock' => (int)($metrics['out_of_stock'] ?? 0),
+    ];
+}
+
+/**
  * Record an atomic stock movement with resulting balance calculation
  * NOTE: Must be called inside an active PDO transaction with the item row locked or verified
  */
@@ -416,6 +454,27 @@ function pi_record_stock_movement(
     ]);
 
     $movementId = (int) $pdo->lastInsertId();
+
+    $stockThreshold = $pdo->prepare('SELECT name, reorder_level FROM inventory_items WHERE id = ? LIMIT 1');
+    $stockThreshold->execute([$itemId]);
+    $thresholdItem = $stockThreshold->fetch(PDO::FETCH_ASSOC);
+    if ($thresholdItem && $currentStock > (float)$thresholdItem['reorder_level'] && $resultingStock <= (float)$thresholdItem['reorder_level']) {
+        $itemName = (string)$thresholdItem['name'];
+        $inventoryRoles = $pdo->query('SELECT name FROM app_roles')->fetchAll(PDO::FETCH_COLUMN);
+        notifications_create_for_authorized_users(
+            $pdo,
+            'Inventory',
+            'view',
+            $inventoryRoles,
+            [],
+            [],
+            'Low Stock Alert: ' . $itemName,
+            $itemName . ' has reached or fallen below its minimum stock level (' . pi_qty((float)$thresholdItem['reorder_level']) . '). Current stock: ' . pi_qty($resultingStock) . '.',
+            'inventory.php?highlight_item=' . $itemId,
+            true,
+            true
+        );
+    }
 
     // 6. Audit log
     pi_audit($pdo, 'Stock Movement: ' . $movementType, 'stock_movements', $movementId, [
@@ -725,7 +784,7 @@ function pi_pending_purchase_items(PDO $pdo): array
                 AND sri.purchase_order_item_id IS NOT NULL
             GROUP BY sri.purchase_order_item_id
         ) rcv ON rcv.purchase_order_item_id = poi.id
-        WHERE po.status NOT IN ('Cancelled', 'Closed', 'Completed', 'Rejected')
+        WHERE po.status = 'Pending'
         ORDER BY po.order_date DESC, po.po_number ASC, po.id DESC, poi.id ASC
     ";
     $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);

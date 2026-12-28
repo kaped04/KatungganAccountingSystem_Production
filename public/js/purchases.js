@@ -193,8 +193,22 @@ document.addEventListener('DOMContentLoaded', function () {
         updateUnit();
 
         const searchInput = newRow.querySelector('.po-item-search');
-        const clearButton = newRow.querySelector('.po-item-clear-btn');
         const results = newRow.querySelector('.po-item-search-results');
+        const itemError = document.createElement('small');
+        itemError.className = 'po-item-validation-error';
+        itemError.setAttribute('role', 'alert');
+        itemError.hidden = true;
+        searchInput.insertAdjacentElement('afterend', itemError);
+        function validateItemSelection(showEmpty) {
+            const valid = Boolean(select.value);
+            const message = valid ? '' : (searchInput.value.trim()
+                ? 'Select a matching item or add this item to Inventory.'
+                : (showEmpty ? 'Choose an inventory item or add a new item.' : ''));
+            itemError.textContent = message;
+            itemError.hidden = !message;
+            searchInput.classList.toggle('input-error', Boolean(message));
+            return valid;
+        }
 
         // Render the results at document level so modal/table overflow cannot clip them.
         document.body.appendChild(results);
@@ -220,6 +234,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 return option.textContent.toLowerCase().includes(query);
             }).slice(0, 12);
 
+            const addButton = document.createElement('button');
+            addButton.type = 'button';
+            addButton.className = 'btn btn-primary btn-sm po-item-add-result';
+            addButton.textContent = '+ Add Item to Inventory';
+            addButton.addEventListener('click', function () {
+                results.hidden = true;
+                quickAddTargetRow = newRow;
+                quickAddTargetResults = results;
+                resetQuickAddModal(searchInput.value.trim());
+                openModal(quickAddInventoryModal);
+            });
+            results.appendChild(addButton);
+
             if (matches.length) {
                 matches.forEach(function (option) {
                     const result = document.createElement('div');
@@ -243,8 +270,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     function chooseItem() {
                         select.value = option.value;
                         searchInput.value = option.textContent.trim();
-                        clearButton.hidden = false;
                         unitInput.value = option.dataset.unit || '-';
+                        validateItemSelection(false);
                         results.hidden = true;
                         calculatePoTotals();
                     }
@@ -263,61 +290,21 @@ document.addEventListener('DOMContentLoaded', function () {
                 noMatch.textContent = 'No matching inventory item found.';
                 results.appendChild(noMatch);
 
-                const addButton = document.createElement('button');
-                addButton.type = 'button';
-                addButton.className = 'btn btn-primary btn-sm po-item-add-result';
-                addButton.textContent = '+ Add Item to Inventory';
-                addButton.addEventListener('click', function () {
-                    results.hidden = true;
-                    quickAddTargetRow = newRow;
-                    quickAddTargetResults = results;
-                    resetQuickAddModal(searchInput.value.trim());
-                    openModal(quickAddInventoryModal);
-                });
-                results.appendChild(addButton);
-            }
-        }
-
-        function syncExactMatch() {
-            const val = searchInput.value.trim().toLowerCase();
-            if (!val) {
-                select.value = '';
-                unitInput.value = '-';
-                clearButton.hidden = true;
-                return;
-            }
-            if (!select.value) {
-                const match = Array.from(select.options).slice(1).find(function (opt) {
-                    return opt.textContent.trim().toLowerCase() === val;
-                });
-                if (match) {
-                    select.value = match.value;
-                    unitInput.value = match.dataset.unit || '-';
-                    clearButton.hidden = false;
-                }
             }
         }
 
         searchInput.addEventListener('input', function () {
-            clearButton.hidden = this.value === '';
+            select.value = '';
+            unitInput.value = '-';
+            validateItemSelection(true);
             if (this.value.trim() === '') {
                 results.hidden = true;
                 return;
             }
             // Editing the search clears the prior selection until a result is chosen.
-            select.value = '';
-            unitInput.value = '-';
             showItemResults();
         });
-        searchInput.addEventListener('change', syncExactMatch);
-        clearButton.addEventListener('click', function () {
-            searchInput.value = '';
-            select.value = '';
-            unitInput.value = '-';
-            clearButton.hidden = true;
-            results.hidden = true;
-            searchInput.focus();
-        });
+        // Existing inventory items are selected explicitly from autocomplete.
         searchInput.addEventListener('keydown', function (event) {
             if (event.key === 'Enter') {
                 event.preventDefault();
@@ -326,7 +313,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
 
         searchInput.addEventListener('blur', function () {
-            syncExactMatch();
             // Allow the result's Select button to receive its click before hiding.
             window.setTimeout(function () {
                 if (!results.contains(document.activeElement)) results.hidden = true;
@@ -335,7 +321,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (selectedItemId && select.selectedOptions[0]) {
             searchInput.value = select.selectedOptions[0].textContent.trim();
-            clearButton.hidden = false;
         }
 
         newRow.querySelector('.item-qty')?.addEventListener('input', calculatePoTotals);
@@ -346,6 +331,8 @@ document.addEventListener('DOMContentLoaded', function () {
             newRow.remove();
             calculatePoTotals();
         });
+
+        select.addEventListener('change', function () { validateItemSelection(false); });
 
         poItemsBody.appendChild(newRow);
         calculatePoTotals();
@@ -368,27 +355,23 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
 
-        // Auto-match if user typed product name without clicking dropdown
-        rows.forEach(function (row) {
-            const sel = row.querySelector('.item-select');
+        const missingItem = rows.find(function (row) {
+            const select = row.querySelector('.item-select');
             const search = row.querySelector('.po-item-search');
-            if (sel && search && !sel.value && search.value.trim()) {
-                const text = search.value.trim().toLowerCase();
-                const match = Array.from(sel.options).slice(1).find(function (opt) {
-                    return opt.textContent.trim().toLowerCase() === text;
-                });
-                if (match) {
-                    sel.value = match.value;
-                }
+            const error = row.querySelector('.po-item-validation-error');
+            const valid = Boolean(select?.value);
+            if (error && !valid) {
+                error.textContent = search?.value.trim()
+                    ? 'Select a matching item or add this item to Inventory.'
+                    : 'Choose an inventory item or add a new item.';
+                error.hidden = false;
+                search?.classList.add('input-error');
             }
-        });
-
-        const missingItem = rows.some(function (row) {
-            return !row.querySelector('.item-select')?.value;
+            return !valid;
         });
         if (missingItem) {
             event.preventDefault();
-            alert('Search for and select an inventory item for each order line.');
+            missingItem.querySelector('.po-item-search')?.focus();
         }
     });
 
@@ -595,7 +578,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     sel.value = newItem.id;
                     targetRow.querySelector('.item-unit').value = newItem.unit;
                     targetRow.querySelector('.po-item-search').value = newItem.name;
-                    targetRow.querySelector('.po-item-clear-btn').hidden = false;
+                    const itemError = targetRow.querySelector('.po-item-validation-error');
+                    if (itemError) { itemError.hidden = true; itemError.textContent = ''; }
+                    targetRow.querySelector('.po-item-search').classList.remove('input-error');
                 }
 
                 targetRow?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -786,7 +771,6 @@ document.addEventListener('DOMContentLoaded', function () {
         const invoice = field('text', key + '_invoice', groupMeta('invoice_number'), '');
         invoice.maxLength = 100;
         invoice.placeholder = 'Invoice / receipt number';
-        const invoiceDate = field('date', key + '_invoice_date', groupMeta('invoice_date'), '');
         const invoiceFile = field('file', key + '_invoice_file', '');
         invoiceFile.name = 'invoice_files[' + key + ']';
         invoiceFile.accept = '.pdf,.jpg,.jpeg,.png,.webp';
@@ -825,7 +809,6 @@ document.addEventListener('DOMContentLoaded', function () {
         optionalMetadata.className = 'rcv-group-meta rcv-group-optional-meta';
         optionalMetadata.append(
             addField('Invoice / Receipt Number', invoice),
-            addField('Invoice Date (optional)', invoiceDate),
             addField('Receipt / Invoice Scan (optional; max 5MB)', invoiceFile, 'rcv-group-field rcv-group-upload'),
             addField('Remarks (optional)', remarks, 'rcv-group-field rcv-group-remarks')
         );
@@ -1045,6 +1028,9 @@ document.addEventListener('DOMContentLoaded', function () {
             receiptItems = [];
             receiptGroupCounter = 0;
             receiptOverallTotal.textContent = formatMoney(0);
+            const itemCountCell = button.closest('tr')?.querySelector('td.col-items-count');
+            const poItemCount = Number((itemCountCell?.textContent || '').replace(/[^0-9.-]/g, '')) || 0;
+            if (addReceiptGroupButton) addReceiptGroupButton.hidden = poItemCount <= 1;
             receiptSubmitButton.disabled = true;
             receiptSubmitButton.textContent = 'Loading PO Items...';
             openModal(receiptModal);
@@ -1161,27 +1147,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
     const poDetailsCancelButton = document.getElementById('poDetailsCancelBtn');
+    const restorePoForm = document.getElementById('restorePoForm');
+    const restorePoId = document.getElementById('restorePoId');
     const poDetailsHeaderStatus = document.getElementById('poDetailsHeaderStatus');
     poDetailsCancelButton?.addEventListener('click', function () {
         closeModal(poDetailsModal);
         if (cancelPoId) cancelPoId.value = this.dataset.poId || '';
         if (cancelPoNumberDisplay) cancelPoNumberDisplay.textContent = this.dataset.poNumber || '—';
         openModal(cancelPoModal);
-    });
-
-    document.querySelectorAll('.po-clickable-row').forEach(function (row) {
-        const showDetails = function () {
-            row.querySelector('.view-po-btn')?.click();
-        };
-        row.addEventListener('click', function (event) {
-            if (event.target.closest('button, a, input, select, textarea, [data-open-modal]')) return;
-            showDetails();
-        });
-        row.addEventListener('keydown', function (event) {
-            if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
-            event.preventDefault();
-            showDetails();
-        });
     });
 
     document.querySelectorAll('.view-po-btn').forEach(function (btn) {
@@ -1196,6 +1169,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 poNumberBadge.hidden = true;
             }
             if (poDetailsCancelButton) poDetailsCancelButton.hidden = true;
+            if (restorePoForm) restorePoForm.hidden = true;
             if (poDetailsCancelButton?.closest('.modal-footer')) poDetailsCancelButton.closest('.modal-footer').hidden = true;
             if (poDetailsHeaderStatus) poDetailsHeaderStatus.hidden = true;
             openModal(poDetailsModal);
@@ -1269,7 +1243,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                 : (itemStatus === 'Cancelled' ? 'status-rejected' : 'status-pending-approval');
 
                             html += '<tr>';
-                            html += '<td><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
+                            html += '<td style="text-align:left"><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
                             html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
                             html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
                             html += '</tr>';
@@ -1305,7 +1279,6 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '</div></div>';
                             html += '<div class="receipt-history-meta">';
                             html += '<div><span class="label">Invoice / Receipt #</span><strong>' + escapeHtml(r.invoice_number || '—') + '</strong>';
-                            if (r.invoice_date) html += '<div class="description-sub">Invoice date: ' + escapeHtml(formatDisplayDate(r.invoice_date)) + '</div>';
                             if (r.invoice_attachment_url) {
                                 html += '<div><a href="' + escapeHtml(r.invoice_attachment_url) + '" target="_blank" rel="noopener noreferrer">View Scan</a></div>';
                             }
@@ -1381,6 +1354,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         poDetailsCancelButton.dataset.poId = canCancelThisOrder ? String(po.id) : '';
                         poDetailsCancelButton.dataset.poNumber = canCancelThisOrder ? String(po.po_number || '') : '';
                     }
+                    const canRestoreThisOrder = Boolean(data.can_edit_po) && po.status === 'Cancelled';
+                    if (restorePoForm) restorePoForm.hidden = !canRestoreThisOrder;
+                    if (restorePoId) restorePoId.value = canRestoreThisOrder ? String(po.id) : '';
 
                 })
                 .catch(function () {
@@ -1495,6 +1471,9 @@ document.addEventListener('DOMContentLoaded', function () {
         const pendingReportMonth = document.getElementById('pendingReportMonth');
         const pendingReportMonthField = document.getElementById('pendingReportMonthField');
         const pendingReportError = document.getElementById('pendingReportError');
+        printPendingItemsBtn?.addEventListener('click', function () {
+            generatePendingItemsPrint?.click();
+        });
         const updatePendingReportMode = function () {
             const mode = pendingReportMode?.value || 'date';
             if (pendingReportDateField) pendingReportDateField.hidden = mode !== 'date';
@@ -1503,31 +1482,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (pendingReportMonthField) pendingReportMonthField.hidden = mode !== 'month';
             if (pendingReportError) pendingReportError.hidden = true;
         };
-        const getPendingReportRange = function () {
-            const mode = pendingReportMode?.value || 'date';
-            let from = '', to = '';
-            const toIso = function (date) {
-                return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
-            };
-            if (mode === 'date') from = to = pendingReportDate?.value || '';
-            else if (mode === 'range') { from = pendingReportFrom?.value || ''; to = pendingReportTo?.value || ''; }
-            else if (mode === 'week') {
-                const selected = pendingReportWeek?.value || '';
-                if (!/^\d{4}-\d{2}-\d{2}$/.test(selected)) return null;
-                const [year, month, day] = selected.split('-').map(Number);
-                const start = new Date(year, month - 1, day);
-                start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-                const end = new Date(start); end.setDate(end.getDate() + 6);
-                from = toIso(start); to = toIso(end);
-            } else {
-                const selected = pendingReportMonth?.value || '';
-                if (!/^\d{4}-\d{2}$/.test(selected)) return null;
-                const [year, month] = selected.split('-').map(Number);
-                from = selected + '-01'; to = selected + '-' + String(new Date(year, month, 0).getDate()).padStart(2, '0');
-            }
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) return null;
-            return { from: from, to: to };
-        };
+        const getPendingReportRange = function () { return { from: '', to: '' }; };
         pendingReportMode?.addEventListener('change', updatePendingReportMode);
         [pendingReportDate, pendingReportFrom, pendingReportTo, pendingReportWeek, pendingReportMonth, pendingReportSection].forEach(function (field) {
             field?.addEventListener('change', function () { if (pendingReportError) pendingReportError.hidden = true; });
@@ -1536,13 +1491,6 @@ document.addEventListener('DOMContentLoaded', function () {
         generatePendingItemsPrint?.addEventListener('click', function () {
             if (generatePendingItemsPrint.disabled) return;
             const range = getPendingReportRange();
-            if (!range) {
-                if (pendingReportError) {
-                    pendingReportError.textContent = 'Choose valid dates. Date From must be on or before Date To.';
-                    pendingReportError.hidden = false;
-                }
-                return;
-            }
             if (printPendingItemsController) printPendingItemsController.abort();
             printPendingItemsController = new AbortController();
             const section = pendingReportSection?.value || 'checklist';
@@ -1550,7 +1498,7 @@ document.addEventListener('DOMContentLoaded', function () {
             generatePendingItemsPrint.disabled = true;
             generatePendingItemsPrint.textContent = 'Preparing…';
 
-            fetch('purchases.php?api=pending_purchase_items&from=' + encodeURIComponent(range.from) + '&to=' + encodeURIComponent(range.to), {
+            fetch('purchases.php?api=pending_purchase_items', {
                 method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',
@@ -1568,7 +1516,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     window.KatungganPlainPrint({
                         title: report.title,
                         subtitle: report.subtitle,
-                        period: data.period || range.from + ' to ' + range.to,
+                        period: data.period || 'All Pending Purchase Orders',
                         orientation: 'portrait',
                         showSystem: false,
                         showGenerated: false,
@@ -1583,6 +1531,8 @@ document.addEventListener('DOMContentLoaded', function () {
                     if (pendingReportError) {
                         pendingReportError.textContent = error && error.message ? error.message : 'Unable to prepare the pending purchase items report.';
                         pendingReportError.hidden = false;
+                    } else {
+                        alert(error && error.message ? error.message : 'Unable to prepare the pending purchase items report.');
                     }
                 })
                 .finally(function () {

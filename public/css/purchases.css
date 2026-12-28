@@ -1400,7 +1400,9 @@ body.purchases-page .summary-card .summary-note {
 
 .purchase-print-po-toggle {
   display: inline-flex;
+  flex: 0 0 auto;
   width: auto;
+  min-width: max-content;
   height: 36px;
   min-height: 36px;
   align-items: center;
@@ -1415,6 +1417,7 @@ body.purchases-page .summary-card .summary-note {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   transition:
     background-color 0.15s ease,
     border-color 0.15s ease,
@@ -2560,9 +2563,25 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #btnPrintPendingItems {
-  width: 38px;
-  min-width: 38px;
-  padding: 0;
+  width: auto !important;
+  min-width: max-content !important;
+  flex: 0 0 auto !important;
+  padding: 0 12px !important;
+  white-space: nowrap !important;
+}
+
+body.purchases-page .page-header .header-actions {
+  display: flex;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  gap: 8px;
+  min-width: max-content;
+}
+
+body.purchases-page .page-header .header-actions > #btnPrintPendingItems,
+body.purchases-page .page-header .header-actions > #openNewPoModal {
+  flex: 0 0 auto;
+  white-space: nowrap !important;
 }
 
 #btnPrintPendingItems svg {
@@ -2987,3 +3006,11 @@ body.purchases-page .summary-card .summary-note {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+.po-item-validation-error {
+  display: block;
+  margin-top: 3px;
+  color: #b91c1c;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.po-item-validation-error[hidden] { display: none !important; }

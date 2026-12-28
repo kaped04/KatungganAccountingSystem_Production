@@ -1874,7 +1874,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                             <div class="settings-section" id="admin-pin-recovery">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN Recovery</h3>
                                 <p class="settings-small">Issue a random one-time PIN for the shared Admin Security PIN. The Business Administrator must change it before protected account actions can continue.</p>
-                                <form method="post" onsubmit="return confirm('Invalidate the current shared Admin Security PIN and issue a one-time recovery PIN?');">
+                                <form method="post" data-system-confirm="Invalidate the current shared Admin Security PIN and issue a one-time recovery PIN?">
                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                     <input type="hidden" name="action" value="recover_admin_pin">
                                     <button class="btn btn-secondary" type="submit">Issue One-Time Admin PIN</button>
@@ -1883,7 +1883,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                             <div class="settings-section" id="manager-pin-recovery">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">Manager Security PIN Recovery</h3>
                                 <p class="settings-small">Provision or recover an active Manager’s PIN. The one-time PIN is shown only in this IT-only session and must be changed on first use.</p>
-                                <form method="post" onsubmit="return confirm('Issue a new one-time PIN and invalidate the selected Manager’s current PIN?');">
+                                <form method="post" data-system-confirm="Issue a new one-time PIN and invalidate the selected Manager’s current PIN?">
                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                     <input type="hidden" name="action" value="recover_manager_pin">
                                     <label>
@@ -2277,7 +2277,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                     <div class="settings-inline">
                         <span style="font-size: 12px; color: var(--muted);">Showing latest <?= count($backupHistory) ?> archives</span>
                         <?php if ($isItSuperAdmin): ?>
-                            <form method="post" style="margin: 0;" onsubmit="return confirm('Verify registered legacy backups and update metadata only for files that pass integrity verification?');">
+                            <form method="post" style="margin: 0;" data-system-confirm="Verify registered legacy backups and update metadata only for files that pass integrity verification?">
                                 <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                 <input type="hidden" name="action" value="verify_legacy_backups">
                                 <button class="btn btn-secondary btn-sm" type="submit">Verify Legacy Archives</button>
@@ -2368,7 +2368,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <div class="settings-section">
                 <h3 class="profile-card-title">Maintenance Mode</h3>
                 <p class="settings-small">When enabled, authenticated non-IT users are temporarily blocked from the application.</p>
-                <form method="post" class="settings-inline" onsubmit="return confirm('Change maintenance mode for all non-IT users?');">
+                <form method="post" class="settings-inline" data-system-confirm="Change maintenance mode for all non-IT users?">
                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                     <input type="hidden" name="action" value="toggle_maintenance">
                     <label for="maintenanceEnabled" class="settings-small">Mode</label>
@@ -3456,11 +3456,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     const restoreBackupForm = document.getElementById('restoreBackupForm');
     if (restoreBackupForm) {
         restoreBackupForm.addEventListener('submit', function (e) {
-            const confirmed = window.confirm('CONFIRM DATABASE RESTORATION:\n\nAre you sure you want to restore the database?\n\nThis will replace all current accounting records, inventory transactions, and sales data with the contents of the selected backup archive.\n\nA safety pre-restore backup snapshot will be created automatically before proceeding.');
-            if (!confirmed) {
-                e.preventDefault();
-                return false;
+            if (restoreBackupForm.dataset.systemConfirmApproved === 'true') {
+                delete restoreBackupForm.dataset.systemConfirmApproved;
+                return;
             }
+            e.preventDefault();
+            window.KatungganMessage.confirm('CONFIRM DATABASE RESTORATION:\n\nAre you sure you want to restore the database?\n\nThis will replace all current accounting records, inventory transactions, and sales data with the contents of the selected backup archive.\n\nA safety pre-restore backup snapshot will be created automatically before proceeding.').then((confirmed) => {
+                if (!confirmed) return;
+                restoreBackupForm.dataset.systemConfirmApproved = 'true';
+                restoreBackupForm.requestSubmit();
+            });
         });
     }
 

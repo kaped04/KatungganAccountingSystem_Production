@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded',function(){
  document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)close(m)}));
  document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.show').forEach(close)});
  const classSelect=document.getElementById('expenseClassification'), category=document.getElementById('expenseCategory');
+ const expenseForm=document.getElementById('recordExpenseForm');
  const expenseDate=document.getElementById('expenseDate');
  const expenseDateText=document.getElementById('expenseDateText');
  const voucherDateLabel=document.getElementById('voucherDateLabel');
@@ -23,19 +24,11 @@ document.addEventListener('DOMContentLoaded',function(){
  const voucherReferenceNonce=document.querySelector('#recordExpenseForm [name="voucher_reference_nonce"]')?.value||'';
  const bankName=document.getElementById('bankName');
  const bankNameLabel=document.getElementById('bankNameLabel');
- const otherBankNameLabel=document.getElementById('otherBankNameLabel');
- const otherBankName=document.getElementById('otherBankName');
  const checkNumberLabel=document.getElementById('checkNumberLabel');
  const checkNumber=document.getElementById('checkNumber');
  let voucherReferenceRequest=0;
  let paymentReferenceRequest=0;
  let paymentReferenceTimer=null;
- function updateOtherBankField(){
-  const show=paymentMethod?.value==='Check Voucher'&&bankName?.value==='Others';
-  if(otherBankNameLabel)otherBankNameLabel.style.display=show?'grid':'none';
-  if(otherBankName)otherBankName.required=show;
-  if(!show&&otherBankName)otherBankName.value='';
- }
  function updateConditionalPaymentFields(){
   if(!paymentMethod)return;
   const type=paymentMethod.value;
@@ -64,7 +57,7 @@ document.addEventListener('DOMContentLoaded',function(){
    if(!isMayaPayment){mayaTransactionReference.value='';mayaTransactionReference.setCustomValidity('');}
   }
   if(!isMayaPayment&&mayaReferenceValidationMessage){mayaReferenceValidationMessage.hidden=true;mayaReferenceValidationMessage.textContent='';}
-  updateOtherBankField();
+  refreshExpenseFieldIndicators();
  }
  function clearPaymentReferenceValidation(){
   paymentReferenceRequest++;
@@ -89,7 +82,7 @@ document.addEventListener('DOMContentLoaded',function(){
    target=mayaTransactionReference;messageNode=mayaReferenceValidationMessage;
   }else if(type==='Check Voucher'&&bankName?.value&&bankName.value!=='Maya'){
    const number=checkNumber?.value.trim()||'';
-   const bank=bankName.value==='Others'?(otherBankName?.value.trim()||''):bankName.value;
+   const bank=bankName.value;
    if(!bank||!number){if(checkDuplicateValidationMessage){checkDuplicateValidationMessage.hidden=true;checkDuplicateValidationMessage.textContent='';}return;}
    params=new URLSearchParams({action:'validate_payment_reference',reference_type:'check',bank_name:bank,check_number:number});
    target=checkNumber;messageNode=checkDuplicateValidationMessage;
@@ -125,6 +118,7 @@ document.addEventListener('DOMContentLoaded',function(){
   if(referenceNumber){referenceNumber.readOnly=true;referenceNumber.required=isVoucher;referenceNumber.placeholder='Generated automatically';referenceNumber.value='';}
   if(!isVoucher&&bankName)bankName.value='';
   updateConditionalPaymentFields();
+  refreshExpenseFieldIndicators();
   clearPaymentReferenceValidation();
   if(voucherReferenceMessage){voucherReferenceMessage.hidden=true;voucherReferenceMessage.textContent='';}
   if(!isVoucher)return;
@@ -151,7 +145,7 @@ document.addEventListener('DOMContentLoaded',function(){
  }
  paymentMethod?.addEventListener('change',updateVoucherFields);
  bankName?.addEventListener('change',()=>{updateConditionalPaymentFields();clearPaymentReferenceValidation();schedulePaymentReferenceValidation();});
- [checkNumber,otherBankName,mayaTransactionReference].forEach(input=>{
+ [checkNumber,mayaTransactionReference].forEach(input=>{
   input?.addEventListener('input',schedulePaymentReferenceValidation);
   input?.addEventListener('change',schedulePaymentReferenceValidation);
  });
@@ -171,6 +165,13 @@ document.addEventListener('DOMContentLoaded',function(){
   const format=/^\d{0,10}(?:\.\d{0,2})?$/;
   const showAmountError=message=>{amountNotice.textContent=message;amountNotice.hidden=false;};
   const clearAmountError=()=>{amountNotice.textContent='';amountNotice.hidden=true;};
+  const amountError=()=>{
+   const value=expenseAmount.value.trim();
+   if(!value)return 'Enter a positive amount.';
+   if(!/^\d{1,10}(?:\.\d{1,2})?$/.test(value))return 'Enter a valid amount with up to two decimal places.';
+   if(Number(value)<=0)return 'Amount must be greater than zero.';
+   return '';
+  };
   expenseAmount.addEventListener('beforeinput',event=>{
    if(!event.data||!event.inputType?.startsWith('insert'))return;
    const start=expenseAmount.selectionStart??expenseAmount.value.length;
@@ -188,7 +189,8 @@ document.addEventListener('DOMContentLoaded',function(){
     return;
    }
    expenseAmount.dataset.lastValid=expenseAmount.value;
-   clearAmountError();
+   const error=amountError();
+   if(error)showAmountError(error);else clearAmountError();
   });
   expenseAmount.addEventListener('keydown',event=>{
    if(event.key==='-'||event.key==='+'||event.key==='e'||event.key==='E'){
@@ -198,13 +200,61 @@ document.addEventListener('DOMContentLoaded',function(){
   });
   document.getElementById('recordExpenseForm')?.addEventListener('submit',event=>{
    if(/^\.\d{1,2}$/.test(expenseAmount.value)) expenseAmount.value='0'+expenseAmount.value;
-   if(!/^\d{1,10}(?:\.\d{1,2})?$/.test(expenseAmount.value)){
+   if(amountError()){
     event.preventDefault();
-    showAmountError('Enter a positive amount with up to two decimal places.');
+    showAmountError(amountError());
     expenseAmount.focus();
    }
   });
  }
+ function refreshExpenseFieldIndicators(){
+  expenseForm?.querySelectorAll('label').forEach(label=>{
+   const control=label.querySelector('input:not([type="hidden"]),select,textarea');
+   if(!control)return;
+   let title=label.querySelector(':scope > .expense-field-title');
+   if(!title){
+    title=document.createElement('span');
+    title.className='expense-field-title';
+    while(label.firstChild&&label.firstChild!==control)title.appendChild(label.firstChild);
+    label.insertBefore(title,control);
+   }
+   title.querySelector('.expense-field-indicator')?.remove();
+   const indicator=document.createElement('small');
+   indicator.className='expense-field-indicator '+(control.required?'is-required':'is-optional');
+   indicator.textContent=control.required?' *':' Optional';
+   indicator.setAttribute('aria-hidden','true');
+   title.appendChild(indicator);
+   if(control.name==='amount')return;
+   let feedback=label.querySelector('[data-expense-validation]');
+   if(!feedback){
+    feedback=document.createElement('small');
+    feedback.dataset.expenseValidation='';
+    feedback.className='expense-inline-validation';
+    feedback.setAttribute('role','alert');
+    feedback.hidden=true;
+    control.insertAdjacentElement('afterend',feedback);
+    const validate=()=>{
+     const message=control.required&&!control.disabled&&!control.checkValidity()?(control.validationMessage||'This field is required.'):'';
+     feedback.textContent=message;
+     feedback.hidden=!message;
+     control.classList.toggle('input-error',Boolean(message));
+    };
+    control.addEventListener('input',validate);
+    control.addEventListener('change',validate);
+    control.addEventListener('blur',validate);
+   }
+  });
+ }
+ refreshExpenseFieldIndicators();
+ expenseForm?.addEventListener('change',refreshExpenseFieldIndicators);
+ expenseForm?.addEventListener('submit',event=>{
+  const missing=Array.from(expenseForm.querySelectorAll('input,select,textarea')).find(control=>control.required&&!control.disabled&&!control.checkValidity());
+  if(missing){
+   event.preventDefault();
+   missing.reportValidity();
+   missing.focus();
+  }
+ });
  const customCatWrap = document.getElementById('expenseCustomCategoryWrap');
  const customCatInput = document.getElementById('expenseCustomCategory');
  function checkOthersCategory() {

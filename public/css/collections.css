@@ -1603,6 +1603,16 @@ body.collections-page .daily-register-table tbody td:nth-child(4),
   gap: 4px;
 }
 
+.open-shift-modal-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .open-shift-modal-btn:hover {
   background-color: var(--primary) !important;
   color: #ffffff !important;

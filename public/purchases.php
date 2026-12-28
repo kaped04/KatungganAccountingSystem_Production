@@ -119,16 +119,18 @@ if (isset($_GET['api'])) {
                 $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
                 return $date !== false && $date->format('Y-m-d') === $value;
             };
-            if (!$isValidReportDate($reportFrom) || !$isValidReportDate($reportTo) || $reportFrom > $reportTo) {
+            if (($reportFrom !== '' || $reportTo !== '') && (!$isValidReportDate($reportFrom) || !$isValidReportDate($reportTo) || $reportFrom > $reportTo)) {
                 http_response_code(400);
                 echo json_encode(['error' => 'Choose a valid date period. Date From must be on or before Date To.']);
                 exit;
             }
             $orders = pi_pending_purchase_items($pdo);
-            $orders = array_values(array_filter($orders, static function (array $order) use ($reportFrom, $reportTo): bool {
-                $orderDate = substr((string)($order['order_date'] ?? ''), 0, 10);
-                return $orderDate >= $reportFrom && $orderDate <= $reportTo;
-            }));
+            if ($reportFrom !== '' && $reportTo !== '') {
+                $orders = array_values(array_filter($orders, static function (array $order) use ($reportFrom, $reportTo): bool {
+                    $orderDate = substr((string)($order['order_date'] ?? ''), 0, 10);
+                    return $orderDate >= $reportFrom && $orderDate <= $reportTo;
+                }));
+            }
             $rows = [];
             $lastDate = null;
             foreach ($orders as $order) {
@@ -151,7 +153,7 @@ if (isset($_GET['api'])) {
                 'rows' => $rows,
                 'total_items' => count($rows),
                 'generated_at' => pi_datetime(date('Y-m-d H:i:s')),
-                'period' => $reportFrom === $reportTo ? pi_date($reportFrom) : pi_date($reportFrom) . ' to ' . pi_date($reportTo),
+                'period' => $reportFrom === '' ? 'All Pending Purchase Orders' : ($reportFrom === $reportTo ? pi_date($reportFrom) : pi_date($reportFrom) . ' to ' . pi_date($reportTo)),
             ], JSON_UNESCAPED_UNICODE);
             exit;
         }
@@ -395,6 +397,7 @@ if (isset($_GET['api'])) {
                 'can_receive_delivery' => $canReceiveDelivery,
                 'can_approve_excess' => $canApproveExcess,
                 'can_cancel_po' => $canCancelPo,
+                'can_edit_po' => $canCancelPo,
                 'current_user_name' => $currentUser['name'] . ' [' . $currentUser['role'] . ']',
                 'csrf_token' => pi_csrf_token()
             ]);
@@ -427,6 +430,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         'receive_items' => ['Purchase & Payables', 'receive_delivery'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
+        'restore_po' => ['Purchase & Payables', 'edit'],
     ][$action] ?? null;
     if ($action === 'create_po') {
         auth_require_permission($pdo, 'Purchase & Payables', 'add');
@@ -978,6 +982,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             exit;
         }
 
+        if ($action === 'restore_po') {
+            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            if (!$poId) throw new RuntimeException('Invalid PO.');
+            $restoreStmt = $pdo->prepare("UPDATE purchase_orders SET status='Pending', updated_at=NOW() WHERE id=? AND status='Cancelled'");
+            $restoreStmt->execute([$poId]);
+            if ($restoreStmt->rowCount() !== 1) throw new RuntimeException('Only a cancelled Purchase Order can be restored.');
+            pi_audit($pdo, 'Restore Cancelled PO', 'purchase_orders', $poId, []);
+            $numberStmt = $pdo->prepare('SELECT po_number FROM purchase_orders WHERE id=?');
+            $numberStmt->execute([$poId]);
+            pi_set_flash('success', 'Purchase Order ' . $numberStmt->fetchColumn() . ' has been restored to Pending.');
+            header('Location: purchases.php');
+            exit;
+        }
+
     } catch (Exception $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -1244,7 +1262,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         <div class="print-header" style="display: none;">
             <div class="print-brand">
                 <h2><?= htmlspecialchars(mb_strtoupper('Katunggan Cove resort', 'UTF-8'), ENT_QUOTES, 'UTF-8') ?></h2>
-                <p><?php $poPrintAddress = trim(app_general_setting($pdo, 'business_address')); ?><?= htmlspecialchars($poPrintAddress !== '' ? $poPrintAddress . ' · ' : '', ENT_QUOTES, 'UTF-8') ?>katunggancoveresort@gmail.com</p>
                 <h1>Purchase Orders Report</h1>
                 <p>Procurement Orders and Fulfillment Status</p>
             </div>
@@ -1259,13 +1276,14 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p class="page-description">Create purchase orders and receive physical deliveries with complete traceability.</p>
             </div>
             <div class="header-actions">
-                <button type="button" class="report-export-toggle purchase-print-po-toggle" id="btnPrintPendingItems" data-open-modal="printPoModal" aria-label="Print Purchase Order" title="Print Purchase Order">
+                <button type="button" class="btn btn-secondary purchase-print-po-toggle" id="btnPrintPendingItems">
                     <svg aria-hidden="true" viewBox="0 0 24 24" focusable="false">
                         <path d="M6 9V3h12v6"></path>
                         <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
                         <path d="M6 14h12v7H6z"></path>
                         <path d="M18 12h.01"></path>
                     </svg>
+                    Print Pending PO
                 </button>
                 <?php if ($canCreatePo): ?>
                     <button type="button" class="btn btn-primary" id="openNewPoModal" data-open-modal="createPoModal">+ New PO</button>
@@ -1276,7 +1294,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         <div class="modal" id="printPoModal" aria-hidden="true">
             <div class="modal-dialog">
                 <div class="modal-header">
-                    <div><h2>Print Purchase Order</h2><p>Choose the section and date period to include in the printout.</p></div>
+                    <div><h2>Print Pending Purchase Orders</h2><p>Only Purchase Orders with Pending status are included.</p></div>
                     <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
                 </div>
                 <div class="modal-body print-po-modal-body">
@@ -1288,30 +1306,11 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <option value="items">Pending Item Details</option>
                         </select>
                     </div>
-                    <div class="filter-field">
-                        <label for="pendingReportMode">Date filter</label>
-                        <select id="pendingReportMode">
-                            <option value="date">Date</option><option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option>
-                        </select>
-                    </div>
-                    <div class="filter-field" id="pendingReportDateField">
-                        <label for="pendingReportDate">Date</label><input type="date" id="pendingReportDate">
-                    </div>
-                    <div class="report-date-range" id="pendingReportRangeFields" hidden>
-                        <div class="filter-field"><label for="pendingReportFrom">Date From</label><input type="date" id="pendingReportFrom"></div>
-                        <div class="filter-field"><label for="pendingReportTo">Date To</label><input type="date" id="pendingReportTo"></div>
-                    </div>
-                    <div class="filter-field" id="pendingReportWeekField" hidden>
-                        <label for="pendingReportWeek">Week of</label><input type="date" id="pendingReportWeek">
-                    </div>
-                    <div class="filter-field" id="pendingReportMonthField" hidden>
-                        <label for="pendingReportMonth">Month</label><input type="month" id="pendingReportMonth">
-                    </div>
                     <div class="report-generation-error" id="pendingReportError" role="alert" hidden></div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
-                    <button type="button" class="btn btn-primary" id="generatePendingItemsPrint">Print Selected Section</button>
+                    <button type="button" class="btn btn-primary" id="generatePendingItemsPrint">Print Pending PO</button>
                 </div>
             </div>
         </div>
@@ -1401,7 +1400,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                 elseif ($status === 'Cancelled' || $status === 'Rejected') $badgeClass = 'status-rejected';
 
                                 ?>
-                                <tr class="po-clickable-row" data-po-id="<?= (int)$po['id'] ?>" tabindex="0" aria-label="View purchase order details for <?= pi_h($po['po_number']) ?>">
+                                <tr data-po-id="<?= (int)$po['id'] ?>">
                                     <td class="col-po-no">
                                         <button type="button" class="link-btn view-po-btn" data-po-id="<?= (int) $po['id'] ?>">
                                             <strong><?= pi_h($po['po_number']) ?></strong>
@@ -1662,7 +1661,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         <h3>Receipt Groups</h3>
                         <p>Each group represents one supplier receipt or invoice. Unselected items remain available for the next group or receiving transaction.</p>
                     </div>
-                    <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn">+ Add Another Supplier / Receipt</button>
+                    <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn" hidden>+ Add Another Supplier / Receipt</button>
                 </div>
                 <div id="receiptGroupsContainer" class="rcv-groups-container"></div>
                 <div class="rcv-overall-total">Total <strong id="rcvOverallTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong></div>
@@ -1732,6 +1731,12 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         </div>
 
         <div class="modal-footer">
+            <form method="post" action="purchases.php" id="restorePoForm" hidden>
+                <input type="hidden" name="_csrf" value="<?= pi_h(pi_csrf_token()) ?>">
+                <input type="hidden" name="action" value="restore_po">
+                <input type="hidden" name="po_id" id="restorePoId">
+                <button type="submit" class="btn btn-primary">Edit / Restore Purchase Order</button>
+            </form>
             <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
         </div>
     </div>
@@ -1744,7 +1749,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <div class="po-item-picker">
                 <div class="po-item-search-controls">
                     <input type="text" class="po-item-search" placeholder="Type product name" autocomplete="off" aria-label="Search catalog items">
-                    <button type="button" class="po-item-clear-btn" aria-label="Clear selected product" hidden>&times;</button>
                 </div>
                 <div class="po-item-search-results" hidden></div>
             <select name="items[__INDEX__][item_id]" class="item-select" hidden>

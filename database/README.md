@@ -93,6 +93,9 @@ login page.
 removes the unused `app_users.profile_photo_path` column after profile-photo
 upload and display support has been removed. It does not change user rows or
 other account fields.
+[`migrations/046_allow_duplicate_collection_control_numbers.sql`](./migrations/046_allow_duplicate_collection_control_numbers.sql)
+allows control numbers to repeat across collections and revenue category rows
+while retaining their existing lookup indexes.
 [`migrations/20261231_account_security_metadata.sql`](./migrations/20261231_account_security_metadata.sql)
 adds a nullable password-change timestamp for future account password changes
 and resets. Existing timestamps remain NULL unless the Account section can

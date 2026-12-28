@@ -145,6 +145,41 @@
   box-shadow: var(--shadow);
 }
 
+.expense-date-filter {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  background: #f8fafc;
+}
+
+.expense-date-filter .filter-field {
+  min-width: 175px;
+}
+
+.expense-date-filter input[type="date"] {
+  min-height: 40px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+}
+
+.expense-date-filter .btn {
+  min-height: 40px;
+}
+
+@media (max-width: 640px) {
+  .expense-date-filter .filter-field,
+  .expense-date-filter .btn {
+    width: 100%;
+  }
+}
+
 .expenses-table-panel .panel-header {
   display: flex;
   align-items: center;
@@ -1272,3 +1307,28 @@
 
   #expenseReportsModal .expenses-report-preview table { min-width: 640px !important; }
 }
+.expense-field-indicator {
+  display: inline;
+  margin-left: 3px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.expense-field-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  width: fit-content;
+  max-width: 100%;
+}
+.expense-field-indicator.is-required { color: #b91c1c; }
+.expense-field-indicator.is-optional { color: #64748b; font-weight: 400; }
+.expense-inline-validation,
+.expense-amount-validation {
+  display: block;
+  margin-top: 3px;
+  color: #b91c1c;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.expense-inline-validation[hidden],
+.expense-amount-validation[hidden] { display: none !important; }

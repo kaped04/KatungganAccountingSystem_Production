@@ -19,34 +19,6 @@
             const headerRow = table.querySelector('thead tr');
             if (!headerRow) return;
 
-            const headerCells = Array.from(headerRow.children).filter(function (cell) {
-                return cell.matches('th,td');
-            });
-            const remarksIndexes = headerCells
-                .map(function (cell, index) {
-                    return /^remarks?$/i.test(cell.textContent.trim()) ? index : -1;
-                })
-                .filter(function (index) { return index >= 0; });
-
-            remarksIndexes.reverse().forEach(function (columnIndex) {
-                table.querySelectorAll('tr').forEach(function (row) {
-                    const cells = Array.from(row.children).filter(function (cell) {
-                        return cell.matches('th,td');
-                    });
-                    let currentColumn = 0;
-                    cells.some(function (cell) {
-                        const span = Math.max(1, cell.colSpan || 1);
-                        const coversRemovedColumn = columnIndex >= currentColumn
-                            && columnIndex < currentColumn + span;
-                        currentColumn += span;
-                        if (!coversRemovedColumn) return false;
-                        if (span > 1) cell.colSpan = span - 1;
-                        else cell.remove();
-                        return true;
-                    });
-                });
-            });
-
             const currentHeaders = Array.from(headerRow.children).filter(function (cell) {
                 return cell.matches('th,td');
             });
@@ -126,12 +98,10 @@
         const tableHtml = normalizePrintTables(opts.tableHtml || '');
         const showSystem = opts.showSystem === true;
         const showGenerated = opts.showGenerated === true;
-        const showPrintTimestamp = opts.showPrintTimestamp !== false;
         const showSignatureFooter = opts.showSignatureFooter !== false;
         const centerHeadings = opts.centerHeadings === true;
         const centerHeader = opts.centerHeader === true;
         const reportClass = opts.reportClass === 'daily-collection-register' ? ' daily-collection-register' : '';
-        const businessDetails = [window.KatungganSettings?.businessAddress, window.KatungganSettings?.businessContact, window.KatungganSettings?.businessEmail].filter(Boolean).map(escapeHtml).join(' · ');
 
         let metaHtml = `<div>Reporting Period: <strong>${escapeHtml(period)}</strong></div>`;
         if (showGenerated) metaHtml += `<div>Generated: <strong>${escapeHtml(generatedAt)}</strong></div>`;
@@ -757,6 +727,7 @@
     #plainPrintTheme.portrait table.inventory-report-print-table th:nth-child(6) { width: 11% !important; }
     #plainPrintTheme,
     #plainPrintTheme * {
+        font-family: Arial, Inter, sans-serif !important;
         box-shadow: none !important;
         text-shadow: none !important;
     }
@@ -835,15 +806,17 @@
         display: table-header-group !important;
     }
     #plainPrintTheme thead th {
-        padding: 4px 6px !important;
+        padding: 8px 10px !important;
         border: 0 !important;
         border-top: 1px solid #6b7280 !important;
         border-bottom: 1px solid #6b7280 !important;
         color: #111827 !important;
-        font-size: 8.5pt !important;
+        font-size: 8pt !important;
         font-weight: 700 !important;
-        text-align: left !important;
-        vertical-align: bottom !important;
+        text-align: center !important;
+        vertical-align: middle !important;
+        white-space: nowrap !important;
+        line-height: 1.2 !important;
     }
     #plainPrintTheme tbody td,
     #plainPrintTheme tbody th {
@@ -976,20 +949,18 @@
     <div class="print-header">
         <div class="print-header-left">
             <div class="print-resort">${escapeHtml(window.KatungganSettings?.businessName || '')}</div>
-            ${businessDetails ? `<div class="print-business-details">${businessDetails}</div>` : ''}
             <div class="print-title">${escapeHtml(title)}</div>
             ${subtitle ? `<div class="print-subtitle">${escapeHtml(subtitle)}</div>` : ''}
         </div>
         <div class="print-header-right">
             <div class="print-meta-grid">
                 ${metaHtml}
-                ${showPrintTimestamp ? `<div class="print-generated-at">Printed on: <strong>${escapeHtml(generatedAt)}</strong></div>` : ''}
             </div>
         </div>
     </div>
     ${noticeHtml}
     ${tableHtml}
-    ${showSignatureFooter ? `<div class="print-footer"><span>Printed on ${escapeHtml(generatedAt)}</span><div class="print-signatures"><span>Prepared by: __________________</span><span>Verified by: __________________</span></div></div>` : ''}
+    ${showSignatureFooter ? `<div class="print-footer"><div class="print-signatures"><span>Prepared by: __________________</span><span>Verified by: __________________</span></div></div>` : ''}
 </body>
 </html>`;
 

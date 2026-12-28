@@ -131,7 +131,7 @@ if ($isPaymentReferenceCheckRequest) {
         if ($referenceType === 'check') {
             $bankName = trim((string)($_GET['bank_name'] ?? ''));
             $checkNumber = trim((string)($_GET['check_number'] ?? ''));
-            if ($bankName === '' || strlen($bankName) > 80 || $checkNumber === '' || strlen($checkNumber) > 80) {
+            if ($bankName !== 'Security Bank' || $checkNumber === '' || strlen($checkNumber) > 80) {
                 http_response_code(400);
                 echo json_encode(['error' => 'Enter the bank and check number.']);
                 exit;
@@ -184,12 +184,12 @@ try {
             $class = (string)($_POST['classification'] ?? '');
             $category = trim((string)($_POST['category'] ?? ''));
             $payee = trim((string)($_POST['payee'] ?? ''));
+            if ($payee === '') throw new RuntimeException('Enter a Payee/Vendor.');
             $amountRaw = trim((string)($_POST['amount'] ?? ''));
             $method = $selectedPaymentMethod;
             $reference = trim((string)($_POST['reference_number'] ?? ''));
             $paymentReferenceNumber = trim((string)($_POST['payment_reference_number'] ?? ''));
             $bankChoice = trim((string)($_POST['bank_name'] ?? ''));
-            $otherBankName = trim((string)($_POST['other_bank_name'] ?? ''));
             $bankName = '';
             $bankAccount = '';
             $checkNumber = trim((string)($_POST['check_number'] ?? ''));
@@ -216,10 +216,10 @@ try {
                 }
             }
             if ($voucherType === 'Check Voucher') {
-                if (!in_array($bankChoice, ['Security Bank', 'Maya', 'Others'], true)) {
+                if (!in_array($bankChoice, ['Security Bank', 'Maya'], true)) {
                     throw new RuntimeException('Choose a bank for the check voucher.');
                 }
-                $bankName = $bankChoice === 'Others' ? $otherBankName : $bankChoice;
+                $bankName = $bankChoice;
                 if ($bankName === '' || strlen($bankName) > 80) {
                     throw new RuntimeException('Choose a valid bank for the check voucher.');
                 }
@@ -271,7 +271,12 @@ try {
                 throw new RuntimeException('The selected category does not match the classification.');
             }
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || !is_finite((float)$amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
-            if (!in_array($method, ['Cash','Credit Card','Online','Maya','Check','Bank Transfer','GCash'], true)) {
+            $allowedMethods = match ($voucherType) {
+                'Cash Voucher' => ['Cash'],
+                'Check Voucher' => ['Check', 'Maya'],
+                default => ['Cash', 'Credit Card', 'Online'],
+            };
+            if (!in_array($method, $allowedMethods, true)) {
                 throw new RuntimeException('Choose a valid payment method.');
             }
             $pdo->beginTransaction();
@@ -590,6 +595,15 @@ try {
 </section> -->
 <section class="panel expenses-table-panel">
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
+    <form method="get" action="expenses.php" class="expense-date-filter report-filters" aria-label="Filter expense records by date">
+        <div class="filter-field"><label for="expenseListFrom">Date From</label><input type="date" id="expenseListFrom" name="from" value="<?=ex_h($from)?>"></div>
+        <div class="filter-field"><label for="expenseListTo">Date To</label><input type="date" id="expenseListTo" name="to" value="<?=ex_h($to)?>"></div>
+        <?php foreach (['classification' => $classFilter, 'category' => $categoryFilter, 'status' => $statusFilter, 'search' => $search] as $filterName => $filterValue): ?>
+            <?php if ($filterValue !== '' && $filterValue !== 'All'): ?><input type="hidden" name="<?=ex_h($filterName)?>" value="<?=ex_h($filterValue)?>"><?php endif; ?>
+        <?php endforeach; ?>
+        <button type="submit" class="btn btn-primary">Apply Filter</button>
+        <?php if ($from !== '' || $to !== ''): ?><a class="btn btn-secondary" href="expenses.php<?= $classFilter !== 'All' || $categoryFilter !== 'All' || $statusFilter !== 'All' || $search !== '' ? '?' . ex_h(http_build_query(array_filter(['classification' => $classFilter !== 'All' ? $classFilter : '', 'category' => $categoryFilter !== 'All' ? $categoryFilter : '', 'status' => $statusFilter !== 'All' ? $statusFilter : '', 'search' => $search], static fn($value) => $value !== ''))) : '' ?>">Clear Dates</a><?php endif; ?>
+    </form>
     <div class="table-wrap">
         <table class="data-table expenses-register-table">
             <thead><tr><th>Date</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
@@ -766,16 +780,15 @@ try {
 <label id="voucherDateLabel" style="display:none;"><span id="voucherDateText">Voucher Date</span><input type="date" name="voucher_date" id="voucherDate"></label>
 <label>Classification<select name="classification" id="expenseClassification" required><option value="">Choose classification</option><option value="OPEX">Operating Expense (OPEX)</option><option value="COS">Cost of Services (COS)</option></select></label>
 <label>Category<select name="category" id="expenseCategory" required disabled><option value="">Choose classification first</option></select></label>
-<div id="expenseCustomCategoryWrap" style="display:none;"><label><span class="expense-required-label">Specify Category <span style="color:#b91c1c;">*</span></span><input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
-<label>Payee / Vendor<input name="payee" maxlength="160" placeholder="Supplier, utility, employee, or vendor"></label>
+<div id="expenseCustomCategoryWrap" style="display:none;"><label>Specify Category<input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
+<label>Payee / Vendor<input name="payee" maxlength="160" required placeholder="Supplier, utility, employee, or vendor"></label>
 <label>Amount (<?=htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8')?>)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
-<label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Maya">Maya</option><option value="Bank Transfer">Bank Transfer</option><option value="GCash">GCash</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
+<label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
 <label id="mayaPaymentAccountLabel" style="display:none;">Payment Account<input type="text" value="Cash in Bank – Maya" readonly></label>
-<label id="mayaTransactionReferenceLabel" style="display:none;"><span class="expense-required-label">Transaction Reference Number<span style="color:#b91c1c;"> *</span></span><input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<label id="mayaTransactionReferenceLabel" style="display:none;">Transaction Reference Number<input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label id="referenceNumberLabel" style="display:none;">Reference Number<input name="reference_number" id="referenceNumber" maxlength="100" placeholder="Generated automatically" readonly><small id="voucherReferenceMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
-<label id="bankNameLabel" style="display:none;"><span class="expense-required-label">Bank Name<span style="color:#b91c1c;"> *</span></span><select name="bank_name" id="bankName"><option value="">Choose bank</option><option value="Security Bank">Security Bank</option><option value="Maya">Maya</option><option value="Others">Others</option></select></label>
-<label id="otherBankNameLabel" style="display:none;"><span class="expense-required-label">Bank or Financial Institution Name<span style="color:#b91c1c;"> *</span></span><input name="other_bank_name" id="otherBankName" maxlength="80" placeholder="Enter bank or institution name"></label>
-<label id="checkNumberLabel" style="display:none;"><span class="expense-required-label">Check Number<span style="color:#b91c1c;"> *</span></span><input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<label id="bankNameLabel" style="display:none;">Bank Name<select name="bank_name" id="bankName"><option value="">Choose bank</option><option value="Security Bank">Security Bank</option><option value="Maya">Maya</option></select></label>
+<label id="checkNumberLabel" style="display:none;">Check Number<input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
 </div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
 <?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="current-password" placeholder="Enter 8-digit Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>

@@ -297,5 +297,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             });
         });
     </script>
+    <script src="js/system_messages.js?v=<?= filemtime(__DIR__ . '/js/system_messages.js') ?>"></script>
 </body>
 </html>

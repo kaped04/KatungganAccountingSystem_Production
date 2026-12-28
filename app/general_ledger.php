@@ -1090,6 +1090,39 @@ function gl_fund_account_roles(PDO $pdo): array
     return $roles;
 }
 
+/** Resolve the two accounts for an unused-cash return from its posted advance. */
+function gl_fund_return_accounts(PDO $pdo, int $advanceId): array
+{
+    if (!$pdo->inTransaction()) throw new LogicException('Fund return account resolution requires a transaction.');
+    $advanceStmt = $pdo->prepare("SELECT j.id FROM journal_entries j
+        WHERE j.id=? AND j.source_table='manual_revolving' AND j.source_id IS NULL
+          AND j.source_key LIKE 'fund:Advance:%' AND j.status='Posted'
+          AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of_id=j.id AND r.status='Posted')
+        FOR UPDATE");
+    $advanceStmt->execute([$advanceId]);
+    if (!$advanceStmt->fetchColumn()) throw new RuntimeException('Choose an active, posted original revolving fund advance.');
+
+    $linesStmt = $pdo->prepare("SELECT account_id,debit_amount,credit_amount FROM journal_entry_lines
+        WHERE journal_entry_id=? ORDER BY id FOR UPDATE");
+    $linesStmt->execute([$advanceId]);
+    $debitLines = [];
+    $creditLines = [];
+    foreach ($linesStmt->fetchAll(PDO::FETCH_ASSOC) as $line) {
+        if ((float)$line['debit_amount'] > 0 && (float)$line['credit_amount'] == 0.0) $debitLines[] = $line;
+        elseif ((float)$line['credit_amount'] > 0 && (float)$line['debit_amount'] == 0.0) $creditLines[] = $line;
+        else throw new RuntimeException('The selected advance has invalid journal lines and cannot be returned automatically.');
+    }
+    if (count($debitLines) !== 1 || count($creditLines) !== 1
+        || round((float)$debitLines[0]['debit_amount'], 2) !== round((float)$creditLines[0]['credit_amount'], 2)) {
+        throw new RuntimeException('The selected advance does not have one balanced fund and funding account.');
+    }
+    return [
+        'debit_account_id' => (int)$creditLines[0]['account_id'],
+        'credit_account_id' => (int)$debitLines[0]['account_id'],
+        'original_amount' => round((float)$debitLines[0]['debit_amount'], 2),
+    ];
+}
+
 function gl_validate_fund(PDO $pdo, string $kind, int $parent, string $date, int $dr, int $cr, float $amount): void
 {
     if (!$pdo->inTransaction()) throw new LogicException('Fund posting requires a transaction.');
@@ -1117,15 +1150,22 @@ function gl_validate_fund(PDO $pdo, string $kind, int $parent, string $date, int
           AND j.status='Posted' AND r.id IS NULL FOR UPDATE");
     $history->execute([$parent,$parent]);
     $fund = null;
+    $payment = null;
     $balance = [];
     foreach ($history as $line) {
         if ($line['entry_date'] > $date) throw new RuntimeException('Use a date on or after the latest fund movement.');
         $id = (int)$line['account_id'];
         if ($line['id']==$parent && $line['debit_amount']>0) $fund = $id;
+        if ($line['id']==$parent && $line['credit_amount']>0) $payment = $id;
         $balance[$id] = ($balance[$id] ?? 0) + $line['debit_amount'] - $line['credit_amount'];
     }
-    if ($fund !== ($kind==='Refund' ? $dr : $cr) || round($balance[$cr] ?? 0,2) < $amount) {
+    if ($fund !== ($kind==='Refund' ? $dr : $cr) || ($kind==='Return' && $payment !== $dr)) {
         throw new RuntimeException('Check the advance account and remaining fund or refundable expense balance.');
+    }
+    if (round($balance[$cr] ?? 0,2) < $amount) {
+        throw new RuntimeException($kind === 'Return'
+            ? 'The return amount exceeds the remaining unliquidated advance balance.'
+            : 'Check the advance account and remaining fund or refundable expense balance.');
     }
 }
 

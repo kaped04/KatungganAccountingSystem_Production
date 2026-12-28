@@ -199,9 +199,7 @@ function app_business_contact_line(PDO $pdo): string
 {
     $settings = app_general_settings($pdo);
     $values = array_filter([
-        trim((string)($settings['business_address'] ?? '')),
         trim((string)($settings['business_contact'] ?? '')),
-        trim((string)($settings['business_email'] ?? '')),
     ], static fn(string $value): bool => $value !== '');
     return implode(' · ', array_map(static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES, 'UTF-8'), $values));
 }
