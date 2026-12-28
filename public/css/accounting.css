@@ -447,9 +447,10 @@ details summary {
   color: #b91c1c;
 }
 
-/* Maintain a stable scrollbar gutter so opening/closing modals never shifts the background layout */
-html {
-  scrollbar-gutter: stable;
+/* Modal locking measures and compensates for the scrollbar at runtime. Do not
+   reserve a second gutter here: it can remain visible beside fixed overlays. */
+html:has(.accounting-page) {
+  scrollbar-gutter: auto;
 }
 
 html.modal-open,

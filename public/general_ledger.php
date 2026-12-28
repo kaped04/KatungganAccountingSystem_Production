@@ -2872,20 +2872,25 @@ window.accountingReportConfig = {
     const reverseModal = document.getElementById('reverseModal');
 
     let savedScrollY = 0;
+    let savedBodyPaddingRight = '';
 
     const openModal = (m) => {
         if (!m) return;
-        // Save current scroll position so page never jumps or shifts
-        savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
-
-        // Calculate scrollbar width and compensate with padding-right to guarantee zero horizontal shift
-        const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-        if (scrollbarWidth > 0) {
-            document.body.style.paddingRight = `${scrollbarWidth}px`;
+        if (!document.querySelector('.modal.show')) {
+            // Measure the actual layout change caused by locking scroll. The
+            // stable scrollbar gutter may already reserve the needed space.
+            savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+            savedBodyPaddingRight = document.body.style.paddingRight;
+            const beforeLockWidth = document.documentElement.clientWidth;
+            document.documentElement.classList.add('modal-open');
+            document.body.classList.add('modal-open');
+            const afterLockWidth = document.documentElement.clientWidth;
+            const releasedGutter = Math.max(0, afterLockWidth - beforeLockWidth);
+            if (releasedGutter > 0) {
+                const currentPadding = parseFloat(getComputedStyle(document.body).paddingRight) || 0;
+                document.body.style.paddingRight = `${currentPadding + releasedGutter}px`;
+            }
         }
-
-        document.documentElement.classList.add('modal-open');
-        document.body.classList.add('modal-open');
 
         m.hidden = false;
         m.setAttribute('aria-hidden', 'false');
@@ -2901,7 +2906,7 @@ window.accountingReportConfig = {
         if (!document.querySelector('.modal.show')) {
             document.documentElement.classList.remove('modal-open');
             document.body.classList.remove('modal-open');
-            document.body.style.paddingRight = '';
+            document.body.style.paddingRight = savedBodyPaddingRight;
             window.scrollTo(0, savedScrollY);
         }
     };
