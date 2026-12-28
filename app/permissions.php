@@ -81,6 +81,49 @@ function auth_effective_permissions(PDO $pdo, array $user): array
     return $permissions;
 }
 
+/** Apply role boundaries after resolving role grants and personal overrides.
+ * The SQL scope always uses the daily_sales_reports alias r.
+ */
+function auth_shift_access(PDO $pdo, array $user): array
+{
+    $permissions = auth_effective_permissions($pdo, $user);
+    $grants = $permissions['Daily Sales / Shift Summary'] ?? [];
+    $id = (int)($user['id'] ?? 0);
+    $role = (string)($user['role'] ?? $user['role_name'] ?? '');
+    $view = $id > 0 && !empty($grants['view']);
+    $prepare = $view && auth_is_staff_role_name($role);
+    $manager = $view && auth_user_is_manager(['role' => $role]);
+    $check = $manager && !empty($grants['check']);
+    $scope = match (true) {
+        !$view => '0=1',
+        $prepare => "r.created_by_user_id = $id",
+        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received')",
+        default => "r.status IN ('Checked','Cash Received')",
+    };
+    return [
+        'view' => $view,
+        'prepare' => $prepare,
+        'submit' => $prepare && !empty($grants['submit']),
+        'check' => $check && !empty($permissions['General Ledger']['post']),
+        'return' => $manager && !empty($grants['return']),
+        'cash' => $check,
+        'history' => $view && strcasecmp($role, 'Admin') === 0,
+        'scope' => $scope,
+        'statuses' => !$view ? [] : ($prepare ? ['Open','Submitted','Checked']
+            : ($manager ? ['Submitted','Checked'] : ['Checked'])),
+    ];
+}
+
+function shift_display_status(string $status): string
+{
+    return match ($status) {
+        'Returned for Correction' => 'Open',
+        'Submitted for Review' => 'Submitted',
+        'Cash Received' => 'Checked',
+        default => $status,
+    };
+}
+
 function auth_user_has_permission(PDO $pdo, array $user, string $moduleName, string $permissionName): bool
 {
     $permissions = auth_effective_permissions($pdo, $user);

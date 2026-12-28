@@ -172,7 +172,7 @@ function notifications_user_can_view_link(PDO $pdo, ?int $userId, ?string $linkU
     $module = null;
     if ($path === 'purchases.php' && isset($queryParams['view_po'])) {
         $module = 'Purchase & Payables';
-    } elseif ($path === 'collections.php' && isset($queryParams['report_id'])) {
+    } elseif ($path === 'collections.php' && (isset($queryParams['report_id']) || isset($queryParams['focus_shift_report']))) {
         $module = 'Daily Sales / Shift Summary';
     }
     if ($module === null) {
@@ -183,6 +183,14 @@ function notifications_user_can_view_link(PDO $pdo, ?int $userId, ?string $linkU
         WHERE u.id = ? AND u.status = 'Active' LIMIT 1");
     $stmt->execute([$userId]);
     $user = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($user && $module === 'Daily Sales / Shift Summary') {
+        $id = filter_var($queryParams['report_id'] ?? $queryParams['focus_shift_report'], FILTER_VALIDATE_INT);
+        if (!$id) return false;
+        $scope = auth_shift_access($pdo, $user)['scope'];
+        $visible = $pdo->prepare("SELECT 1 FROM daily_sales_reports r WHERE r.id=? AND ($scope)");
+        $visible->execute([$id]);
+        return (bool)$visible->fetchColumn();
+    }
     return is_array($user) && auth_user_has_permission($pdo, $user, $module, 'view');
 }
 

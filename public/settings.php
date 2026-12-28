@@ -534,6 +534,76 @@ $generalSettings = app_general_settings($pdo);
 $generalFormValues = $generalSettings;
 $pinExists = is_string($pinRow) && $pinRow !== '';
 $managerPinState = $isManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
+// A short-lived, single-use grant links the two dialogs without retaining a PIN.
+function settings_admin_pin_change(PDO $pdo, array $user, string $action, bool $businessAdmin): array
+{
+    $actor = (int)$user['id'];
+    $grant = $_SESSION['admin_pin_change'] ?? null;
+    $token = (string)($_POST['grant'] ?? '');
+    $matches = $grant && $grant['actor'] === $actor && hash_equals($grant['token'], $token);
+    if ($action === 'cancel_admin_pin_change') {
+        if ($matches) unset($_SESSION['admin_pin_change']);
+        return ['ok'=>true];
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $hash = (string)$pdo->query("SELECT setting_value FROM app_security_settings
+            WHERE setting_key='admin_pin_hash' FOR UPDATE")->fetchColumn();
+        $version = hash('sha256', $hash);
+        $recovered = $pdo->query("SELECT setting_value FROM app_security_settings
+            WHERE setting_key='admin_pin_must_change'")->fetchColumn() === '1';
+        if (!$businessAdmin && ($hash === '' || $recovered)) {
+            throw new DomainException('The Business Administrator must complete PIN setup or recovery first.');
+        }
+        if ($action === 'verify_admin_pin_change') {
+            unset($_SESSION['admin_pin_change']);
+            $rate = auth_login_rate_state($pdo, 'username', 'admin-pin-change:' . $actor);
+            if ($rate['locked_seconds'] > 0) {
+                throw new DomainException('Too many attempts. Please try again later.');
+            }
+            $current = (string)($_POST['current_pin'] ?? '');
+            if ($hash !== '' && (!preg_match('/\A[0-9]{8}\z/', $current) || !password_verify($current, $hash))) {
+                auth_login_rate_record_failure($pdo, 'username', $rate, 5, 900);
+                settings_audit_general_settings($pdo, $user, 'Admin PIN verification failed');
+                $pdo->commit();
+                return ['error'=>'Incorrect Admin Security PIN. Please try again.'];
+            }
+            $pdo->prepare("DELETE FROM app_login_rate_limits WHERE scope='username' AND identifier_hash=?")
+                ->execute([$rate['hash']]);
+            $pdo->commit();
+            $token = bin2hex(random_bytes(32));
+            $_SESSION['admin_pin_change'] = compact('actor','version','token') + ['expires'=>time()+300];
+            return ['grant'=>$token];
+        }
+        if (!$matches || $grant['expires'] <= time() || !hash_equals($grant['version'], $version)) {
+            $pdo->rollBack();
+            return ['restart'=>true, 'error'=>'Verification expired. Please start again.'];
+        }
+        $pin = (string)($_POST['pin'] ?? '');
+        if (!preg_match('/\A[0-9]{8}\z/', $pin) || $pin !== ($_POST['pin_confirm'] ?? null)) {
+            throw new DomainException('Enter two matching 8-digit PINs.');
+        }
+        if ($hash !== '' && password_verify($pin, $hash)) {
+            throw new DomainException('Choose a PIN different from the current PIN.');
+        }
+        $pdo->prepare("INSERT INTO app_security_settings (setting_key,setting_value) VALUES ('admin_pin_hash',?)
+            ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)")->execute([password_hash($pin, PASSWORD_DEFAULT)]);
+        $pdo->exec("DELETE FROM app_security_settings WHERE setting_key='admin_pin_must_change'");
+        if (!settings_audit_general_settings($pdo, $user, 'Admin Security PIN updated')) {
+            throw new RuntimeException('Audit failed.');
+        }
+        $pdo->commit();
+        unset($_SESSION['admin_pin_change']);
+        return ['ok'=>true];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        return ['error'=>$e instanceof DomainException ? $e->getMessage() : 'Unable to process the PIN change. Please try again.'];
+    }
+}
+
+
+$canChangeAdminPin = ($isBusinessAdmin || $isManager) && auth_user_can($pdo, 'Settings', 'edit');
 $verifyPin = static function () use ($pinExists, $pinRow): void {
     if (!$pinExists) {
         throw new RuntimeException('Admin Security PIN has not been set yet. Please set an Admin PIN in the section below first.');
@@ -543,8 +613,9 @@ $verifyPin = static function () use ($pinExists, $pinRow): void {
         throw new RuntimeException('Admin PIN verification failed. Incorrect PIN entered.');
     }
 };
-$verifyAdminMutation = static function () use ($isBusinessAdmin, $verifyPin, $adminPinMustChange): void {
-    if ($isBusinessAdmin) {
+$requiresAccountPin = $isBusinessAdmin || $isManager;
+$verifyAdminMutation = static function () use ($requiresAccountPin, $verifyPin, $adminPinMustChange): void {
+    if ($requiresAccountPin) {
         if ($adminPinMustChange) {
             throw new RuntimeException('Your Admin Security PIN was recovered and must be changed before you can authorize account changes.');
         }
@@ -555,8 +626,16 @@ $verifyAdminMutation = static function () use ($isBusinessAdmin, $verifyPin, $ad
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     pi_verify_csrf();
     $action = (string)($_POST['action'] ?? '');
+    if (in_array($action, ['verify_admin_pin_change','set_pin','cancel_admin_pin_change'], true)) {
+        auth_send_no_store_headers();
+        header('Content-Type: application/json; charset=UTF-8');
+        if (!$canChangeAdminPin) {
+            http_response_code(403);
+            exit(json_encode(['error'=>'You cannot change the Admin Security PIN.']));
+        }
+        exit(json_encode(settings_admin_pin_change($pdo, $authUser, $action, $isBusinessAdmin)));
+    }
     $requiredPermission = [
-        'set_pin' => ['Settings', 'edit'],
         'recover_admin_pin' => ['Settings', 'manage_security_pin_recovery'],
         'save_permissions' => ['User Accounts', 'manage_permissions'],
         'rename_role' => ['User Accounts', 'manage_permissions'],
@@ -748,30 +827,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw $recoveryError;
             }
             $messages[] = 'One-time Admin Security PIN: ' . $temporaryAdminPin . '. It must be changed by the Business Administrator before protected account actions can continue.';
-        } elseif ($action === 'set_pin') {
-            if (!$isBusinessAdmin) {
-                throw new RuntimeException('Only the Business Administrator may change the shared business PIN.');
-            }
-            if ($pinExists) {
-                $currentPin = (string)($_POST['current_pin'] ?? $_POST['admin_pin'] ?? '');
-                if (!preg_match('/\A[0-9]{8}\z/', $currentPin) || !password_verify($currentPin, (string)$pinRow)) {
-                    throw new RuntimeException('Current Admin PIN verification failed. Incorrect PIN entered.');
-                }
-            }
-            $pin = (string)($_POST['pin'] ?? '');
-            if (!preg_match('/\A[0-9]{8}\z/', $pin) || $pin !== (string)($_POST['pin_confirm'] ?? '')) {
-                throw new RuntimeException('Enter matching Admin PINs containing exactly 8 numeric digits.');
-            }
-            if ($pinExists && password_verify($pin, (string)$pinRow)) {
-                throw new RuntimeException('The new Admin PIN cannot be the same as your current Admin PIN.');
-            }
-            $stmt = $pdo->prepare("INSERT INTO app_security_settings (setting_key,setting_value) VALUES ('admin_pin_hash',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
-            $stmt->execute([password_hash($pin, PASSWORD_DEFAULT)]);
-            $pdo->prepare("DELETE FROM app_security_settings WHERE setting_key='admin_pin_must_change'")->execute();
-            $messages[] = $pinExists ? 'Admin Security PIN updated successfully.' : 'Admin Security PIN saved successfully.';
-            $pinRow = password_hash($pin, PASSWORD_DEFAULT);
-            $pinExists = true;
-            $adminPinMustChange = false;
         } elseif ($action === 'save_permissions') {
             $verifyAdminMutation();
             $roleId = (int)($_POST['role_id'] ?? 0);
@@ -1100,9 +1155,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     (string)($_POST['security_pin'] ?? ''),
                     'Manager Password Reset PIN Verification'
                 );
-            } else {
-                $verifyAdminMutation();
             }
+            $verifyAdminMutation();
             if ($isManager && $id === (int)$authUser['id']) {
                 throw new RuntimeException('Use the secure personal password-change workflow to update your own password.');
             }
@@ -1151,6 +1205,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             $messages[] = "User account '{$targetUser['username']}' has been unlocked successfully. Failed login attempts reset to 0.";
         } elseif ($action === 'delete_user') {
+            if ((string)($_POST['confirm_delete'] ?? '') !== (string)($_POST['id'] ?? '') || (int)($_POST['id'] ?? 0) <= 0) {
+                throw new RuntimeException('Confirm the selected user account before deleting it.');
+            }
             $verifyAdminMutation();
             $id = (int)($_POST['id'] ?? 0);
             $q = $pdo->prepare('SELECT u.username,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
@@ -1469,8 +1526,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         $activeTab = $postTab;
     } elseif ($action === 'save_general_settings') {
         $activeTab = 'general';
-    } elseif ($action === 'set_pin') {
-        $activeTab = 'security';
     } elseif (in_array($action, ['change_manager_pin', 'recover_manager_pin'], true)) {
         $activeTab = 'security';
     } elseif (in_array($action, ['save_user', 'toggle_status', 'reset_password', 'delete_user'], true)) {
@@ -1540,9 +1595,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .pin-overlay.open { display: flex; }
         .pin-dialog { background: #fff; border-radius: 14px; padding: 24px; width: min(100%, 420px); box-shadow: 0 25px 60px rgba(0,0,0,0.25); border: 1px solid #eaedf3; }
         .pin-verification-dialog { width: min(100%, 500px); box-sizing: border-box; text-align: center; }
-        .pin-verification-dialog .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
-        .pin-verification-dialog .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
-        .pin-verification-dialog .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
+        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
+        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
+        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
         .pin-verification-dialog .pin-dialog-actions { justify-content: center; }
         .pin-dialog h2 { margin: 0 0 6px; color: #1e293b; font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
         .pin-dialog p { color: #64748b; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
@@ -1573,6 +1628,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .settings-extra-permissions > span { width: 100%; color: #64748b; font-size: 11px; font-weight: 600; }
         .settings-extra-permissions label { display: inline-flex; align-items: center; gap: 5px; color: #334155; font-size: 11px; font-weight: 400; cursor: pointer; }
         .settings-extra-permissions input { width: 14px; height: 14px; margin: 0; }
+        #admin-pin-section .btn-primary, .admin-pin-change .btn-primary {
+            background: #08306B; color: white; font-family: Poppins, sans-serif;
+        }
+        .admin-pin-change .modal-dialog { max-width: 440px; background: white; font-family: Poppins, sans-serif; }
+        .admin-pin-change label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: #08306B; }
+        .admin-pin-change label + label { margin-top: 16px; }
+        :is(#manager-pin-section, #resetPasswordForm) .pin-digit-row { gap: 3px; justify-content: flex-start; }
     </style>
 </head>
 <body class="settings-page" data-initial-section="section-<?= settings_h($activeTab) ?>">
@@ -1656,7 +1718,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                     <button type="button" class="btn btn-primary" id="settingsErrorCloseBtn" style="min-width: 150px;">
                                         <?= (stripos($error, 'Current Admin PIN') !== false || ($isManager && stripos($error, 'PIN') !== false))
                                             ? 'Try Again'
-                                            : ((stripos($error, 'PIN') !== false) ? 'Change Admin PIN' : 'OK, Got It') ?>
+                                            : 'OK, Got It' ?>
                                     </button>
                                 </div>
                             </div>
@@ -1767,89 +1829,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                     <section class="settings-page-section" id="section-security" <?= $activeTab !== 'security' ? 'hidden' : '' ?>>
                         <h2 class="settings-tab-title">Security &amp; PIN</h2>
 
-                        <!-- Card 1: Admin Security PIN -->
-                        <?php if ($isBusinessAdmin): ?>
+                        <?php if ($canChangeAdminPin): ?>
                         <div class="settings-section" id="admin-pin-section">
-                            <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN</h3>
-                            <p class="settings-small">
-                                A secure 8-digit PIN is strictly required before any user accounts can be added, edited, deactivated, or deleted.
-                            </p>
-
-                            <?php if (!$pinExists): ?>
-                                <div class="settings-notice settings-error" style="margin-bottom: 14px;">
-                                    <strong>Action Required:</strong> No Admin Security PIN is currently set. Please create your Admin PIN below to enable user management operations.
-                                </div>
-                            <?php elseif ($adminPinMustChange): ?>
-                                <div class="settings-notice settings-error" style="margin-bottom: 14px;">
-                                    The Admin Security PIN was recovered. Enter the one-time PIN as the current PIN below and set a new personal PIN before continuing protected account actions.
-                                </div>
-                            <?php else: ?>
-                                <div class="settings-notice" style="margin-bottom: 14px;">
-                                    ✓ Admin Security PIN is active and protecting account modifications. If you forget it, contact the designated IT Super Admin for a one-time recovery PIN.
-                                </div>
-                            <?php endif; ?>
-
-                            <form method="post" class="settings-form" id="setPinForm" data-require-pin="<?= $pinExists ? '1' : '0' ?>">
-                                <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-                                <input type="hidden" name="action" value="set_pin">
-
-                                <?php if ($pinExists): ?>
-                                    <label style="min-width: 200px; flex: 1 1 200px;">
-                                        Current 8-digit Admin PIN <span style="color: var(--danger);">*</span>
-                                        <div class="password-field-wrapper">
-                                            <input name="current_pin" id="currentPinInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="current-password" placeholder="Enter current 8-digit PIN">
-                                            <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
-                                                <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                                    <circle cx="12" cy="12" r="3"></circle>
-                                                </svg>
-                                                <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
-                                                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                                                    <line x1="1" y1="1" x2="23" y2="23"></line>
-                                                </svg>
-                                            </button>
-                                        </div>
-                                        <small style="display: block; margin-top: 5px; color: #64748b; font-size: 11.5px;">Your current 8-digit PIN is verified before the new PIN is saved.</small>
-                                    </label>
-                                <?php endif; ?>
-
-                                <label style="min-width: 200px; flex: 1 1 200px;">
-                                    <?= $pinExists ? 'New Admin PIN (8 digits)' : 'Set Admin PIN (8 digits)' ?> <span style="color: var(--danger);">*</span>
-                                    <div class="password-field-wrapper">
-                                        <input name="pin" id="setPinInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="new-password" placeholder="Enter 8-digit PIN">
-                                        <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
-                                            <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                                <circle cx="12" cy="12" r="3"></circle>
-                                            </svg>
-                                            <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
-                                                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                                                <line x1="1" y1="1" x2="23" y2="23"></line>
-                                            </svg>
-                                        </button>
-                                    </div>
-                                </label>
-                                <label style="min-width: 200px; flex: 1 1 200px;">
-                                    Confirm <?= $pinExists ? 'New ' : '' ?>PIN <span style="color: var(--danger);">*</span>
-                                    <div class="password-field-wrapper">
-                                        <input name="pin_confirm" id="setPinConfirmInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="new-password" placeholder="Confirm 8-digit PIN">
-                                        <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
-                                            <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                                <circle cx="12" cy="12" r="3"></circle>
-                                            </svg>
-                                            <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
-                                                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                                                <line x1="1" y1="1" x2="23" y2="23"></line>
-                                            </svg>
-                                        </button>
-                                    </div>
-                                </label>
-                                <button class="btn btn-primary" type="submit"><?= $pinExists ? 'Update PIN' : 'Save Security PIN' ?></button>
-                            </form>
+                            <button type="button" class="btn btn-primary" id="changeAdminPin">Change Admin Security PIN</button>
                         </div>
                         <?php endif; ?>
-
                         <?php if ($isManager): ?>
                             <div class="settings-section" id="manager-pin-section">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">My Security PIN</h3>
@@ -2043,7 +2027,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 
                                             <!-- Deactivate / Activate button with PIN protection -->
                                             <?php if ($canDeactivateTarget): ?>
-                                            <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="<?= $u['status'] === 'Active' ? 'deactivating account for ' . settings_h($u['username']) : 'activating account for ' . settings_h($u['username']) ?>" style="margin: 0;">
+                                            <form method="post" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="<?= $u['status'] === 'Active' ? 'deactivating account for ' . settings_h($u['username']) : 'activating account for ' . settings_h($u['username']) ?>" style="margin: 0;">
                                                 <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                 <input type="hidden" name="action" value="toggle_status">
                                                 <input type="hidden" name="id" value="<?= $u['id'] ?>">
@@ -2062,7 +2046,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 
                                             <!-- Delete User button (non-admin accounts only) -->
                                             <?php if ($canDeleteTarget): ?>
-                                                <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="deleting user account '<?= settings_h($u['username']) ?>'" style="margin: 0;">
+                                                <form method="post" class="js-delete-account <?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-username="<?= settings_h($u['username']) ?>" data-action-desc="deleting user account '<?= settings_h($u['username']) ?>'" style="margin: 0;">
+                                                    <input type="hidden" name="confirm_delete" value="">
                                                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                                                     <input type="hidden" name="action" value="delete_user">
                                                     <input type="hidden" name="id" value="<?= $u['id'] ?>">
@@ -2109,7 +2094,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 </form>
             </div>
             <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)): ?>
-                <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
+                <form method="post" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                     <input type="hidden" name="action" value="rename_role">
                     <input type="hidden" name="tab" value="roles">
@@ -2132,7 +2117,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <strong>IT Super Admin:</strong> Protected technical role. Its capabilities are fixed and cannot be edited in this matrix.
                     </div>
                 <?php else: ?>
-                    <form method="post" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
+                    <form method="post" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
                         <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                         <input type="hidden" name="action" value="save_permissions">
                         <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
@@ -2438,7 +2423,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="addUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="creating a new user account">
+        <form method="post" id="addUserForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="creating a new user account">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
             <input type="hidden" name="confirm_user_creation" id="confirmUserCreationInput" value="0">
@@ -2543,7 +2528,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="editUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating user account details">
+        <form method="post" id="editUserForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating user account details">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
             <input type="hidden" name="id" id="editUserId" value="">
@@ -2600,7 +2585,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     </div>
     <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
 </div>
-<form method="post" id="userPermissionsForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating a user permission override">
+<form method="post" id="userPermissionsForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating a user permission override">
     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
     <input type="hidden" name="action" value="save_user_permissions">
     <input type="hidden" name="tab" value="users">
@@ -2658,7 +2643,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="resetPasswordForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="resetting password">
+        <form method="post" id="resetPasswordForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="resetting password">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="reset_password">
             <input type="hidden" name="id" id="resetUserId" value="">
@@ -2698,24 +2683,56 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     </div>
 </div>
 
-<!-- Modal: Confirm Admin PIN Update -->
-<div class="modal" id="confirmPinUpdateModal" role="dialog" aria-modal="true" aria-labelledby="confirmPinUpdateTitle">
-    <div class="modal-dialog" style="max-width: 480px;">
-        <div class="modal-header">
-            <div>
-                <h2 id="confirmPinUpdateTitle">Confirm Admin PIN Update</h2>
-                <p>Security Authorization Confirmation</p>
+<?php if ($canChangeAdminPin): ?>
+<?php foreach (['verify','save'] as $step): ?>
+<div class="modal admin-pin-change" id="adminPin-<?= $step ?>" role="dialog" aria-modal="true" aria-labelledby="adminPinTitle-<?= $step ?>">
+    <div class="modal-dialog">
+        <form method="post" autocomplete="off">
+            <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+            <input type="hidden" name="action" value="<?= $step === 'verify' ? 'verify_admin_pin_change' : 'set_pin' ?>">
+            <div class="modal-header">
+                <h2 id="adminPinTitle-<?= $step ?>"><?= $step === 'verify' ? 'Verify Current PIN' : 'Set New Admin Security PIN' ?></h2>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
-            <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
-        </div>
-        <div class="modal-body">
-            <p style="font-size: 14px; line-height: 1.55; color: var(--text, #1e293b); margin: 0 0 12px 0;">
-                Are you sure you want to update the Admin Security PIN? This change will affect the security protection for account modifications.
-            </p>
-        </div>
+            <div class="modal-body">
+                <div class="settings-notice settings-error" role="alert" hidden></div>
+                <?php if ($step === 'verify'): ?>
+                    <label>Current 8-digit Admin Security PIN
+                        <input type="password" name="current_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="off">
+                    </label>
+                <?php else: ?>
+                    <label>New Admin PIN (8 digits)
+                        <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="new-password">
+                    </label>
+                    <label>Confirm New PIN
+                        <input type="password" name="pin_confirm" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="new-password">
+                    </label>
+                <?php endif; ?>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+                <button type="submit" class="btn btn-primary"><?= $step === 'verify' ? 'Continue' : 'Save New PIN' ?></button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endforeach; ?>
+<div class="modal admin-pin-change" id="adminPin-success" role="dialog" aria-modal="true" aria-labelledby="adminPinSuccessTitle">
+    <div class="modal-dialog">
+        <div class="modal-header"><h2 id="adminPinSuccessTitle">Admin Security PIN updated</h2></div>
+        <div class="modal-body" role="status">Your new PIN has been saved.</div>
+        <div class="modal-footer"><button type="button" class="btn btn-primary" data-close-modal>OK</button></div>
+    </div>
+</div>
+<?php endif; ?>
+
+<div class="modal" id="deleteAccountModal" role="alertdialog" aria-modal="true" aria-labelledby="deleteAccountTitle" aria-describedby="deleteAccountMessage">
+    <div class="modal-dialog">
+        <div class="modal-header"><h2 id="deleteAccountTitle">Delete User Account?</h2></div>
+        <div class="modal-body"><p id="deleteAccountMessage"></p></div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal id="btnCancelPinUpdate">Cancel</button>
-            <button type="button" class="btn btn-primary" id="btnConfirmPinUpdate">Confirm Update</button>
+            <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
+            <button type="button" class="btn btn-danger" id="confirmDeleteAccount">Yes, Delete Account</button>
         </div>
     </div>
 </div>
@@ -2964,26 +2981,69 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         if (nextInput) nextInput.focus();
     };
 
-    pinDigitInputs.forEach((input, index) => {
-        input.addEventListener('focus', () => input.select());
-        input.addEventListener('input', () => {
-            const digit = input.value.replace(/\D/g, '').slice(-1);
-            input.value = digit;
-            syncAdminPinEntry();
-            if (digit && pinDigitInputs[index + 1]) pinDigitInputs[index + 1].focus();
-        });
-        input.addEventListener('paste', (event) => {
-            const pastedText = event.clipboardData?.getData('text') || '';
-            if (!/^[0-9]{1,8}$/.test(pastedText)) return;
-            const pastedDigits = pastedText;
-            event.preventDefault();
-            resetAdminPinEntry();
-            pastedDigits.split('').forEach((digit, digitIndex) => {
-                if (pinDigitInputs[digitIndex]) pinDigitInputs[digitIndex].value = digit;
+    function bindDigits(inputs, sync = () => {}, enter = null) {
+        inputs.forEach((input, index) => {
+            input.addEventListener('focus', () => input.select());
+            input.addEventListener('input', () => {
+                input.value = input.value.replace(/[^0-9]/g, '').slice(-1);
+                sync();
+                if (input.value) inputs[index + 1]?.focus();
             });
-            syncAdminPinEntry();
-            const nextInput = pinDigitInputs[Math.min(pastedDigits.length, pinDigitInputs.length - 1)];
-            if (nextInput) nextInput.focus();
+            input.addEventListener('paste', event => {
+                event.preventDefault();
+                const digits = event.clipboardData?.getData('text') || '';
+                if (!/^[0-9]+$/.test(digits) || digits.length > inputs.length) return;
+                inputs.forEach((box, i) => box.value = digits[i] || '');
+                sync();
+                inputs[Math.min(digits.length, inputs.length - 1)].focus();
+            });
+            input.addEventListener('keydown', event => {
+                if (event.key === 'Enter' && enter) {
+                    event.preventDefault();
+                    enter();
+                } else if (event.key === 'Backspace' && !input.value && index) {
+                    event.preventDefault();
+                    inputs[index - 1].value = '';
+                    inputs[index - 1].focus();
+                    sync();
+                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    inputs[index + (event.key === 'ArrowLeft' ? -1 : 1)]?.focus();
+                }
+            });
+        });
+    }
+    bindDigits(pinDigitInputs, syncAdminPinEntry, () => document.getElementById('pin-verify')?.click());
+
+    // Keep the existing field names and PIN lengths, including variable-length personal PINs.
+    document.querySelectorAll('.admin-pin-change input[type=password], #manager-pin-section input[type=password], #managerResetPin').forEach(field => {
+        const row = document.createElement('span');
+        row.className = 'pin-digit-row';
+        row.setAttribute('role', 'group');
+        const label = field.labels[0]?.textContent.trim() || 'PIN';
+        row.setAttribute('aria-label', label);
+        const form = field.form;
+        const boxes = Array.from({length: field.maxLength}, (_, i) => {
+            const box = document.createElement('input');
+            box.className = 'pin-digit';
+            box.type = 'password';
+            box.inputMode = 'numeric';
+            box.autocomplete = 'off';
+            box.maxLength = 1;
+            box.required = i < field.minLength && !(field.name === 'current_pin' && !pinExists && field.closest('.admin-pin-change'));
+            box.setAttribute('aria-label', label + ', digit ' + (i + 1));
+            if (!i && field.id) box.id = field.id;
+            row.append(box);
+            return box;
+        });
+        field.replaceWith(row);
+        bindDigits(boxes, () => {
+            if (field.minLength === field.maxLength) return;
+            const last = boxes.map(box => box.value !== '').lastIndexOf(true);
+            boxes.forEach((box, i) => box.required = i < field.minLength || i <= last);
+        });
+        form.addEventListener('formdata', event => {
+            event.formData.set(field.name, boxes.map(box => box.value).join(''));
         });
     });
 
@@ -3053,9 +3113,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         document.body.style.overflow = 'hidden';
     };
 
+    const deleteModal = document.getElementById('deleteAccountModal');
+    let deleteForm = null;
     const closeModal = (modal) => {
         if (!modal) return;
+        if (modal === deleteModal) deleteForm = null;
         modal.classList.remove('show');
+        if (modal.classList.contains('admin-pin-change')) modal.dispatchEvent(new Event('pin-close'));
         document.body.style.overflow = '';
     };
 
@@ -3154,9 +3218,30 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         });
     });
 
+    document.querySelectorAll('.js-delete-account').forEach(form => {
+        form.addEventListener('submit', event => {
+            if (form.elements.confirm_delete.value === form.elements.id.value) return;
+            event.preventDefault();
+            deleteForm = form;
+            document.getElementById('deleteAccountMessage').textContent =
+                `Are you sure you want to delete user account '${form.dataset.username}'? This cannot be undone.`;
+            openModal(deleteModal);
+            deleteModal.querySelector('[data-close-modal]').focus();
+        });
+    });
+    document.getElementById('confirmDeleteAccount').addEventListener('click', () => {
+        const form = deleteForm;
+        if (!form) return;
+        closeModal(deleteModal);
+        form.elements.confirm_delete.value = form.elements.id.value;
+        form.requestSubmit();
+        form.elements.confirm_delete.value = '';
+    });
+
     // Intercept all protected forms for Admin PIN confirmation
     document.querySelectorAll('.js-pin-protected-form').forEach((form) => {
         form.addEventListener('submit', (e) => {
+            if (e.defaultPrevented) return;
             if (!pinExists) {
                 e.preventDefault();
                 pendingForm = null;
@@ -3178,83 +3263,91 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         });
     });
 
-    // Dedicated handler for Set/Update Admin PIN form with Confirmation Popup
-    const setPinForm = document.getElementById('setPinForm');
-    const confirmPinUpdateModal = document.getElementById('confirmPinUpdateModal');
-    const btnConfirmPinUpdate = document.getElementById('btnConfirmPinUpdate');
-    let isPinUpdateConfirmed = false;
-
-    if (setPinForm) {
-        setPinForm.addEventListener('submit', (e) => {
-            if (isPinUpdateConfirmed) {
-                // Already confirmed via the confirmation popup; let the form submit normally
-                return;
-            }
-
-            e.preventDefault();
-
-            const currentPinInput = document.getElementById('currentPinInput');
-            const pinInput = document.getElementById('setPinInput');
-            const confirmInput = document.getElementById('setPinConfirmInput');
-
-            // 1. Check HTML5 pattern/required validation
-            if (!setPinForm.checkValidity()) {
-                setPinForm.reportValidity();
-                return;
-            }
-
-            // 2. Validate current PIN presence if PIN already exists
-            if (currentPinInput && !/^[0-9]{8}$/.test(currentPinInput.value)) {
-                alert('Enter your current 8-digit Admin PIN.');
-                currentPinInput.focus();
-                return;
-            }
-
-            // 3. Validate new Admin PIN format (exactly 8 numeric digits)
-            if (pinInput && !/^[0-9]{8}$/.test(pinInput.value)) {
-                alert('Admin PIN must contain exactly 8 numeric digits.');
-                pinInput.focus();
-                return;
-            }
-
-            // 4. Validate that new PIN and confirm PIN match
-            if (pinInput && confirmInput && pinInput.value !== confirmInput.value) {
-                alert('The New PIN and Confirm PIN do not match.');
-                confirmInput.focus();
-                return;
-            }
-
-            // 5. Validate that new PIN is not identical to current PIN
-            if (currentPinInput && pinInput && currentPinInput.value === pinInput.value) {
-                alert('The new Admin PIN cannot be the same as your current Admin PIN.');
-                pinInput.focus();
-                return;
-            }
-
-            // All validations passed: open confirmation modal
-            if (btnConfirmPinUpdate) {
-                btnConfirmPinUpdate.disabled = false;
-                btnConfirmPinUpdate.textContent = 'Confirm Update';
-            }
-            if (confirmPinUpdateModal) {
-                openModal(confirmPinUpdateModal);
-            } else {
-                if (confirm('Are you sure you want to update the Admin Security PIN? This change will affect the security protection for account modifications.')) {
-                    isPinUpdateConfirmed = true;
-                    setPinForm.submit();
-                }
+    const changePinButton = document.getElementById('changeAdminPin');
+    if (changePinButton) {
+        const verify = document.getElementById('adminPin-verify');
+        const save = document.getElementById('adminPin-save');
+        const success = document.getElementById('adminPin-success');
+        let grant = '';
+        let generation = 0;
+        const send = data => fetch('settings.php', {
+            method: 'POST', body: data, credentials: 'same-origin', cache: 'no-store'
+        }).then(response => response.json());
+        const showStep = modal => {
+            openModal(modal);
+            modal.querySelector('input[type=password], .modal-footer button').focus();
+        };
+        const showError = (modal, message) => {
+            const notice = modal.querySelector('[role=alert]');
+            notice.textContent = message;
+            notice.hidden = false;
+        };
+        changePinButton.addEventListener('click', () => {
+            showStep(verify);
+            if (!pinExists) {
+                verify.querySelector('form').requestSubmit();
             }
         });
-
-        if (btnConfirmPinUpdate) {
-            btnConfirmPinUpdate.addEventListener('click', () => {
-                // Prevent duplicate submissions
-                btnConfirmPinUpdate.disabled = true;
-                btnConfirmPinUpdate.textContent = 'Updating PIN...';
-                isPinUpdateConfirmed = true;
-                setPinForm.submit();
+        for (const modal of [verify, save]) {
+            const form = modal.querySelector('form');
+            const submit = form.querySelector('[type=submit]');
+            const notice = form.querySelector('[role=alert]');
+            modal.addEventListener('pin-close', () => {
+                generation++;
+                form.reset();
+                notice.hidden = true;
+                submit.disabled = false;
+                if (grant) {
+                    const data = new FormData();
+                    data.set('_csrf', form.elements._csrf.value);
+                    data.set('action', 'cancel_admin_pin_change');
+                    data.set('grant', grant);
+                    grant = '';
+                    send(data).catch(() => {});
+                }
+                changePinButton.focus();
+            });
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                if (submit.disabled) return;
+                const request = generation;
+                const data = new FormData(form);
+                if (modal === save) data.set('grant', grant);
+                form.reset();
+                submit.disabled = true;
+                notice.hidden = true;
+                try {
+                    const result = await send(data);
+                    if (request !== generation) return;
+                    if (result.error) {
+                        if (result.restart) {
+                            closeModal(save);
+                            showStep(verify);
+                        }
+                        showError(result.restart ? verify : modal, result.error);
+                        (result.restart ? verify : modal).querySelector('input[type=password]').focus();
+                    } else if (modal === verify && result.grant) {
+                        closeModal(verify);
+                        grant = result.grant;
+                        showStep(save);
+                    } else if (modal === save && result.ok) {
+                        grant = '';
+                        closeModal(save);
+                        showStep(success);
+                    } else {
+                        throw new Error();
+                    }
+                } catch {
+                    if (request === generation) showError(modal, 'Could not confirm the request. Reload Settings and try again.');
+                } finally {
+                    if (request === generation) submit.disabled = false;
+                }
             });
         }
+        success.addEventListener('pin-close', () => {
+            if (!pinExists) location.assign('settings.php?tab=security');
+            else changePinButton.focus();
+        });
     }
 
     const cancelBtn = document.getElementById('pin-cancel');
@@ -3284,34 +3377,15 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             hidden.value = pinInput.value;
             overlay.classList.remove('open');
             overlay.setAttribute('aria-hidden', 'true');
-            pendingForm.submit();
+            const form = pendingForm;
+            pendingForm = null;
+            if (form.matches('.js-delete-account')) form.elements.confirm_delete.value = form.elements.id.value;
+            form.submit();
+            hidden.value = '';
+            resetAdminPinEntry();
+            if (form.matches('.js-delete-account')) form.elements.confirm_delete.value = '';
         });
 
-        pinDigitInputs.forEach((input, index) => {
-            input.addEventListener('keydown', (event) => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    verifyBtn.click();
-                } else if (event.key === 'Backspace') {
-                    event.preventDefault();
-                    if (input.value) {
-                        input.value = '';
-                    } else if (pinDigitInputs[index - 1]) {
-                        pinDigitInputs[index - 1].value = '';
-                        pinDigitInputs[index - 1].focus();
-                    }
-                    syncAdminPinEntry();
-                } else if (event.key === 'ArrowLeft' && pinDigitInputs[index - 1]) {
-                    event.preventDefault();
-                    pinDigitInputs[index - 1].focus();
-                } else if (event.key === 'ArrowRight' && pinDigitInputs[index + 1]) {
-                    event.preventDefault();
-                    pinDigitInputs[index + 1].focus();
-                } else if (/^[0-9]$/.test(event.key) && input.value) {
-                    input.value = '';
-                }
-            });
-        });
     }
 
     // Toggle password / PIN visibility for all password fields in settings
@@ -3348,32 +3422,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             errorOverlay.classList.remove('open');
             errorOverlay.style.display = 'none';
 
-            <?php if ($error): ?>
-                const errorMsg = <?= json_encode($error) ?>;
-                if (errorMsg.includes('Current Admin PIN verification failed')) {
-                    const currentPinEl = document.getElementById('currentPinInput');
-                    if (currentPinEl) {
-                        const pinSection = document.getElementById('admin-pin-section');
-                        if (pinSection) pinSection.scrollIntoView({ behavior: 'smooth' });
-                        setTimeout(() => { currentPinEl.focus(); currentPinEl.select(); }, 200);
-                    }
-                } else if (errorMsg.includes('Admin PIN verification failed')) {
-                    // Re-open Admin PIN dialog so user can enter the correct PIN immediately
-                    if (overlay) {
-                        overlay.classList.add('open');
-                        overlay.setAttribute('aria-hidden', 'false');
-                        if (pinInput) {
-                            resetAdminPinEntry();
-                            setTimeout(focusAdminPinEntry, 80);
-                        }
-                    }
-                } else if (errorMsg.includes('Enter matching Admin PINs') || errorMsg.includes('Enter matching PINs') || errorMsg.includes('Admin Security PIN') || errorMsg.includes('new Admin PIN')) {
-                    const pinSection = document.getElementById('admin-pin-section');
-                    if (pinSection) pinSection.scrollIntoView({ behavior: 'smooth' });
-                    const setPinEl = document.getElementById('setPinInput');
-                    if (setPinEl) setTimeout(() => { setPinEl.focus(); setPinEl.select(); }, 200);
-                }
-            <?php endif; ?>
+
         };
 
         errorCloseBtn.addEventListener('click', dismissError);

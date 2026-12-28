@@ -807,23 +807,49 @@
   border-color: #fecaca;
 }
 
+/* ========================================================================= */
+/* EXPENSE DETAILS MODAL                                                     */
+/* ========================================================================= */
 #expenseDetailsModal .modal-dialog {
-  width: min(820px, calc(100vw - 32px));
+  width: min(740px, calc(100vw - 32px));
   max-height: calc(100dvh - 24px);
   overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.14), 0 8px 20px -8px rgba(15, 23, 42, 0.08);
 }
 
 #expenseDetailsModal .modal-body {
   max-height: calc(100dvh - 110px);
   overflow-y: auto;
+  padding: 20px 24px 24px;
 }
 
 #expenseDetailsModal .modal-header {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid #f1f5f9;
+  background: #ffffff;
+}
+
+#expenseDetailsModal .expense-details-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 #expenseDetailsModal .modal-header h2 {
-  margin-bottom: 0;
+  margin: 0;
+  color: #0f172a;
+  font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
 }
 
 #expenseDetailsModal .expense-details-header-actions {
@@ -832,9 +858,66 @@
   gap: 12px;
 }
 
+#expenseDetailsModal .modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+#expenseDetailsModal .modal-close:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
 #expenseDetailsModal .expense-details-status {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
+}
+
+#expenseDetailsModal .expense-details-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+#expenseDetailsModal .expense-details-status.inventory-payment-status-paid,
+#expenseDetailsModal .expense-details-status.status-posted {
+  background: #def7ec;
+  color: #03543f;
+}
+
+#expenseDetailsModal .expense-details-status.inventory-payment-status-partial {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+#expenseDetailsModal .expense-details-status.inventory-payment-status-unpaid,
+#expenseDetailsModal .expense-details-status.status-cancelled {
+  background: #fee2e2;
+  color: #991b1b;
 }
 
 #expenseDetailsModal .expense-details-status[hidden],
@@ -842,123 +925,238 @@
   display: none !important;
 }
 
-#expenseDetailsModal .expense-details-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-}
-
 #expenseDetailsModal .expense-details-content {
   display: grid;
-  gap: 15px;
+  gap: 20px;
 }
 
+/* Summary Bar */
 #expenseDetailsModal .expense-details-highlight {
   display: grid;
-  grid-template-columns: minmax(150px, 0.85fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(180px, 1.15fr) minmax(0, 1.85fr);
   align-items: center;
   gap: 16px;
-  padding: 14px 16px;
-  border: 1px solid #dbe4f0;
-  border-radius: 9px;
+  padding: 16px 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
   background: #f8fafc;
 }
 
 #expenseDetailsModal .expense-details-amount,
-#expenseDetailsModal .expense-details-highlight-meta > div {
-  display: grid;
-  gap: 4px;
+#expenseDetailsModal .expense-details-meta-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
 }
 
-#expenseDetailsModal .expense-details-highlight span,
-#expenseDetailsModal .expense-details-section h3 {
+#expenseDetailsModal .expense-details-highlight-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#expenseDetailsModal .expense-details-highlight-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+#expenseDetailsModal .expense-details-icon-blue {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+#expenseDetailsModal .expense-details-highlight-text span {
   color: #64748b;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 #expenseDetailsModal .expense-details-amount strong {
-  color: #08306b;
-  font-size: 21px;
+  color: #0f172a;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 #expenseDetailsModal .expense-details-highlight-meta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
+  padding-left: 16px;
+  border-left: 1px solid #e2e8f0;
+}
+
+#expenseDetailsModal .expense-details-meta-item + .expense-details-meta-item {
+  padding-left: 16px;
+  border-left: 1px solid #e2e8f0;
 }
 
 #expenseDetailsModal .expense-details-highlight-meta strong {
-  color: #1e293b;
-  font-size: 13px;
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* Sections */
+#expenseDetailsModal .expense-details-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+#expenseDetailsModal .expense-details-section h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+#expenseDetailsModal .expense-details-section h3 svg {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+/* Basic Information Card */
+#expenseDetailsModal .expense-details-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+#expenseDetailsModal .expense-details-info-card {
+  gap: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+#expenseDetailsModal .expense-details-info-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px 16px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+#expenseDetailsModal .expense-details-info-cell:nth-last-child(-n + 2) {
+  border-bottom: none;
+}
+
+#expenseDetailsModal .expense-details-micro-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: #94a3b8;
+}
+
+#expenseDetailsModal .expense-details-grid dt {
+  margin-bottom: 2px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+#expenseDetailsModal .expense-details-grid dd {
+  margin: 0;
+  color: #0f172a;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
-#expenseDetailsModal .expense-details-section {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-#expenseDetailsModal .expense-details-section h3 {
-  margin: 0;
-  color: #334155;
-  font-size: 12px;
-}
-
-#expenseDetailsModal .expense-details-grid {
-  gap: 8px;
-}
-
-#expenseDetailsModal .expense-details-grid > div {
-  min-width: 0;
-  padding: 9px 11px;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  background: #fff;
-}
-
+/* Transaction References */
 #expenseDetailsModal .expense-details-reference-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 
+#expenseDetailsModal .expense-details-ref-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+#expenseDetailsModal .expense-details-ref-card dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+#expenseDetailsModal .expense-details-ref-card dd {
+  margin: 0;
+  width: 100%;
+}
+
+#expenseDetailsModal .expense-details-ref-badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+#expenseDetailsModal .expense-details-ref-badge-blue {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+#expenseDetailsModal .expense-details-ref-badge-slate {
+  background: #f1f5f9;
+  color: #334155;
+}
+
+/* Description / Purpose Note Box */
 #expenseDetailsModal .expense-details-description p {
   margin: 0;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid #e2e8f0;
+  border-left: 4px solid #2563eb;
   border-radius: 8px;
-  background: #fff;
-  color: #1e293b;
-  font-size: 13px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 14px;
+  font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-#expenseDetailsModal .expense-details-grid dt {
-  margin-bottom: 4px;
-  color: #64748b;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-#expenseDetailsModal .expense-details-grid dd {
-  margin: 0;
-  color: #1e293b;
-  font-size: 13px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
+/* Void Section */
 #expenseDetailsModal .expense-details-void .expense-details-grid > div {
-  border-color: #fecaca;
+  padding: 10px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
   background: #fffafa;
 }
 
@@ -979,8 +1177,31 @@
     grid-template-columns: 1fr;
   }
 
+  #expenseDetailsModal .expense-details-highlight-meta {
+    grid-template-columns: 1fr;
+    padding-left: 0;
+    padding-top: 12px;
+    border-left: none;
+    border-top: 1px solid #e2e8f0;
+  }
+
+  #expenseDetailsModal .expense-details-meta-item + .expense-details-meta-item {
+    padding-left: 0;
+    padding-top: 12px;
+    border-left: none;
+    border-top: 1px solid #e2e8f0;
+  }
+
   #expenseDetailsModal .expense-details-reference-grid {
     grid-template-columns: 1fr;
+  }
+
+  #expenseDetailsModal .expense-details-info-cell:nth-last-child(-n + 2) {
+    border-bottom: 1px solid #f1f5f9;
+  }
+
+  #expenseDetailsModal .expense-details-info-cell:last-child {
+    border-bottom: none;
   }
 
   .expenses-table-panel .expenses-register-table {

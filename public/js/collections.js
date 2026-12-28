@@ -90,7 +90,6 @@ document.addEventListener("DOMContentLoaded", function () {
           "saved",
           "created",
           "submitted",
-          "manager_submitted",
           "checked",
           "completed",
           "confirmed",
@@ -2713,7 +2712,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const sourceRows = Array.from(
-      document.querySelectorAll("[data-transaction-row], [data-unlinked-row]"),
+      document.querySelectorAll('[data-transaction-row][data-recognized="1"]'),
     );
     const filteredSourceRows = sourceRows.filter(function (row) {
       const rowDate = row.dataset.date || "";
@@ -2766,8 +2765,8 @@ document.addEventListener("DOMContentLoaded", function () {
     if (reportOutput) reportOutput.hidden = false;
     reportBody.replaceChildren();
 
-    let postedSum = 0;
-    let postedCount = 0;
+    let receiptSum = 0;
+    let receiptCount = 0;
     let sumCash = 0;
     let sumCard = 0;
     let sumOnline = 0;
@@ -2795,16 +2794,16 @@ document.addEventListener("DOMContentLoaded", function () {
       });
       reportBody.appendChild(tr);
 
-      if (filteredSourceRows[index]?.dataset.status === "Posted") {
+      if (filteredSourceRows[index]?.dataset.recognized === "1") {
         sumCash +=
           Number(String(values[3] || "0").replace(/[^0-9.-]+/g, "")) || 0;
         sumCard +=
           Number(String(values[4] || "0").replace(/[^0-9.-]+/g, "")) || 0;
         sumOnline +=
           Number(String(values[5] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        postedSum +=
+        receiptSum +=
           Number(String(values[6] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        postedCount++;
+        receiptCount++;
       }
     });
 
@@ -2822,12 +2821,12 @@ document.addEventListener("DOMContentLoaded", function () {
       trFoot.className = "excel-total-row";
       trFoot.innerHTML = `
                 <td><strong>TOTALS</strong></td>
-                <td><strong>${postedCount} posted</strong></td>
+                <td><strong>${receiptCount} receipts</strong></td>
                 <td></td>
                 <td class="numeric"><strong>${formatReportCurrency(sumCash)}</strong></td>
                 <td class="numeric"><strong>${formatReportCurrency(sumCard)}</strong></td>
                 <td class="numeric"><strong>${formatReportCurrency(sumOnline)}</strong></td>
-                <td class="numeric"><strong>${formatReportCurrency(postedSum)}</strong></td>
+                <td class="numeric"><strong>${formatReportCurrency(receiptSum)}</strong></td>
                 <td></td>
             `;
       reportFoot.appendChild(trFoot);
@@ -2844,13 +2843,13 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     if (reportPeriod) reportPeriod.textContent = range.label;
     if (reportTransactions)
-      reportTransactions.textContent = String(postedCount);
+      reportTransactions.textContent = String(receiptCount);
     generatedTotals = {
       cash: sumCash,
       card: sumCard,
       online: sumOnline,
-      total: postedSum,
-      count: postedCount,
+      total: receiptSum,
+      count: receiptCount,
     };
     setReportExportAvailability(generatedRows.length > 0);
   }
@@ -2893,7 +2892,7 @@ document.addEventListener("DOMContentLoaded", function () {
     return generatedRows.concat([
       [
         "TOTALS",
-        generatedTotals.count + " posted",
+        generatedTotals.count + " receipts",
         "",
         formatReportCurrency(generatedTotals.cash),
         formatReportCurrency(generatedTotals.card),
@@ -3360,7 +3359,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const emptyCell = document.createElement("td");
         emptyCell.colSpan = 6;
         emptyCell.className = "empty-state";
-        emptyCell.textContent = "No posted receipts match these filters.";
+        emptyCell.textContent = "No receipts match these filters.";
         emptyRow.appendChild(emptyCell);
         receiptSelectionRows.appendChild(emptyRow);
         updateSelectAllState();
@@ -3435,7 +3434,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const loadingCell = document.createElement("td");
         loadingCell.colSpan = 6;
         loadingCell.className = "empty-state";
-        loadingCell.textContent = "Loading posted receipts...";
+        loadingCell.textContent = "Loading receipts...";
         loadingRow.appendChild(loadingCell);
         receiptSelectionRows.replaceChildren(loadingRow);
         updateSelectAllState();

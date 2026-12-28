@@ -8,7 +8,7 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
-require_once __DIR__ . '/../app/revenue_categories.php';
+require_once __DIR__ . '/../app/general_ledger.php';
 
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Dashboard', 'view');
@@ -30,121 +30,23 @@ $canViewFinancial = auth_user_can($pdo, 'Financial Reports', 'view');
 $canViewInventory = auth_user_can($pdo, 'Inventory', 'view');
 $canViewPurchases = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
-$canViewShifts = auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view')
-    || auth_user_can($pdo, 'Collections & Revenue', 'view');
+$shiftAccess = auth_shift_access($pdo, $authUser);
+$showMyShifts = $shiftAccess['prepare'];
 $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 'view');
-$isAdmin = strcasecmp((string)($authUser['role'] ?? ''), 'Admin') === 0;
-$isManager = auth_user_is_manager($authUser);
-$canViewCheckedDailySales = ($isAdmin || $isManager)
-    && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'view');
-
 // Personal shift summaries are queried only for roles permitted to see them.
 $myShiftReports = [];
 
-if ($canViewShifts) {
+if ($showMyShifts) {
     $myShiftsStmt = $pdo->prepare(
         "SELECT r.business_date, r.shift, r.status
          FROM daily_sales_reports r
-         WHERE r.created_by_user_id = :user_id
-           AND (r.status IN ('Open', 'Submitted', 'Submitted for Review', 'Returned for Correction')
-                OR (r.status = 'Checked' AND r.verified_by_user_id IS NOT NULL AND r.verified_at IS NOT NULL))
+         WHERE {$shiftAccess['scope']}
          ORDER BY r.business_date DESC, r.id DESC LIMIT 5"
     );
-    $myShiftsStmt->execute([
-        ':user_id' => (int)$authUser['id'],
-    ]);
+    $myShiftsStmt->execute();
     $myShiftReports = $myShiftsStmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
-$checkedDailySales = [];
-$checkedSalesToday = 0.0;
-$selectedPeriodCheckedReports = 0;
-$dailySalesRangeError = '';
-$dailySalesPeriod = strtolower(trim((string)($_GET['daily_sales_period'] ?? 'daily')));
-if (!in_array($dailySalesPeriod, ['daily', 'weekly', 'monthly'], true)) {
-    $dailySalesPeriod = 'daily';
-}
-$dailySalesDate = trim((string)($_GET['daily_sales_date'] ?? $today));
-$dailySalesWeekDate = trim((string)($_GET['daily_sales_week'] ?? $today));
-$dailySalesMonth = trim((string)($_GET['daily_sales_month'] ?? date('Y-m')));
-$isValidDashboardDate = static function (string $value): bool {
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) return false;
-    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
-    return $parsed !== false && $parsed->format('Y-m-d') === $value;
-};
-$dailySalesStart = $today;
-$dailySalesEnd = $today;
-if ($dailySalesPeriod === 'daily') {
-    if (!$isValidDashboardDate($dailySalesDate)) {
-        $dailySalesRangeError = 'Choose a valid date.';
-        $dailySalesDate = $today;
-    }
-    $dailySalesStart = $dailySalesDate;
-    $dailySalesEnd = $dailySalesDate;
-} elseif ($dailySalesPeriod === 'weekly') {
-    if (!$isValidDashboardDate($dailySalesWeekDate)) {
-        $dailySalesRangeError = 'Choose a valid date for the week.';
-        $dailySalesWeekDate = $today;
-    }
-    $dailySalesWeekAnchor = new DateTimeImmutable($dailySalesWeekDate);
-    $dailySalesStart = $dailySalesWeekAnchor->modify('-' . ((int)$dailySalesWeekAnchor->format('N') - 1) . ' days')->format('Y-m-d');
-    $dailySalesEnd = (new DateTimeImmutable($dailySalesStart))->modify('+6 days')->format('Y-m-d');
-} else {
-    if (!preg_match('/^\d{4}-\d{2}$/', $dailySalesMonth)) {
-        $dailySalesRangeError = 'Choose a valid month.';
-        $dailySalesMonth = date('Y-m');
-    }
-    [$dailySalesYear, $dailySalesMonthNumber] = array_map('intval', explode('-', $dailySalesMonth));
-    if (!checkdate($dailySalesMonthNumber, 1, $dailySalesYear)) {
-        $dailySalesRangeError = 'Choose a valid month.';
-        $dailySalesMonth = date('Y-m');
-        [$dailySalesYear, $dailySalesMonthNumber] = array_map('intval', explode('-', $dailySalesMonth));
-    }
-    $dailySalesStart = sprintf('%04d-%02d-01', $dailySalesYear, $dailySalesMonthNumber);
-    $dailySalesEnd = date('Y-m-t', strtotime($dailySalesStart));
-}
-
-if ($canViewCheckedDailySales) {
-    $dailySalesForDate = $pdo->prepare(
-        "SELECT COALESCE(SUM(c.amount), 0) AS total_sales
-         FROM daily_sales_reports r
-         LEFT JOIN collections c ON c.daily_sales_report_id = r.id AND c.status = 'Posted'
-         WHERE r.status = 'Checked' AND r.business_date = ?"
-    );
-    $dailySalesForDate->execute([$today]);
-    $todaySalesRow = $dailySalesForDate->fetch(PDO::FETCH_ASSOC) ?: [];
-    $checkedSalesToday = (float)($todaySalesRow['total_sales'] ?? 0);
-
-    $dailySalesRangeStatement = $pdo->prepare(
-        "SELECT r.business_date,
-                COUNT(DISTINCT r.id) AS checked_reports,
-                COALESCE(SUM(c.amount), 0) AS total_sales
-         FROM daily_sales_reports r
-         LEFT JOIN collections c ON c.daily_sales_report_id = r.id AND c.status = 'Posted'
-         WHERE r.status = 'Checked' AND r.business_date BETWEEN ? AND ?
-         GROUP BY r.business_date
-         ORDER BY r.business_date"
-    );
-    $dailySalesRangeStatement->execute([$dailySalesStart, $dailySalesEnd]);
-    $checkedDailySalesByDate = [];
-    foreach ($dailySalesRangeStatement->fetchAll(PDO::FETCH_ASSOC) as $dailySalesRow) {
-        $checkedDailySalesByDate[(string)$dailySalesRow['business_date']] = $dailySalesRow;
-    }
-    $dailySalesCursor = new DateTimeImmutable($dailySalesStart);
-    $dailySalesRangeLast = new DateTimeImmutable($dailySalesEnd);
-    while ($dailySalesCursor <= $dailySalesRangeLast) {
-        $businessDate = $dailySalesCursor->format('Y-m-d');
-        $checkedDailySales[] = $checkedDailySalesByDate[$businessDate] ?? [
-            'business_date' => $businessDate,
-            'checked_reports' => 0,
-            'total_sales' => 0.0,
-        ];
-        $dailySalesCursor = $dailySalesCursor->modify('+1 day');
-    }
-    foreach ($checkedDailySales as $dailySalesRow) {
-        $selectedPeriodCheckedReports += (int)$dailySalesRow['checked_reports'];
-    }
-}
 $pendingPos = 0;
 if ($canViewPurchases) {
     if (!$canViewPurchaseFinancials) {
@@ -162,45 +64,33 @@ $revenueByCategory = [];
 $expensesByCategory = [];
 $expensesChartUnavailable = false;
 if ($canViewFinancial) {
-    $legacyRevenueCategoryExpr = revenueCategorySqlExpression('c.revenue_category');
-    $itemRevenueCategoryExpr = revenueCategorySqlExpression('cri.category');
-    $dashboardRevenueBaseCategoryExpr = "CASE WHEN cri.id IS NULL THEN {$legacyRevenueCategoryExpr} ELSE {$itemRevenueCategoryExpr} END";
-    $dashboardRevenueCategoryExpr = "CASE
-            WHEN {$dashboardRevenueBaseCategoryExpr} = 'Others'
-                 AND COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')) IS NOT NULL
-            THEN CONCAT('Others: ', COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')))
-            ELSE {$dashboardRevenueBaseCategoryExpr}
-         END";
-    $dashboardRevenueAmountExpr = 'CASE WHEN cri.id IS NULL THEN c.amount ELSE cri.amount END';
-    $dashboardNonDepositCondition = "LOWER(TRIM({$dashboardRevenueBaseCategoryExpr})) <> 'guest deposit'
-        AND NOT (LOWER(TRIM({$dashboardRevenueBaseCategoryExpr})) = 'room' AND LOWER(TRIM(COALESCE(c.room_transaction_type, ''))) = 'guest deposit')";
-
-    $todayRevStmt = $pdo->prepare(
-        "SELECT COALESCE(SUM({$dashboardRevenueAmountExpr}), 0)
-         FROM collections c
-         LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
-         WHERE c.transaction_date = ? AND c.status = 'Posted' AND {$dashboardNonDepositCondition}"
-    );
+    $posted = gl_report_entry_sql();
+    $revenueFrom = " FROM journal_entry_lines l JOIN journal_entries je ON je.id=l.journal_entry_id
+        JOIN chart_of_accounts a ON a.id=l.account_id
+        WHERE {$posted} AND a.account_type='Revenue' AND a.report_group='Revenue'";
+    $todayRevStmt = $pdo->prepare("SELECT COALESCE(SUM(l.credit_amount-l.debit_amount),0)
+        {$revenueFrom} AND je.entry_date=?");
     $todayRevStmt->execute([$today]);
     $todayRevenue = (float)$todayRevStmt->fetchColumn();
 
-    $revenueCategoryStmt = $pdo->prepare(
-        "SELECT {$dashboardRevenueCategoryExpr} AS category, COALESCE(SUM({$dashboardRevenueAmountExpr}), 0) AS total
-         FROM collections c
-         LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
-         WHERE c.status = 'Posted' AND {$dashboardNonDepositCondition} AND c.transaction_date BETWEEN ? AND ?
-         GROUP BY {$dashboardRevenueCategoryExpr} ORDER BY total DESC, category"
-    );
+    $revenueCategoryStmt = $pdo->prepare("SELECT COALESCE((
+            SELECT m.transaction_category FROM accounting_category_mappings m
+            WHERE m.module_name='Collections' AND m.account_role='REVENUE'
+              AND m.account_id=a.id AND m.is_active=1 ORDER BY m.id LIMIT 1
+        ),a.account_name) category,SUM(l.credit_amount-l.debit_amount) total
+        {$revenueFrom} AND je.entry_date BETWEEN ? AND ?
+        GROUP BY a.id,a.account_name ORDER BY total DESC,category");
     $revenueCategoryStmt->execute([$monthStart, $monthEnd]);
     $revenueByCategory = $revenueCategoryStmt->fetchAll(PDO::FETCH_ASSOC);
 
     if ($canViewExpenseDashboard) {
         try {
-            $expenseCategoryStmt = $pdo->prepare(
-                "SELECT classification, category, SUM(amount) AS total FROM expenses
-                 WHERE status = 'Recorded' AND expense_date BETWEEN ? AND ?
-                 GROUP BY classification, category ORDER BY total DESC, category"
-            );
+            $expenseCategoryStmt = $pdo->prepare("SELECT a.report_group classification,a.account_name category,
+                SUM(l.debit_amount-l.credit_amount) total FROM journal_entries je
+                JOIN journal_entry_lines l ON l.journal_entry_id=je.id JOIN chart_of_accounts a ON a.id=l.account_id
+                WHERE {$posted} AND a.account_type='Expense' AND a.report_group IN ('COS','OPEX')
+                AND je.entry_date BETWEEN ? AND ?
+                GROUP BY a.id,a.report_group,a.account_name ORDER BY total DESC,category");
             $expenseCategoryStmt->execute([$monthStart, $monthEnd]);
             $expensesByCategory = $expenseCategoryStmt->fetchAll(PDO::FETCH_ASSOC);
         } catch (Throwable $ignored) {
@@ -343,12 +233,13 @@ if (!function_exists('doughnut_slice_path')) {
 }
 
 $makeCategoryDoughnut = static function (array $rows, bool $includeClassification = false): array {
-    $total = array_sum(array_map(static function ($row) {
-        return max(0, (float) ($row['total'] ?? 0));
+    $total = round(array_sum(array_column($rows, 'total')), 2);
+    $chartScale = array_sum(array_map(static function ($row) {
+        return abs((float) ($row['total'] ?? 0));
     }, $rows));
 
     $slices = [];
-    if ($total <= 0) {
+    if ($chartScale <= 0) {
         return [
             'total' => 0.0,
             'slices' => [],
@@ -372,8 +263,8 @@ $makeCategoryDoughnut = static function (array $rows, bool $includeClassificatio
     $usedColors = [];
 
     foreach ($rows as $index => $row) {
-        $amount = max(0, (float) ($row['total'] ?? 0));
-        if ($amount <= 0) continue;
+        $amount = (float) ($row['total'] ?? 0);
+        if ($amount == 0) continue;
 
         $rawCategory = (string) ($row['category'] ?? 'Others');
         $label = $rawCategory;
@@ -403,8 +294,8 @@ $makeCategoryDoughnut = static function (array $rows, bool $includeClassificatio
         }
         $usedColors[] = $normalizedColor;
 
-        $percent = ($amount / $total) * 100.0;
-        $angleSpan = ($amount / $total) * 360.0;
+        $percent = ($amount / $chartScale) * 100.0;
+        $angleSpan = (abs($amount) / $chartScale) * 360.0;
         $startAngle = $currentAngle;
         $endAngle = $currentAngle + $angleSpan;
         $currentAngle = $endAngle;
@@ -446,7 +337,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
     <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
-    <link rel="stylesheet" href="css/dashboard.css?v=20261227_daily_sales_03">
+    <link rel="stylesheet" href="css/dashboard.css?v=<?= filemtime(__DIR__ . '/css/dashboard.css') ?>">
 </head>
 <body>
 
@@ -464,7 +355,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
         <div class="summary-grid">
             <?php if ($canViewFinancial): ?>
             <a href="collections.php" class="summary-card">
-                <div class="summary-label">Today's Posted Collections</div>
+                <div class="summary-label">Today's Posted Revenue</div>
                 <div class="summary-value"><?= pi_money($todayRevenue) ?></div>
                 <div class="summary-note">Operational collection total &middot; <?= pi_date(date('Y-m-d')) ?></div>
             </a>
@@ -484,106 +375,6 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
             <?php endif; ?>
         </div>
 
-        <?php if ($canViewCheckedDailySales): ?>
-            <?php
-            $dailySalesMaximum = 0.0;
-            foreach ($checkedDailySales as $dailySalesRow) {
-                $dailySalesMaximum = max($dailySalesMaximum, (float)$dailySalesRow['total_sales']);
-            }
-            $dailySalesPeriodLabel = match ($dailySalesPeriod) {
-                'daily' => 'Daily',
-                'monthly' => 'Monthly',
-                default => 'Weekly',
-            };
-            ?>
-            <section class="panel dashboard-daily-sales" aria-labelledby="dailySalesTitle">
-                <div class="panel-header dashboard-daily-sales-header">
-                    <div>
-                        <h2 class="panel-title" id="dailySalesTitle">Daily Sales Report</h2>
-                        <p class="dashboard-daily-sales-subtitle">Posted collection amounts from Checked Shift Reports, grouped by business date.</p>
-                    </div>
-                    <form method="get" action="index.php" class="dashboard-daily-sales-filter" aria-label="Filter daily sales period">
-                        <label for="dailySalesPeriod">View</label>
-                        <select id="dailySalesPeriod" name="daily_sales_period" onchange="this.form.submit()">
-                            <option value="daily" <?= $dailySalesPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
-                            <option value="weekly" <?= $dailySalesPeriod === 'weekly' ? 'selected' : '' ?>>Weekly</option>
-                            <option value="monthly" <?= $dailySalesPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
-                        </select>
-                        <?php if ($dailySalesPeriod === 'daily'): ?>
-                            <label for="dailySalesDate">Date</label>
-                            <input type="date" id="dailySalesDate" name="daily_sales_date" value="<?= pi_h($dailySalesDate) ?>" required>
-                        <?php elseif ($dailySalesPeriod === 'weekly'): ?>
-                            <label for="dailySalesWeek">Week of</label>
-                            <input type="date" id="dailySalesWeek" name="daily_sales_week" value="<?= pi_h($dailySalesWeekDate) ?>" required>
-                        <?php else: ?>
-                            <label for="dailySalesMonth">Month</label>
-                            <input type="month" id="dailySalesMonth" name="daily_sales_month" value="<?= pi_h($dailySalesMonth) ?>" required>
-                        <?php endif; ?>
-                        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
-                    </form>
-                </div>
-                <div class="dashboard-daily-sales-body">
-                    <?php if ($dailySalesRangeError !== ''): ?>
-                        <p class="dashboard-daily-sales-error" role="alert"><?= pi_h($dailySalesRangeError) ?></p>
-                    <?php endif; ?>
-                    <div class="dashboard-daily-sales-summary">
-                        <div class="dashboard-daily-sales-stat">
-                            <span>Today's Total Sales</span>
-                            <strong><?= pi_money($checkedSalesToday) ?></strong>
-                            <small><?= pi_date($today) ?></small>
-                        </div>
-                        <div class="dashboard-daily-sales-stat">
-                            <span>Checked Shift Reports</span>
-                            <strong><?= number_format($selectedPeriodCheckedReports) ?></strong>
-                            <small><?= pi_h($dailySalesPeriodLabel) ?> selection</small>
-                        </div>
-                    </div>
-                    <div class="dashboard-daily-sales-chart-heading">
-                        <strong><?= pi_h($dailySalesPeriodLabel) ?> sales (<?= pi_h(app_currency_symbol($pdo)) ?>)</strong>
-                        <span><?= pi_date($dailySalesStart) ?> &ndash; <?= pi_date($dailySalesEnd) ?></span>
-                    </div>
-                    <?php if (!$checkedDailySales): ?>
-                        <div class="dashboard-daily-sales-empty">No Checked Shift Reports are available for this date range.</div>
-                    <?php else: ?>
-                        <?php
-                        $dailySalesChartWidth = max(260, count($checkedDailySales) * 62 + 70);
-                        $dailySalesBarMax = max(1.0, $dailySalesMaximum);
-                        ?>
-                        <div class="dashboard-daily-sales-chart-scroll" role="img" aria-label="Daily total sales from Checked Shift Reports for the selected business date range">
-                            <div class="dashboard-daily-sales-chart" style="min-width: <?= (int)$dailySalesChartWidth ?>px;">
-                                <div class="dashboard-daily-sales-y-axis" aria-hidden="true">
-                                    <span><?= pi_money($dailySalesMaximum) ?></span>
-                                    <span><?= pi_money($dailySalesMaximum / 2) ?></span>
-                                    <span><?= pi_money(0) ?></span>
-                                </div>
-                                <div class="dashboard-daily-sales-plot">
-                                    <div class="dashboard-daily-sales-gridlines" aria-hidden="true"><i></i><i></i><i></i></div>
-                                    <div class="dashboard-daily-sales-bars">
-                                        <?php foreach ($checkedDailySales as $dailySalesRow): ?>
-                                            <?php
-                                            $dailySalesValue = (float)$dailySalesRow['total_sales'];
-                                            $dailySalesBarHeight = $dailySalesMaximum > 0
-                                                ? max($dailySalesValue > 0 ? 2 : 0, ($dailySalesValue / $dailySalesBarMax) * 100)
-                                                : 0;
-                                            $dailySalesDateLabel = pi_date((string)$dailySalesRow['business_date']);
-                                            ?>
-                                            <div class="dashboard-daily-sales-bar-column" title="<?= pi_h(pi_date((string)$dailySalesRow['business_date']) . ': ' . pi_money($dailySalesValue) . ' from ' . (int)$dailySalesRow['checked_reports'] . ' checked shift report(s)') ?>">
-                                                <div class="dashboard-daily-sales-bar-area">
-                                                    <div class="dashboard-daily-sales-bar" style="height: <?= pi_h((string)min(100, $dailySalesBarHeight)) ?>%;"></div>
-                                                </div>
-                                                <span class="dashboard-daily-sales-date"><?= pi_h($dailySalesDateLabel) ?></span>
-                                                <small><?= number_format((int)$dailySalesRow['checked_reports']) ?> <?= (int)$dailySalesRow['checked_reports'] === 1 ? 'report' : 'reports' ?></small>
-                                            </div>
-                                        <?php endforeach; ?>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    <?php endif; ?>
-                </div>
-            </section>
-        <?php endif; ?>
-
         <?php if ($canViewFinancial): ?>
         <form method="get" action="index.php" class="dashboard-period-filter" aria-label="Select financial summary month">
             <label for="dashboardMonth">Financial summary month:</label>
@@ -595,7 +386,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
                 <div class="panel-header">
                     <div class="panel-header-title-group">
                         <h2 class="panel-title">Revenue by Category</h2>
-                        <p class="panel-subtitle">Posted operational collections &middot; <?= pi_h($displayMonth) ?></p>
+                        <p class="panel-subtitle">Posted revenue &middot; <?= pi_h($displayMonth) ?></p>
                     </div>
                 </div>
                 <div class="dashboard-doughnut-layout">
@@ -677,7 +468,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
                 <div class="panel-header">
                     <div class="panel-header-title-group">
                         <h2 class="panel-title">Expenses by Category</h2>
-                        <p class="panel-subtitle">Recorded operational expenses &middot; <?= pi_h($displayMonth) ?></p>
+                        <p class="panel-subtitle">Posted expenses &middot; <?= pi_h($displayMonth) ?></p>
                     </div>
                     <a href="expenses.php" class="btn btn-secondary btn-sm panel-header-action-btn">View in Expenses</a>
                 </div>
@@ -814,7 +605,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
             </section>
             <?php endif; ?>
 
-            <?php if ($canViewShifts): ?>
+            <?php if ($showMyShifts): ?>
             <section class="panel">
                 <div class="panel-header">
                     <div>
@@ -836,11 +627,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
                                     <tr>
                                         <td><?= pi_date($report['business_date']) ?></td>
                                         <td><?= pi_h($report['shift']) ?></td>
-                                        <td><?= pi_h(match ((string)$report['status']) {
-                                            'Submitted for Review' => 'Submitted',
-                                            'Returned for Correction' => 'Returned',
-                                            default => (string)$report['status'],
-                                        }) ?></td>
+                                        <td><?= pi_h(shift_display_status($report['status'])) ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                             <?php endif; ?>

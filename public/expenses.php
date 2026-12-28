@@ -17,9 +17,18 @@ $user = pi_current_user();
 $success = '';
 $error = '';
 $ledgerNotice = '';
-$opexCategories = ['Payroll','Electricity','Water','Internet and Communications','Fuel and Transportation','Repairs and Maintenance','Marketing and Advertising','Licenses and Taxes','Office and Administrative Supplies','Others'];
-$cosCategories = ['Food Supplies and Ingredients','Room Supplies','Souvenir Costs','Transportation and Tour Costs','Pool and Recreation Supplies','Event Supplies','Tools and Equipment','Others'];
-$categories = ['OPEX' => $opexCategories, 'COS' => $cosCategories];
+$categories = ['OPEX'=>[], 'COS'=>[]];
+$categoryQuery = $pdo->query("SELECT m.account_role,m.transaction_category
+    FROM accounting_category_mappings m JOIN chart_of_accounts a ON a.id=m.account_id
+    WHERE m.module_name='Expenses' AND m.is_active=1 AND a.is_active=1
+      AND a.account_type='Expense' AND a.report_group=m.account_role AND m.account_role IN ('COS','OPEX')
+    ORDER BY m.transaction_category");
+foreach ($categoryQuery as $mapping) {
+    $categories[$mapping['account_role']][] = $mapping['transaction_category'];
+}
+foreach ($categories as $role=>$choices) {
+    $categories[$role] = array_unique(array_merge($choices, ['Others']));
+}
 $canAdd = auth_user_can($pdo, 'Expenses', 'add');
 $canVoid = auth_user_can($pdo, 'Expenses', 'void');
 $csrf = $_SESSION['expenses_csrf'] ??= bin2hex(random_bytes(32));
@@ -254,17 +263,15 @@ try {
                 $voucherDate = trim((string)($_POST['voucher_date'] ?? ''));
                 if (!ex_valid_date($voucherDate)) throw new RuntimeException($voucherType === 'Check Voucher' ? 'Choose a valid Check Date.' : 'Choose a valid Voucher Date.');
             }
-            if ($category === 'Tools and Equipment') {
-                $class = 'OPEX';
-            }
+            if (!isset($categories[$class])) throw new RuntimeException('Choose a valid classification.');
             if ($category === 'Others') {
                 if ($customCategory === '') throw new RuntimeException('Please specify the category description for Others.');
                 $category = 'Others: ' . substr($customCategory, 0, 90);
             } elseif (!isset($categories[$class]) || !in_array($category, $categories[$class], true)) {
                 throw new RuntimeException('The selected category does not match the classification.');
             }
-            if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || !is_finite((float)$amountRaw)) throw new RuntimeException('Enter a non-negative amount with up to two decimal places.');
-            if (!in_array($method, ['Cash','Credit Card','Online','Maya','Check'], true)) {
+            if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || !is_finite((float)$amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
+            if (!in_array($method, ['Cash','Credit Card','Online','Maya','Check','Bank Transfer','GCash'], true)) {
                 throw new RuntimeException('Choose a valid payment method.');
             }
             $pdo->beginTransaction();
@@ -359,16 +366,16 @@ if (isset($categories[$classFilter])) {
 }
 if ($categoryFilter === 'Inventory Purchases') {
     $expenseWhere[] = '1=0';
-} elseif ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories, $cosCategories), true)) {
+} elseif ($categoryFilter !== '' && $categoryFilter !== 'All') {
     $expenseWhere[] = 'category = ?';
     $expenseParams[] = $categoryFilter;
 }
-if ($statusFilter === 'Valid') $expenseWhere[] = "status='Recorded'";
+if ($statusFilter === 'Valid') $expenseWhere[] = "status='Recorded' AND line_id IS NOT NULL";
 elseif ($statusFilter === 'Voided') $expenseWhere[] = "status='Voided'";
 if ($search !== '') {
-    $expenseWhere[] = '(payee LIKE ? OR reference_number LIKE ? OR payment_reference_number LIKE ? OR description LIKE ?)';
+    $expenseWhere[] = '(payee LIKE ? OR reference_number LIKE ? OR payment_reference_number LIKE ? OR description LIKE ? OR category LIKE ? OR payment_method LIKE ?)';
     $like = '%' . $search . '%';
-    array_push($expenseParams, $like, $like, $like, $like);
+    array_push($expenseParams, $like, $like, $like, $like, $like, $like);
 }
 $expenseFilterSql = implode(' AND ', $expenseWhere);
 
@@ -377,7 +384,7 @@ $inventoryPurchaseParams = [];
 if ($from !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date >= ?'; $inventoryPurchaseParams[] = $from; }
 if ($to !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date <= ?'; $inventoryPurchaseParams[] = $to; }
 if (isset($categories[$classFilter])) $inventoryPurchaseWhere[] = '1=0';
-if ($categoryFilter !== '' && $categoryFilter !== 'All' && in_array($categoryFilter, array_merge($opexCategories, $cosCategories), true)) {
+if ($categoryFilter !== '' && $categoryFilter !== 'All' && $categoryFilter !== 'Inventory Purchases') {
     $inventoryPurchaseWhere[] = '1=0';
 }
 if ($statusFilter === 'Voided') $inventoryPurchaseWhere[] = '1=0';
@@ -413,26 +420,47 @@ try {
             error_log('Inventory Purchases display unavailable; missing Purchase & Payables tables: ' . implode(', ', $missingInventoryTables));
         }
 
+        // One signed row per posted expense line. Keep reversals on their posting dates.
+        $postedExpenseEntry = gl_report_entry_sql();
         $expenseRegisterSql = "
-            SELECT
-                id AS record_id,
-                'expense' AS source_type,
-                expense_date,
-                voucher_date,
-                classification,
-                category,
-                payee,
-                description,
-                payment_method,
-                reference_number,
-                payment_reference_number,
-                amount,
-                status,
-                void_reason,
-                NULL AS po_number,
-                NULL AS receipt_reference
-            FROM expenses
-            WHERE {$expenseFilterSql}
+            SELECT * FROM (
+                SELECT COALESCE(e.id,je.id) record_id,
+                    IF(e.id IS NULL OR je.reversal_of_id IS NOT NULL,'journal','expense') source_type,
+                    je.entry_date expense_date,e.voucher_date,a.report_group classification,
+                    a.account_name category,COALESCE(e.payee,je.source_module) payee,
+                    CONCAT_WS(' · ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
+                        COALESCE(NULLIF(l.line_description,''),NULLIF(e.description,''),IF(e.id IS NULL,je.description,e.voucher_type))) description,
+                    COALESCE(NULLIF(e.payment_method,''),payment.accounts,je.source_module) payment_method,
+                    COALESCE(NULLIF(e.reference_number,''),NULLIF(e.payment_reference_number,''),je.entry_number) reference_number,
+                    e.payment_reference_number,l.debit_amount-l.credit_amount amount,
+                    CASE WHEN je.reversal_of_id IS NOT NULL THEN 'Reversal'
+                         WHEN e.status='Voided' THEN 'Voided'
+                         WHEN rev.id IS NOT NULL THEN 'Reversed'
+                         ELSE 'Recorded' END status,
+                    e.void_reason,NULL po_number,NULL receipt_reference,l.id line_id,je.id journal_id
+                FROM journal_entries je
+                JOIN journal_entry_lines l ON l.journal_entry_id=je.id
+                JOIN chart_of_accounts a ON a.id=l.account_id
+                LEFT JOIN journal_entries orig ON orig.id=je.reversal_of_id
+                LEFT JOIN journal_entries rev ON rev.reversal_of_id=je.id AND rev.status='Posted'
+                LEFT JOIN expenses e ON COALESCE(orig.source_table,je.source_table)='expenses'
+                    AND e.id=COALESCE(orig.source_id,je.source_id)
+                LEFT JOIN (
+                    SELECT x.journal_entry_id,GROUP_CONCAT(DISTINCT c.account_name ORDER BY c.account_name SEPARATOR ', ') accounts
+                    FROM journal_entry_lines x JOIN chart_of_accounts c ON x.account_id=c.id
+                    WHERE c.account_type IN ('Asset','Liability') GROUP BY x.journal_entry_id
+                ) payment ON payment.journal_entry_id=je.id
+                WHERE {$postedExpenseEntry} AND a.account_type='Expense' AND a.report_group IN ('COS','OPEX')
+                  AND l.debit_amount<>l.credit_amount
+                UNION ALL
+                SELECT e.id,'expense',e.expense_date,e.voucher_date,e.classification,e.category,e.payee,
+                    e.description,e.payment_method,e.reference_number,e.payment_reference_number,e.amount,
+                    IF(e.status='Recorded','Pending',e.status),e.void_reason,NULL,NULL,NULL,NULL
+                FROM expenses e WHERE NOT EXISTS (
+                    SELECT 1 FROM journal_entries j WHERE j.source_table='expenses'
+                    AND j.source_id=e.id AND j.status='Posted'
+                )
+            ) expense_lines WHERE {$expenseFilterSql}
         ";
         $registerSql = $expenseRegisterSql;
         $registerParams = $expenseParams;
@@ -491,7 +519,7 @@ try {
                     END AS status,
                     NULL AS void_reason,
                     receipt_rows.po_number,
-                    receipt_rows.receipt_reference
+                    receipt_rows.receipt_reference, NULL AS line_id, NULL AS journal_id
                 FROM ({$receiptBaseSql}) receipt_rows
                 WHERE {$inventoryPurchaseFilterSql}
             ";
@@ -507,31 +535,21 @@ try {
 
         $q = $pdo->prepare("
             SELECT * FROM ({$registerSql}) register_records
-            ORDER BY expense_date DESC, record_id DESC, source_type ASC
+            ORDER BY expense_date DESC, record_id DESC, source_type ASC, line_id ASC
             LIMIT {$expensePagination['per_page']} OFFSET {$expensePagination['offset']}
         ");
         $q->execute($registerParams);
         $expenses=$q->fetchAll();
 
-        // Matching records for export / print reports preview (up to 1000)
-        $q = $pdo->prepare("
-            SELECT * FROM ({$registerSql}) register_records
-            ORDER BY expense_date DESC, record_id DESC, source_type ASC
-        ");
-        $q->execute($registerParams);
-        $reportExpenses=$q->fetchAll();
-
-        $q = $pdo->prepare("
-            SELECT
-                COALESCE(SUM(CASE WHEN status='Recorded' THEN amount ELSE 0 END), 0) AS total,
-                COALESCE(SUM(CASE WHEN status='Recorded' AND classification='OPEX' THEN amount ELSE 0 END), 0) AS opex,
-                COALESCE(SUM(CASE WHEN status='Recorded' AND classification='COS' THEN amount ELSE 0 END), 0) AS cos,
-                COALESCE(SUM(CASE WHEN status='Voided' THEN amount ELSE 0 END), 0) AS voided
-            FROM expenses
-            WHERE {$expenseFilterSql}
-        ");
+        // Monitoring receipts and unposted source records never enter expense totals.
+        $q = $pdo->prepare("SELECT * FROM ({$expenseRegisterSql}) posted
+            WHERE line_id IS NOT NULL ORDER BY expense_date DESC,line_id DESC");
         $q->execute($expenseParams);
-        $summary=$q->fetch() ?: $summary;
+        $reportExpenses=$q->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($reportExpenses as $row) {
+            $summary['total'] += $row['amount'];
+            $summary[strtolower($row['classification'])] += $row['amount'];
+        }
         if ($inventoryPurchasesReady) {
             $q = $pdo->prepare("SELECT COALESCE(SUM(inventory_rows.amount), 0) FROM ({$receiptRegisterSql}) inventory_rows");
             $q->execute($inventoryPurchaseParams);
@@ -544,7 +562,7 @@ try {
     error_log('Expense listing failed: '.$e->getMessage());
     $expensePagination = app_paginate(0, $expensePage, $expensePerPageChoice);
 }
-$allCategories=array_merge($opexCategories,$cosCategories);
+
 ?>
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=app_page_title($pdo, 'Expenses & Cost of Services')?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
 <div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
@@ -587,7 +605,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                     default => 'inventory-payment-status-unpaid',
                 };
                 $displayReferences = array_filter(
-                    [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? 'Maya ' . $expense['payment_reference_number'] : null],
+                    [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? $expense['payment_method'] . ' ' . $expense['payment_reference_number'] : null],
                     static fn($value) => $value !== null && $value !== ''
                 );
                 $detailPayload = [
@@ -608,7 +626,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                 ];
                 $displayDescription = $isInventoryPurchase
                     ? 'Inventory · ' . ($expense['po_number'] ?: 'Purchase')
-                    : ($expense['description'] ?: '—');
+                    : implode(' · ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
                 ?>
                 <tr data-source-type="<?=ex_h($expense['source_type'])?>">
                     <td data-label="Date"><?=pi_date($expense['expense_date'])?></td>
@@ -621,7 +639,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                         <button type="button" class="expense-row-action" data-view-expense="<?=ex_h(json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT))?>" title="View Details" aria-label="View details for <?=ex_h($expense['payee'] ?: ($expense['po_number'] ?: 'expense'))?>">
                             View
                         </button>
-                        <?php if (!$isInventoryPurchase && $canVoid && $expense['status'] === 'Recorded'): ?>
+                        <?php if ($expense['source_type'] === 'expense' && $canVoid && in_array($expense['status'], ['Recorded', 'Pending'], true)): ?>
                             <button type="button" class="expense-row-action expense-row-action-void" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' - ' . $expense['category'] . ' - ' . pi_money($expense['amount']))?>" title="Void Expense" aria-label="Void expense for <?=ex_h($expense['payee'] ?: 'vendor')?>">
                                 Void
                             </button>
@@ -638,38 +656,97 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <div class="modal" id="expenseDetailsModal" aria-hidden="true">
     <div class="modal-dialog modal-paper">
         <div class="modal-header">
-            <div><h2>Expense Details</h2></div>
-            <div class="expense-details-header-actions">
+            <div class="expense-details-title-group">
+                <h2>Expense Details</h2>
                 <span id="expenseDetailStatus" class="status-pill expense-details-status" hidden></span>
+            </div>
+            <div class="expense-details-header-actions">
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
         </div>
         <div class="modal-body">
             <div class="expense-details-content">
                 <section class="expense-details-highlight" aria-label="Expense amount and record summary">
-                    <div class="expense-details-amount"><span>Total Expense</span><strong id="expenseDetailAmount">?</strong></div>
+                    <div class="expense-details-amount">
+                        <span class="expense-details-highlight-icon expense-details-icon-blue" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
+                        </span>
+                        <div class="expense-details-highlight-text">
+                            <span>Total Expense</span>
+                            <strong id="expenseDetailAmount">?</strong>
+                        </div>
+                    </div>
                     <div class="expense-details-highlight-meta">
-                        <div><span>Record Type</span><strong id="expenseDetailSourceType">?</strong></div>
-                        <div><span>Expense Date</span><strong id="expenseDetailHighlightDate">?</strong></div>
+                        <div class="expense-details-meta-item">
+                            <span class="expense-details-highlight-icon" aria-hidden="true">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+                            </span>
+                            <div class="expense-details-highlight-text">
+                                <span>Record Type</span>
+                                <strong id="expenseDetailSourceType">?</strong>
+                            </div>
+                        </div>
+                        <div class="expense-details-meta-item">
+                            <span class="expense-details-highlight-icon" aria-hidden="true">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                            </span>
+                            <div class="expense-details-highlight-text">
+                                <span>Expense Date</span>
+                                <strong id="expenseDetailHighlightDate">?</strong>
+                            </div>
+                        </div>
                     </div>
                 </section>
                 <section class="expense-details-section">
-                    <h3>Basic Information</h3>
-                    <dl class="expense-details-grid">
-                        <div><dt>Payee / Vendor</dt><dd id="expenseDetailPayee">?</dd></div>
-                        <div><dt>Payment Method</dt><dd id="expenseDetailPayment">?</dd></div>
-                        <div><dt>Classification</dt><dd id="expenseDetailClassification">?</dd></div>
-                        <div><dt>Category</dt><dd id="expenseDetailCategory">?</dd></div>
-                        <div><dt>Date</dt><dd id="expenseDetailDate">?</dd></div>
-                        <div><dt>Voucher Date</dt><dd id="expenseDetailVoucherDate">?</dd></div>
+                    <h3>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
+                        Basic Information
+                    </h3>
+                    <dl class="expense-details-grid expense-details-info-card">
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l1-5h16l1 5M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M9 20v-6h6v6"/></svg>
+                            <div><dt>Payee / Vendor</dt><dd id="expenseDetailPayee">?</dd></div>
+                        </div>
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+                            <div><dt>Payment Method</dt><dd id="expenseDetailPayment">?</dd></div>
+                        </div>
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                            <div><dt>Classification</dt><dd id="expenseDetailClassification">?</dd></div>
+                        </div>
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.2"/></svg>
+                            <div><dt>Category</dt><dd id="expenseDetailCategory">?</dd></div>
+                        </div>
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                            <div><dt>Date</dt><dd id="expenseDetailDate">?</dd></div>
+                        </div>
+                        <div class="expense-details-info-cell">
+                            <svg class="expense-details-micro-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2z"/><path d="M13 5v14"/></svg>
+                            <div><dt>Voucher Date</dt><dd id="expenseDetailVoucherDate">?</dd></div>
+                        </div>
                     </dl>
                 </section>
                 <section class="expense-details-section">
-                    <h3>Transaction References</h3>
+                    <h3>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                        Transaction References
+                    </h3>
                     <dl class="expense-details-grid expense-details-reference-grid">
-                        <div><dt>Purchase Order</dt><dd id="expenseDetailPurchaseOrder">?</dd></div>
-                        <div><dt>Receipt Reference</dt><dd id="expenseDetailReceiptReference">?</dd></div>
-                        <div><dt>Reference</dt><dd id="expenseDetailReference">?</dd></div>
+                        <div class="expense-details-ref-card">
+                            <dt><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.2"/></svg>Purchase Order</dt>
+                            <dd><span id="expenseDetailPurchaseOrder" class="expense-details-ref-badge expense-details-ref-badge-blue">?</span></dd>
+                        </div>
+                        <div class="expense-details-ref-card">
+                            <dt><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>Receipt Reference</dt>
+                            <dd><span id="expenseDetailReceiptReference" class="expense-details-ref-badge expense-details-ref-badge-blue">?</span></dd>
+                        </div>
+                        <div class="expense-details-ref-card">
+                            <dt><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>Reference</dt>
+                            <dd><span id="expenseDetailReference" class="expense-details-ref-badge expense-details-ref-badge-slate">?</span></dd>
+                        </div>
                     </dl>
                 </section>
                 <section class="expense-details-section expense-details-description">
@@ -692,7 +769,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <div id="expenseCustomCategoryWrap" style="display:none;"><label><span class="expense-required-label">Specify Category <span style="color:#b91c1c;">*</span></span><input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
 <label>Payee / Vendor<input name="payee" maxlength="160" placeholder="Supplier, utility, employee, or vendor"></label>
 <label>Amount (<?=htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8')?>)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
-<label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Maya">Maya</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
+<label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Maya">Maya</option><option value="Bank Transfer">Bank Transfer</option><option value="GCash">GCash</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
 <label id="mayaPaymentAccountLabel" style="display:none;">Payment Account<input type="text" value="Cash in Bank – Maya" readonly></label>
 <label id="mayaTransactionReferenceLabel" style="display:none;"><span class="expense-required-label">Transaction Reference Number<span style="color:#b91c1c;"> *</span></span><input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label id="referenceNumberLabel" style="display:none;">Reference Number<input name="reference_number" id="referenceNumber" maxlength="100" placeholder="Generated automatically" readonly><small id="voucherReferenceMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
@@ -713,7 +790,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                 <div class="filter-field"><label for="expenseReportMode">Date filter</label>
                     <select id="expenseReportMode">
                         <option value="date" selected>Date</option>
-                        <option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option>
+                        <option value="range">Date Range</option><option value="week">Weekly</option><option value="month">Monthly</option><option value="year">Annual</option>
                     </select>
                 </div>
                 <div class="filter-field" id="expenseReportDateField" hidden><label for="expenseReportDate">Date</label><input type="date" id="expenseReportDate"></div>
@@ -723,6 +800,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                 </div>
                 <div class="filter-field" id="expenseReportWeekField" hidden><label for="expenseReportWeek">Week of</label><input type="date" id="expenseReportWeek"></div>
                 <div class="filter-field" id="expenseReportMonthField" hidden><label for="expenseReportMonth">Month</label><input type="month" id="expenseReportMonth"></div>
+                <div class="filter-field" id="expenseReportYearField" hidden><label for="expenseReportYear">Year</label><input type="number" id="expenseReportYear" min="1000" max="9999" value="<?= date('Y') ?>"></div>
                 <button type="button" class="btn btn-primary" id="generateExpenseReport">Generate Report</button>
                 <div class="expense-report-actions">
                     <div class="report-export-menu-wrap">
@@ -739,7 +817,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
             <div class="report-generation-error" id="expenseReportError" role="alert" hidden></div>
             <div class="report-summary expense-report-summary">
                 <div><div class="muted-text">Report Period</div><strong id="expenseReportPeriod">All Dates</strong></div>
-                <div><div class="muted-text">Transactions</div><strong id="expenseReportTransactions"><?=number_format(count($reportExpenses))?></strong></div>
+                <div><div class="muted-text">Transactions</div><strong id="expenseReportTransactions"><?=number_format(count(array_unique(array_column($reportExpenses, 'journal_id'))))?></strong></div>
             </div>
             <div class="table-wrap expenses-report-preview">
                 <table class="data-table" id="expenseReportTable">
@@ -773,7 +851,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                         }
                         if (!empty($expense['void_reason'])) $reportRemarks = trim($reportRemarks . '; ' . $expense['void_reason'], '; ');
                         ?>
-                        <tr data-expense-report-row data-date="<?=ex_h($expense['expense_date'])?>" data-cash="<?=number_format($reportCash, 2, '.', '')?>" data-card="<?=number_format($reportCard, 2, '.', '')?>" data-online="<?=number_format($reportOnline, 2, '.', '')?>" data-total="<?=number_format($reportAmount, 2, '.', '')?>">
+                        <tr data-expense-report-row data-journal="<?= (int)$expense['journal_id'] ?>" data-date="<?=ex_h($expense['expense_date'])?>" data-cash="<?=number_format($reportCash, 2, '.', '')?>" data-card="<?=number_format($reportCard, 2, '.', '')?>" data-online="<?=number_format($reportOnline, 2, '.', '')?>" data-total="<?=number_format($reportAmount, 2, '.', '')?>">
                             <td><?=pi_date($expense['expense_date'])?></td>
                             <td><?= $reportControl !== '' ? ex_h($reportControl) : '&mdash;' ?></td>
                             <td><?= $reportDescription !== '' ? ex_h($reportDescription) : '&mdash;' ?></td>

@@ -200,7 +200,7 @@ document.addEventListener('DOMContentLoaded',function(){
    if(/^\.\d{1,2}$/.test(expenseAmount.value)) expenseAmount.value='0'+expenseAmount.value;
    if(!/^\d{1,10}(?:\.\d{1,2})?$/.test(expenseAmount.value)){
     event.preventDefault();
-    showAmountError('Enter a non-negative amount with up to two decimal places.');
+    showAmountError('Enter a positive amount with up to two decimal places.');
     expenseAmount.focus();
    }
   });
@@ -225,7 +225,7 @@ document.addEventListener('DOMContentLoaded',function(){
   let details;
   try{details=JSON.parse(button.dataset.viewExpense||'{}');}catch(error){return;}
   const detailFields={
-   expenseDetailSourceType:details.source_type==='inventory_purchase'?'Inventory Purchase':'Expense',
+   expenseDetailSourceType:details.source_type==='inventory_purchase'?'Inventory Purchase':details.source_type==='journal'?'General Ledger':'Expense',
    expenseDetailHighlightDate:details.expense_date,
    expenseDetailDate:details.expense_date,
    expenseDetailVoucherDate:details.voucher_date,
@@ -270,6 +270,7 @@ document.addEventListener('DOMContentLoaded',function(){
  const reportTo=document.getElementById('expenseReportTo');
  const reportWeekField=document.getElementById('expenseReportWeekField');
  const reportWeek=document.getElementById('expenseReportWeek');
+ const reportYear=document.getElementById('expenseReportYear');
  const reportMonthField=document.getElementById('expenseReportMonthField');
  const reportMonth=document.getElementById('expenseReportMonth');
  const generateReportButton=document.getElementById('generateExpenseReport');
@@ -288,6 +289,7 @@ document.addEventListener('DOMContentLoaded',function(){
   if(reportDateField)reportDateField.hidden=mode!=='date';
   if(reportRangeFields)reportRangeFields.hidden=mode!=='range';
   if(reportWeekField)reportWeekField.hidden=mode!=='week';
+  if(reportYear)reportYear.parentElement.hidden=mode!=='year';
   if(reportMonthField)reportMonthField.hidden=mode!=='month';
  }
  function expenseReportExportsAvailable(available){
@@ -338,6 +340,10 @@ document.addEventListener('DOMContentLoaded',function(){
    const start=toISO(startDate),end=toISO(endDate);
    return {start,end,label:expenseReportDateLabel(start)+' to '+expenseReportDateLabel(end)};
   }
+  if(mode==='year'){
+   const year=reportYear.value;
+   return /^[1-9]\d{3}$/.test(year)?{start:year+'-01-01',end:year+'-12-31',label:year}:null;
+  }
   const selected=reportMonth?.value||'';
   if(!/^\d{4}-\d{2}$/.test(selected))return null;
   const [year,month]=selected.split('-').map(Number);
@@ -350,15 +356,17 @@ document.addEventListener('DOMContentLoaded',function(){
    if(reportError){reportError.textContent='Choose a valid date period.';reportError.hidden=false;}
    return;
   }
-  let cash=0,card=0,online=0,total=0,count=0;
+  let cash=0,card=0,online=0,total=0;
+  const journals=new Set();
   const rows=Array.from(reportTable?.querySelectorAll('tbody tr[data-expense-report-row]')||[]);
   rows.forEach(row=>{
    const date=row.dataset.date||'';
    const visible=(!range.start||date>=range.start)&&(!range.end||date<=range.end);
    row.hidden=!visible;
    if(!visible)return;
-   cash+=Number(row.dataset.cash)||0;card+=Number(row.dataset.card)||0;online+=Number(row.dataset.online)||0;total+=Number(row.dataset.total)||0;count++;
+   cash+=Number(row.dataset.cash)||0;card+=Number(row.dataset.card)||0;online+=Number(row.dataset.online)||0;total+=Number(row.dataset.total)||0;journals.add(row.dataset.journal);
   });
+  const count=journals.size;
   let emptyRow=reportTable?.querySelector('tbody tr.expense-report-empty');
   if(!emptyRow&&reportTable){emptyRow=document.createElement('tr');emptyRow.className='expense-report-empty';emptyRow.innerHTML='<td colspan="8" class="empty-state">No records match this report period.</td>';reportTable.querySelector('tbody')?.appendChild(emptyRow);}
   if(emptyRow)emptyRow.hidden=count>0;
@@ -370,7 +378,7 @@ document.addEventListener('DOMContentLoaded',function(){
   expenseReportExportsAvailable(count>0);
  }
  reportMode?.addEventListener('change',function(){updateExpenseReportMode();resetExpenseReport();});
- [reportDate,reportFrom,reportTo,reportWeek,reportMonth].forEach(field=>field?.addEventListener('change',resetExpenseReport));
+ [reportDate,reportFrom,reportTo,reportWeek,reportMonth,reportYear].forEach(field=>field?.addEventListener('change',resetExpenseReport));
  generateReportButton?.addEventListener('click',generateExpenseReport);
  updateExpenseReportMode();
  generateExpenseReport();

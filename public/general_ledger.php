@@ -87,14 +87,17 @@ try {
             $debitAccountId = filter_var($_POST['debit_account_id'] ?? null, FILTER_VALIDATE_INT);
             $creditAccountId = filter_var($_POST['credit_account_id'] ?? null, FILTER_VALIDATE_INT);
 
-            if (!in_array($entryType, ['Revolving', 'Bank Transfer'], true)) throw new RuntimeException('Choose a valid journal-entry type.');
+            if (!in_array($entryType, ['Advance','Return','Liquidation','Refund','Bank Transfer'], true)) throw new RuntimeException('Choose a valid journal-entry type.');
             $isBankTransfer = $entryType === 'Bank Transfer';
             $date = DateTime::createFromFormat('!Y-m-d', $entryDate);
             if (!$date || $date->format('Y-m-d') !== $entryDate) throw new RuntimeException('Choose a valid transaction date.');
             if ($description === '' || mb_strlen($description) > 500) throw new RuntimeException('Enter a description of 500 characters or fewer.');
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
-            if (!$isBankTransfer) {
-                throw new RuntimeException('Revolving Fund Return cannot be saved or posted yet. Accountant approval is required for the debit and credit accounts and whether the return must link to its original fund advance. No journal entry was created.');
+            $parent = in_array($entryType, ['Return','Liquidation','Refund'], true)
+                ? (int)($_POST['advance_id'] ?? 0) : null;
+            $token = (string)($_POST['manual_token'] ?? '');
+            if (!preg_match('/^[a-f0-9]{32}$/D', $token) || !isset($_SESSION['manual_tokens'][$token])) {
+                throw new RuntimeException('This form has expired or was already submitted.');
             }
             if (!$debitAccountId || !$creditAccountId) throw new RuntimeException('Choose both a debit account and a credit account.');
             if ($debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
@@ -103,16 +106,12 @@ try {
             $sourceTable = $isBankTransfer ? 'manual_bank_transfer' : 'manual_revolving';
             $referencePrefix = $isBankTransfer ? 'TRF' : 'REV';
             $pdo->beginTransaction();
-            for ($attempt = 0; $attempt < 100; $attempt++) {
-                $reference = sprintf('%s-%s-%04d', $referencePrefix, date('Ymd'), random_int(1, 9999));
-                $check = $pdo->prepare('SELECT 1 FROM journal_entries WHERE source_key=? LIMIT 1');
-                $sourceKey = $sourceTable . ':' . $reference;
-                $check->execute([$sourceKey]);
-                if ($check->fetchColumn() === false) break;
-                $reference = '';
+            $sourceKey = ($isBankTransfer ? 'transfer:' : 'fund:' . $entryType . ':') . $token;
+            $reference = $referencePrefix . '-' . date('Ymd') . '-' . strtoupper(substr($token,0,12));
+            if (!$isBankTransfer) {
+                gl_validate_fund($pdo,$entryType,(int)$parent,$entryDate,$debitAccountId,$creditAccountId,(float)$amountRaw);
+                $description = mb_substr($entryType . ' · ' . $description,0,500);
             }
-            if ($reference === '') throw new RuntimeException('Unable to generate a unique Revolving reference.');
-
             $accountQuery = $pdo->prepare('SELECT id,account_code,account_name,account_type FROM chart_of_accounts WHERE id IN (?,?) AND is_active=1');
             $accountQuery->execute([$debitAccountId,$creditAccountId]);
             $activeAccountsById = [];
@@ -133,13 +132,11 @@ try {
                 INSERT INTO journal_entries(
                     entry_number,entry_date,description,source_module,source_table,source_id,source_key,status,
                     created_by,posted_by,posted_at
-                ) VALUES(?,?,?,?,? ,NULL,?,?, ?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
             ");
             $entryInsert->execute([
-                $reference,$entryDate,$description,'General Ledger',$sourceTable,
-                $sourceKey,$status,gl_actor($user),
-                $canPost ? gl_actor($user) : null,
-                $canPost ? date('Y-m-d H:i:s') : null
+                $reference,$entryDate,$description,'General Ledger',$sourceTable,$parent,
+                $sourceKey,'Draft',gl_actor($user),null,null
             ]);
             $entryId = (int)$pdo->lastInsertId();
 
@@ -150,6 +147,7 @@ try {
             $lineInsert->execute([$entryId,$debitAccountId,$description,$amount,'0.00']);
             $lineInsert->execute([$entryId,$creditAccountId,$description,'0.00',$amount]);
 
+            if ($canPost) gl_post_source_entry($pdo,$entryId,$user);
             pi_audit($pdo,$isBankTransfer ? 'Create Bank Transfer Journal Entry' : 'Create Revolving Journal Entry','journal_entries',$entryId,[
                 'entry_type'=>$entryType,
                 'reference'=>$reference,
@@ -160,6 +158,7 @@ try {
             ],gl_actor($user));
 
             $pdo->commit();
+            unset($_SESSION['manual_tokens'][$token]);
             $message = $status === 'Posted'
                 ? ($isBankTransfer ? "Bank transfer {$reference} posted successfully." : "Revolving journal entry {$reference} posted successfully.")
                 : ($isBankTransfer ? "Bank transfer {$reference} saved as Draft. It requires authorized posting." : "Revolving journal entry {$reference} saved as Draft. It requires authorized posting.");
@@ -412,36 +411,26 @@ if ($glYear !== '' && $glMonth !== '') {
 }
 $search = trim((string)($_GET['search'] ?? ''));
 
-$whereGL = [];
+// Draft collection descriptions can reveal a shift before it is visible to this user.
+$shiftScope = auth_shift_access($pdo, $user)['scope'];
+$whereGL = ["(je.status <> 'Draft' OR src_c.daily_sales_report_id IS NULL OR EXISTS (
+    SELECT 1 FROM daily_sales_reports r WHERE r.id=src_c.daily_sales_report_id AND ($shiftScope)
+))"];
 $paramsGL = [];
-$whereGL[] = "NOT EXISTS (
-    SELECT 1
-    FROM stock_movements stock_out
-    WHERE je.source_table = 'stock_movements'
-      AND stock_out.id = je.source_id
-      AND stock_out.movement_type IN ('Stock Out', 'stock_out')
-)";
-$whereGL[] = "NOT EXISTS (
-    SELECT 1
-    FROM journal_entries stock_out_entry
-    JOIN stock_movements stock_out ON stock_out.id = stock_out_entry.source_id
-    WHERE je.reversal_of_id = stock_out_entry.id
-      AND stock_out_entry.source_table = 'stock_movements'
-      AND stock_out.movement_type IN ('Stock Out', 'stock_out')
-)";
 if ($from !== '') { $whereGL[] = 'je.entry_date >= :from_date'; $paramsGL[':from_date'] = $from; }
 if ($to !== '') { $whereGL[] = 'je.entry_date <= :to_date'; $paramsGL[':to_date'] = $to; }
 if ($glYear === '' && $glMonth !== '') { $whereGL[] = 'MONTH(je.entry_date) = :month'; $paramsGL[':month'] = (int)$glMonth; }
 if ($search !== '') {
-    $whereGL[] = '(je.entry_number LIKE :search_entry OR je.description LIKE :search_description OR je.source_module LIKE :search_module OR je.source_key LIKE :search_source)';
+    $whereGL[] = '(je.entry_number LIKE :search_entry OR je.description LIKE :search_description OR je.source_module LIKE :search_module OR je.source_key LIKE :search_source OR src_e.reference_number LIKE :voucher OR src_e.check_number LIKE :check_no OR src_e.payment_reference_number LIKE :payment_ref)';
     $like = '%' . $search . '%';
     $paramsGL[':search_entry'] = $like; $paramsGL[':search_description'] = $like; $paramsGL[':search_module'] = $like; $paramsGL[':search_source'] = $like;
+    $paramsGL[':voucher'] = $paramsGL[':check_no'] = $paramsGL[':payment_ref'] = $like;
 }
 $filterSqlGL = $whereGL ? 'WHERE ' . implode(' AND ', $whereGL) : '';
 
 if (isset($_GET['export']) && $_GET['export'] === 'gl_csv') {
     auth_require_permission($pdo, 'General Ledger', 'export');
-    $stmt = $pdo->prepare("SELECT je.entry_number,je.entry_date,je.description,je.source_module,je.source_table,je.source_id,je.status,COALESCE(src_c.control_number,src_e.reference_number,src_e.payment_reference_number,CONCAT(je.source_table,'#',je.source_id)) source_reference,coa.account_code,coa.account_name,l.line_description,l.debit_amount,l.credit_amount
+    $stmt = $pdo->prepare("SELECT je.entry_number,je.entry_date,je.description,je.source_module,je.source_table,je.source_id,je.status,COALESCE(src_c.control_number,src_e.reference_number,src_e.payment_reference_number,CASE WHEN je.source_table IN ('manual_revolving','manual_bank_transfer') THEN je.entry_number ELSE CONCAT(je.source_table,'#',je.source_id) END) source_reference,coa.account_code,coa.account_name,l.line_description,l.debit_amount,l.credit_amount
         FROM journal_entries je LEFT JOIN collections src_c ON je.source_table='collections' AND src_c.id=je.source_id LEFT JOIN expenses src_e ON je.source_table='expenses' AND src_e.id=je.source_id LEFT JOIN journal_entry_lines l ON l.journal_entry_id=je.id LEFT JOIN chart_of_accounts coa ON coa.id=l.account_id {$filterSqlGL}
         ORDER BY je.entry_date,je.id,l.id");
     $stmt->execute($paramsGL);
@@ -520,7 +509,7 @@ if ($canManageMappings) {
 }
 
 $queryGL = $pdo->prepare("SELECT je.*,COALESCE(src_c.control_number,src_e.reference_number,src_e.payment_reference_number,CASE WHEN je.source_table IN ('manual_revolving','manual_bank_transfer') THEN je.entry_number ELSE CONCAT(je.source_table,'#',je.source_id) END) source_reference,
-    CASE WHEN (src_c.id IS NOT NULL AND src_c.status='Posted') OR (src_e.id IS NOT NULL AND src_e.status='Recorded') OR je.source_table IN ('manual_revolving','manual_bank_transfer') THEN 1 ELSE 0 END source_eligible,
+    CASE WHEN (src_c.id IS NOT NULL AND src_c.status='Posted' AND src_c.amount>0) AND EXISTS (SELECT 1 FROM daily_sales_reports ds WHERE ds.id=src_c.daily_sales_report_id AND ds.status='Checked' AND ds.verified_by_user_id<>ds.created_by_user_id AND ds.verified_at>=ds.submitted_at) OR (src_e.id IS NOT NULL AND src_e.status='Recorded') OR je.source_table IN ('manual_revolving','manual_bank_transfer') THEN 1 ELSE 0 END source_eligible,
     COALESCE(la.total_debit,0) total_debit, COALESCE(la.total_credit,0) total_credit, COALESCE(la.line_count,0) line_count, rev.id reversal_id
     FROM journal_entries je
     LEFT JOIN collections src_c ON je.source_table='collections' AND src_c.id=je.source_id
@@ -533,9 +522,10 @@ $queryGL->execute($paramsGL);
 $allEntries = $queryGL->fetchAll(PDO::FETCH_ASSOC);
 
 $statTotalGL = count($allEntries);
-$statPostedGL = 0; $statDraftGL = 0; $statTotalDebitGL = 0.0; $statTotalCreditGL = 0.0;
+$statPostedGL = 0; $statTotalDebitGL = 0.0; $statTotalCreditGL = 0.0;
 foreach ($allEntries as $eRow) {
-    if ($eRow['status'] === 'Posted') $statPostedGL++; else $statDraftGL++;
+    if ($eRow['status'] !== 'Posted') continue;
+    $statPostedGL++;
     $statTotalDebitGL += (float)$eRow['total_debit'];
     $statTotalCreditGL += (float)$eRow['total_credit'];
 }
@@ -649,8 +639,9 @@ $reportTitle = match ($reportType) {
     default => 'Statement of Profit & Loss',
 };
 $reportPeriod = strtolower(trim((string)($_GET['report_period'] ?? 'monthly')));
-if (!in_array($reportPeriod, ['daily', 'weekly', 'monthly', 'custom', 'all'], true)) $reportPeriod = 'monthly';
+if (!in_array($reportPeriod, ['daily', 'weekly', 'monthly', 'annual', 'custom', 'all'], true)) $reportPeriod = 'monthly';
 $today = date('Y-m-d');
+$yearFR = trim((string)($_GET['year_fr'] ?? date('Y')));
 $monthDefault = date('Y-m');
 $dayVal = trim((string)($_GET['day'] ?? $today));
 $weekVal = trim((string)($_GET['week_of'] ?? $today));
@@ -683,6 +674,10 @@ if ($reportPeriod === 'daily') {
         $fromFR = $monthVal . '-01';
         $toFR = (new DateTimeImmutable($fromFR))->modify('last day of this month')->format('Y-m-d');
     }
+} elseif ($reportPeriod === 'annual') {
+    if (!$dateIsValid($yearFR, 'Y') || (int)$yearFR < 1000) $financialReportRangeError = 'Choose a valid year.';
+    $fromFR = $yearFR . '-01-01';
+    $toFR = $yearFR . '-12-31';
 } elseif ($reportPeriod === 'custom') {
     if ($fromFR === '' || $toFR === '' || !$dateIsValid($fromFR, 'Y-m-d') || !$dateIsValid($toFR, 'Y-m-d')) {
         $financialReportRangeError = 'Choose valid start and end dates.';
@@ -710,7 +705,7 @@ if ($financialReportRangeError !== '') {
         ? 'All Dates'
         : pi_date($fromFR) . ' to ' . pi_date($toFR);
 } else {
-    $reportPeriodLabel = 'All Dates';
+    $reportPeriodLabel = $reportPeriod === 'annual' ? $yearFR : 'All Dates';
 }
 
 $reportDateRangeSql = static function (string $column) use ($fromFR, $toFR): string {
@@ -721,359 +716,80 @@ $reportDateRangeSql = static function (string $column) use ($fromFR, $toFR): str
 };
 $reportDateRangeParams = $fromFR !== '' && $toFR !== '' ? [$fromFR, $toFR] : [];
 
+$postedReportEntry = gl_report_entry_sql();
 $activity = $pdo->prepare("SELECT COUNT(DISTINCT je.id) entry_count,COALESCE(SUM(l.debit_amount),0) debit_total,COALESCE(SUM(l.credit_amount),0) credit_total
     FROM journal_entries je JOIN journal_entry_lines l ON l.journal_entry_id=je.id
-    WHERE je.status='Posted' AND {$reportDateRangeSql('je.entry_date')}");
+    WHERE {$postedReportEntry} AND {$reportDateRangeSql('je.entry_date')}");
 $activity->execute($reportDateRangeParams);
 $activityStats = $activity->fetch(PDO::FETCH_ASSOC) ?: ['entry_count' => 0, 'debit_total' => 0, 'credit_total' => 0];
 
-$balancesQuery = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance,
+$balancesQuery = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance,c.is_active,
     COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) debit,
     COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.credit_amount ELSE 0 END),0) credit
     FROM chart_of_accounts c LEFT JOIN journal_entry_lines l ON l.account_id=c.id
-    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND {$reportDateRangeSql('je.entry_date')}
-    WHERE c.report_group IN ('Revenue','COS','OPEX')
+    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND {$postedReportEntry} AND {$reportDateRangeSql('je.entry_date')}
+    WHERE (c.account_type='Revenue' AND c.report_group='Revenue')
+       OR (c.account_type='Expense' AND c.report_group IN ('COS','OPEX'))
     GROUP BY c.id ORDER BY c.account_code");
 $balancesQuery->execute($reportDateRangeParams);
 $balances = $balancesQuery->fetchAll(PDO::FETCH_ASSOC);
 
-// Supplement posted P&L balances from saved operational sources without invoking posting logic.
-$provisionalSourceTotalsByCode = [];
-$provisionalSourceCount = 0;
-$sourceReportIssueCount = 0;
-$collectionCategorySql = "TRIM(COALESCE(NULLIF(cri.category, ''), c.revenue_category))";
-$collectionSourcesQuery = $pdo->prepare("SELECT
-        c.id,c.amount AS source_amount,c.room_transaction_type,
-        cri.id AS revenue_item_id,TRIM(COALESCE(NULLIF(cri.category, ''),c.revenue_category)) AS source_category,
-        COALESCE(cri.amount,c.amount) AS line_amount,
-        m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
-    FROM collections c
-    LEFT JOIN collection_revenue_items cri ON cri.collection_id=c.id
-    LEFT JOIN accounting_category_mappings m
-        ON m.module_name='Collections'
-        AND m.transaction_category={$collectionCategorySql}
-        AND m.account_role='REVENUE'
-        AND m.is_active=1
-    LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
-    WHERE c.status='Posted'
-        AND {$reportDateRangeSql('c.transaction_date')}
-        AND NOT EXISTS (
-            SELECT 1 FROM journal_entries je
-            WHERE je.source_table='collections'
-                AND je.source_id=c.id
-                AND je.status='Posted'
-        )
-    ORDER BY c.id,cri.id");
-$collectionSourcesQuery->execute($reportDateRangeParams);
-$processCollectionSource = static function (array $source) use (&$provisionalSourceTotalsByCode, &$provisionalSourceCount, &$sourceReportIssueCount): void {
-    $sourceAmount = round((float)$source['amount'], 2);
-    $detailAmount = 0.0;
-    $hasRevenueItems = count($source['lines']) > 0 && $source['lines'][0]['revenue_item_id'] !== null;
-    $valid = $sourceAmount > 0;
-    $sourceValues = [];
-
-    foreach ($source['lines'] as $line) {
-        $lineAmount = round((float)$line['line_amount'], 2);
-        $detailAmount += $lineAmount;
-        if ($lineAmount < -0.009) {
-            $valid = false;
-        }
-
-        $category = trim((string)($line['source_category'] ?? ''));
-        if ($lineAmount <= 0.009
-            || $category === 'Guest Deposit'
-            || ($category === 'Room' && $source['room_transaction_type'] === 'Guest Deposit')) {
-            continue;
-        }
-        if (empty($line['mapping_id'])
-            || $line['account_type'] !== 'Revenue'
-            || $line['report_group'] !== 'Revenue'
-            || trim((string)$line['account_code']) === '') {
-            $valid = false;
-            continue;
-        }
-        $code = (string)$line['account_code'];
-        $sourceValues[$code] = ($sourceValues[$code] ?? 0.0) + $lineAmount;
-    }
-
-    if ($hasRevenueItems && abs(round($detailAmount, 2) - $sourceAmount) > 0.009) {
-        $valid = false;
-    }
-    if (!$valid) {
-        $sourceReportIssueCount++;
-        return;
-    }
-
-    if ($sourceValues !== []) {
-        $provisionalSourceCount++;
-        foreach ($sourceValues as $code => $amount) {
-            $provisionalSourceTotalsByCode[$code] = ($provisionalSourceTotalsByCode[$code] ?? 0.0) + $amount;
-        }
-    }
-};
-$currentCollectionId = null;
-$currentCollectionSource = null;
-while ($sourceRow = $collectionSourcesQuery->fetch(PDO::FETCH_ASSOC)) {
-    $sourceId = (int)$sourceRow['id'];
-    if ($currentCollectionId !== null && $sourceId !== $currentCollectionId) {
-        $processCollectionSource($currentCollectionSource);
-        $currentCollectionSource = null;
-    }
-    if ($currentCollectionSource === null) {
-        $currentCollectionSource = [
-            'amount' => (float)$sourceRow['source_amount'],
-            'room_transaction_type' => (string)($sourceRow['room_transaction_type'] ?? ''),
-            'lines' => [],
-        ];
-    }
-    $currentCollectionId = $sourceId;
-    $currentCollectionSource['lines'][] = $sourceRow;
-}
-if ($currentCollectionSource !== null) {
-    $processCollectionSource($currentCollectionSource);
-}
-
-$normalizedExpenseCategorySql = "CASE WHEN e.category='Café Supplies' THEN 'Cafe Supplies' ELSE e.category END";
-$effectiveExpenseCategorySql = "CASE
-    WHEN EXISTS (
-        SELECT 1 FROM accounting_category_mappings em
-        JOIN chart_of_accounts ec ON ec.id=em.account_id AND ec.is_active=1
-        WHERE em.module_name='Expenses'
-            AND em.transaction_category={$normalizedExpenseCategorySql}
-            AND em.account_role=e.classification
-            AND em.is_active=1
-    ) THEN {$normalizedExpenseCategorySql}
-    WHEN e.classification='COS' THEN 'Miscellaneous Direct Service Cost'
-    ELSE 'Miscellaneous Operating Expense'
-END";
-$expenseSourcesQuery = $pdo->prepare("SELECT
-        e.id,e.amount,e.classification,
-        m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
-    FROM expenses e
-    LEFT JOIN accounting_category_mappings m
-        ON m.module_name='Expenses'
-        AND m.transaction_category={$effectiveExpenseCategorySql}
-        AND m.account_role=e.classification
-        AND m.is_active=1
-    LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
-    WHERE e.status='Recorded'
-        AND {$reportDateRangeSql('e.expense_date')}
-        AND NOT EXISTS (
-            SELECT 1 FROM journal_entries je
-            WHERE je.source_table='expenses'
-                AND je.source_id=e.id
-                AND je.status='Posted'
-        )
-    ORDER BY e.id");
-$expenseSourcesQuery->execute($reportDateRangeParams);
-while ($source = $expenseSourcesQuery->fetch(PDO::FETCH_ASSOC)) {
-    $amount = round((float)$source['amount'], 2);
-    if ($amount <= 0
-        || empty($source['mapping_id'])
-        || $source['account_type'] !== 'Expense'
-        || $source['report_group'] !== $source['classification']
-        || !in_array($source['report_group'], ['COS', 'OPEX'], true)
-        || trim((string)$source['account_code']) === '') {
-        $sourceReportIssueCount++;
-        continue;
-    }
-
-    $code = (string)$source['account_code'];
-    $provisionalSourceTotalsByCode[$code] = ($provisionalSourceTotalsByCode[$code] ?? 0.0) + $amount;
-    $provisionalSourceCount++;
-}
-
-$balancesByCode = [];
 $sections = ['Revenue' => [], 'COS' => [], 'OPEX' => []];
-$rawTotals = ['Revenue' => 0.0, 'COS' => 0.0, 'OPEX' => 0.0];
 foreach ($balances as $row) {
     $val = $row['report_group'] === 'Revenue'
         ? (float)$row['credit'] - (float)$row['debit']
         : (float)$row['debit'] - (float)$row['credit'];
-    $val = round($val + (float)($provisionalSourceTotalsByCode[$row['account_code']] ?? 0.0), 2);
+    $val = round($val, 2);
     $row['value'] = $val;
-    $balancesByCode[$row['account_code']] = $row;
     $sections[$row['report_group']][] = $row;
-    $rawTotals[$row['report_group']] += $val;
 }
-foreach ($rawTotals as &$sum) $sum = round($sum, 2);
-unset($sum);
 
 // 1. REVENUE
-// Show operational collection categories from the same saved source rows used by
-// the dashboard, then reconcile the category rows to posted/provisional GL totals.
-$revenueCategoryBaseSql = "TRIM(COALESCE(NULLIF(cri.category, ''), c.revenue_category))";
-$revenueCategoryAmountSql = 'CASE WHEN cri.id IS NULL THEN c.amount ELSE cri.amount END';
-$revenueCategoryRowsQuery = $pdo->prepare("SELECT
-        {$revenueCategoryBaseSql} AS category,
-        COALESCE(SUM({$revenueCategoryAmountSql}), 0) AS value
-    FROM collections c
-    LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
-    WHERE c.status = 'Posted'
-        AND {$reportDateRangeSql('c.transaction_date')}
-        AND LOWER(TRIM({$revenueCategoryBaseSql})) <> 'guest deposit'
-        AND NOT (LOWER(TRIM({$revenueCategoryBaseSql})) = 'room' AND LOWER(TRIM(COALESCE(c.room_transaction_type, ''))) = 'guest deposit')
-    GROUP BY {$revenueCategoryBaseSql}
-    ORDER BY category");
-$revenueCategoryRowsQuery->execute($reportDateRangeParams);
-$revenueSourceTotals = [];
-$revenueSourceTotal = 0.0;
-$revenueAccountByCategory = [];
-$revenueCategoryLabels = [];
-$normalizeRevenueCategoryKey = static function (string $category): string {
-    $category = trim($category);
-    if (class_exists('Normalizer')) {
-        $decomposedCategory = Normalizer::normalize($category, Normalizer::FORM_D);
-        if (is_string($decomposedCategory)) {
-            $withoutDiacritics = preg_replace('/\p{Mn}+/u', '', $decomposedCategory);
-            if (is_string($withoutDiacritics)) $category = $withoutDiacritics;
-        }
-    } elseif (function_exists('iconv')) {
-        $asciiCategory = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $category);
-        if ($asciiCategory !== false) $category = str_replace(["'", '`', '^', '~', '"'], '', $asciiCategory);
-    }
-    return function_exists('mb_strtolower') ? mb_strtolower($category, 'UTF-8') : strtolower($category);
-};
-$revenueMappings = $pdo->query("SELECT m.transaction_category, coa.account_code
-    FROM accounting_category_mappings m
-    JOIN chart_of_accounts coa ON coa.id = m.account_id AND coa.is_active = 1
-    WHERE m.module_name = 'Collections' AND m.account_role = 'REVENUE' AND m.is_active = 1
-    ORDER BY m.transaction_category")->fetchAll(PDO::FETCH_ASSOC);
-foreach ($revenueMappings as $mapping) {
-    $category = trim((string)$mapping['transaction_category']);
-    if ($category === '') continue;
-    $categoryKey = $normalizeRevenueCategoryKey($category);
-    $revenueCategoryLabels[$categoryKey] ??= $category;
-    $revenueAccountByCategory[$categoryKey] = (string)$mapping['account_code'];
+// Use the same balances for category lines and totals. Multiple collection labels
+// can post to one account. Prefer its earliest active mapping for the display name.
+// Resolve labels separately so aliases cannot multiply journal lines in the SUM.
+$revenueLabels = [];
+$revenueMappings = $pdo->query("SELECT account_id, TRIM(transaction_category) AS category
+    FROM accounting_category_mappings
+    WHERE module_name='Collections' AND account_role='REVENUE'
+        AND is_active=1 AND TRIM(transaction_category)<>''
+    ORDER BY id");
+while ($mapping = $revenueMappings->fetch(PDO::FETCH_ASSOC)) {
+    $revenueLabels[$mapping['account_id']] ??= $mapping['category'];
 }
-foreach ($revenueCategoryRowsQuery->fetchAll(PDO::FETCH_ASSOC) as $sourceCategoryRow) {
-    $sourceCategory = trim((string)$sourceCategoryRow['category']);
-    if ($sourceCategory === '') continue;
-    $categoryKey = $normalizeRevenueCategoryKey($sourceCategory);
-    $category = $revenueCategoryLabels[$categoryKey] ?? $sourceCategory;
-    $revenueCategoryLabels[$categoryKey] = $category;
-    $revenueSourceTotals[$category] = round(($revenueSourceTotals[$category] ?? 0.0) + (float)$sourceCategoryRow['value'], 2);
-}
-$revenueSourceTotal = round(array_sum($revenueSourceTotals), 2);
 
-$revenueRowsByKey = [];
-foreach ($revenueCategoryLabels as $categoryKey => $category) {
-    $revenueRowsByKey[$categoryKey] = [
-        'code' => $revenueAccountByCategory[$categoryKey] ?? '',
-        'name' => $category,
-        'remark' => '',
-        'value' => 0.0,
-    ];
-}
-foreach ($revenueSourceTotals as $category => $value) {
-    $categoryKey = $normalizeRevenueCategoryKey($category);
-    $revenueRowsByKey[$categoryKey] ??= [
-        'code' => $revenueAccountByCategory[$categoryKey] ?? '',
-        'name' => $category,
-        'remark' => '',
-        'value' => 0.0,
-    ];
-    $revenueRowsByKey[$categoryKey]['value'] = (float)$value;
-}
-$revenueRows = array_values($revenueRowsByKey);
-$totalRevenue = (float)$rawTotals['Revenue'];
-$unallocatedRevenue = round($totalRevenue - $revenueSourceTotal, 2);
-if (abs($unallocatedRevenue) >= 0.005) {
+$revenueRows = [];
+foreach ($sections['Revenue'] as $account) {
+    $label = $revenueLabels[$account['id']] ?? null;
+    // Retain historical and journal-only revenue even without a current mapping.
+    if ($label === null && $account['value'] == 0.0) continue;
     $revenueRows[] = [
-        'code' => '',
-        'name' => 'Other posted revenue',
-        'remark' => 'Revenue not tied to an operational collection category',
-        'value' => $unallocatedRevenue,
+        'code' => $account['account_code'],
+        'name' => $label ?? $account['account_name'],
+        'remark' => '',
+        'value' => $account['value'],
     ];
 }
 $totalRevenue = round(array_sum(array_column($revenueRows, 'value')), 2);
 
-// 2. COST OF SERVICES
-$cosStructure = [
-    ['key' => 'food_cost',     'code' => '5000', 'name' => 'Food Cost',     'remark' => ''],
-    ['key' => 'beverage_cost', 'code' => '5010', 'name' => 'Beverage Cost', 'remark' => ''],
-    ['key' => 'room_cost',     'code' => '5020', 'name' => 'Room Cost',     'remark' => ''],
-    ['key' => 'cafe_cost',     'code' => '5030', 'name' => 'Cafe Cost',     'remark' => ''],
-    ['key' => 'souvenir_cost', 'code' => '5040', 'name' => 'Souvenir Cost', 'remark' => ''],
-    ['key' => 'transpo_cost',  'code' => '5050', 'name' => 'Transpo Cost',  'remark' => 'Transportation and Tour Costs'],
-];
-
-$cosRows = [];
-$totalCOS = 0.0;
-$listedCosCodes = array_column($cosStructure, 'code');
-foreach ($cosStructure as $item) {
-    $code = $item['code'];
-    $val = isset($balancesByCode[$code]) ? (float)$balancesByCode[$code]['value'] : 0.0;
-    $cosRows[] = [
-        'code' => $code,
-        'name' => $item['name'],
-        'remark' => $item['remark'],
-        'value' => $val,
-    ];
-    $totalCOS += $val;
-}
-
-$otherCosRows = [];
-$totalOtherCOS = 0.0;
-foreach ($sections['COS'] as $account) {
-    $code = (string)$account['account_code'];
-    $value = (float)$account['value'];
-    if (in_array($code, $listedCosCodes, true) || abs($value) < 0.005) continue;
-    $otherCosRows[] = [
-        'code' => $code,
-        'name' => (string)$account['account_name'],
-        'remark' => '',
-        'value' => $value,
-    ];
-    $totalOtherCOS += $value;
-}
-$totalOtherCOS = round($totalOtherCOS, 2);
-$totalCOS = round($totalCOS + $totalOtherCOS, 2);
-
-// 3. OPERATING EXPENSES (Payroll, Utilities, Other Operating Expenses)
-$payrollVal = isset($balancesByCode['6000']) ? (float)$balancesByCode['6000']['value'] : 0.0;
-$payrollRows = [
-    ['code' => '6000', 'name' => 'Payroll', 'remark' => '', 'value' => $payrollVal],
-];
-$totalPayroll = round($payrollVal, 2);
-
-$elecVal = isset($balancesByCode['6010']) ? (float)$balancesByCode['6010']['value'] : 0.0;
-$waterVal = isset($balancesByCode['6020']) ? (float)$balancesByCode['6020']['value'] : 0.0;
-$fuelVal = isset($balancesByCode['6040']) ? (float)$balancesByCode['6040']['value'] : 0.0;
-$utilityRows = [
-    ['code' => '6010', 'name' => 'Electricity', 'remark' => '', 'value' => $elecVal],
-    ['code' => '6020', 'name' => 'Water',       'remark' => '', 'value' => $waterVal],
-    ['code' => '6040', 'name' => 'Fuel',        'remark' => 'Fuel and Transportation', 'value' => $fuelVal],
-];
-$totalUtilities = round($elecVal + $waterVal + $fuelVal, 2);
-
-$listedOpexCodes = ['6000', '6010', '6020', '6040'];
-$otherOpexRows = [];
-$totalOtherOpex = 0.0;
-foreach ($sections['OPEX'] as $account) {
-    $code = (string)$account['account_code'];
-    $value = (float)$account['value'];
-    if (in_array($code, $listedOpexCodes, true) || abs($value) < 0.005) continue;
-    $otherOpexRows[] = [
-        'code' => $code,
-        'name' => (string)$account['account_name'],
-        'remark' => '',
-        'value' => $value,
-    ];
-    $totalOtherOpex += $value;
-}
-$totalOtherOpex = round($totalOtherOpex, 2);
-
-$totalOPEX = round($totalPayroll + $totalUtilities + $totalOtherOpex, 2);
+// The chart defines each account's report section. Include credit balances.
+$expenseRows = static function (array $accounts): array {
+    $rows = [];
+    foreach ($accounts as $account) {
+        if (!$account['is_active'] && $account['value'] == 0) continue;
+        $rows[] = ['code'=>$account['account_code'], 'name'=>$account['account_name'],
+            'remark'=>'', 'value'=>$account['value']];
+    }
+    return $rows;
+};
+$cosRows = $expenseRows($sections['COS']);
+$opexRows = $expenseRows($sections['OPEX']);
+$totalCOS = round(array_sum(array_column($cosRows, 'value')), 2);
+$totalOPEX = round(array_sum(array_column($opexRows, 'value')), 2);
 $totalExpenses = round($totalCOS + $totalOPEX, 2);
 $grossProfit = round($totalRevenue - $totalCOS, 2);
 $netIncome = round($grossProfit - $totalOPEX, 2);
 
-$draftsQuery = $pdo->prepare("SELECT
-    (SELECT COUNT(*) FROM collections c WHERE c.status='Posted' AND {$reportDateRangeSql('c.transaction_date')} AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='collections' AND je.source_id=c.id AND je.status='Posted'))+
-    (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND {$reportDateRangeSql('e.expense_date')} AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
-$draftsQuery->execute(array_merge($reportDateRangeParams, $reportDateRangeParams));
-$unpostedCount = (int)$draftsQuery->fetchColumn();
 $trialBalanceQuery = $pdo->prepare("
     SELECT c.id,c.account_code,c.account_name,c.account_type,c.normal_balance,
         COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) AS debit_total,
@@ -1081,7 +797,7 @@ $trialBalanceQuery = $pdo->prepare("
     FROM chart_of_accounts c
     LEFT JOIN journal_entry_lines l ON l.account_id = c.id
     LEFT JOIN journal_entries je ON je.id = l.journal_entry_id
-        AND je.status = 'Posted' AND je.entry_date <= ?
+        AND {$postedReportEntry} AND je.entry_date <= ?
     GROUP BY c.id
     ORDER BY c.account_code
 ");
@@ -1109,7 +825,7 @@ $balanceSheetQuery = $pdo->prepare("
     FROM chart_of_accounts c
     LEFT JOIN journal_entry_lines l ON l.account_id = c.id
     LEFT JOIN journal_entries je ON je.id = l.journal_entry_id
-        AND je.status = 'Posted' AND je.entry_date <= ?
+        AND {$postedReportEntry} AND je.entry_date <= ?
     WHERE c.account_type IN ('Asset','Liability','Equity')
     GROUP BY c.id
     ORDER BY c.account_type,c.account_code
@@ -1131,9 +847,10 @@ $earningsQuery = $pdo->prepare("
         COALESCE(SUM(CASE WHEN c.report_group='Revenue' THEN l.credit_amount-l.debit_amount ELSE 0 END),0)
         - COALESCE(SUM(CASE WHEN c.report_group IN ('COS','OPEX') THEN l.debit_amount-l.credit_amount ELSE 0 END),0) AS current_earnings
     FROM journal_entry_lines l
-    JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND je.entry_date <= ?
+    JOIN journal_entries je ON je.id=l.journal_entry_id AND {$postedReportEntry} AND je.entry_date <= ?
     JOIN chart_of_accounts c ON c.id=l.account_id
-    WHERE c.report_group IN ('Revenue','COS','OPEX')
+    WHERE (c.account_type='Revenue' AND c.report_group='Revenue')
+       OR (c.account_type='Expense' AND c.report_group IN ('COS','OPEX'))
 ");
 $earningsQuery->execute([$toFR]);
 $currentEarnings = round((float)$earningsQuery->fetchColumn(), 2);
@@ -1154,7 +871,7 @@ $cashAccountBalanceQuery = $pdo->prepare("
         COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount-l.credit_amount ELSE 0 END),0) balance
     FROM chart_of_accounts c
     LEFT JOIN journal_entry_lines l ON l.account_id=c.id
-    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND je.entry_date<=?
+    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND {$postedReportEntry} AND je.entry_date<=?
     WHERE c.account_type='Asset' AND c.account_code LIKE '10%'
     GROUP BY c.id ORDER BY c.account_code
 ");
@@ -1174,7 +891,7 @@ if ($cashAccountIds !== []) {
     $cashBalanceSql = "
         SELECT COALESCE(SUM(l.debit_amount-l.credit_amount),0)
         FROM journal_entry_lines l
-        JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' %s
+        JOIN journal_entries je ON je.id=l.journal_entry_id AND {$postedReportEntry} %s
         WHERE l.account_id IN ({$cashMarks}) %s
     ";
     $openingQuery = $pdo->prepare(sprintf($cashBalanceSql, 'AND je.entry_date < ?', ''));
@@ -1188,7 +905,7 @@ if ($cashAccountIds !== []) {
             SUM(l.debit_amount-l.credit_amount) AS net_cash
         FROM journal_entry_lines l
         JOIN journal_entries je ON je.id=l.journal_entry_id
-        WHERE je.status='Posted' AND je.entry_date BETWEEN ? AND ?
+        WHERE {$postedReportEntry} AND je.entry_date BETWEEN ? AND ?
             AND l.account_id IN ({$cashMarks})
         GROUP BY COALESCE(NULLIF(je.source_table,''),'manual')
     ");
@@ -1295,33 +1012,14 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     foreach ($cosRows as $line) {
         fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['OTHER COST OF SERVICES']);
-    foreach ($otherCosRows as $line) {
-        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
-    }
-    fputcsv($out, ['TOTAL OTHER COST OF SERVICES', number_format($totalOtherCOS, 2, '.', '')]);
     fputcsv($out, ['TOTAL COST OF SERVICES', number_format($totalCOS, 2, '.', '')]);
     fputcsv($out, []);
 
     // 3. OPERATING EXPENSES
     fputcsv($out, ['3. OPERATING EXPENSES']);
-    fputcsv($out, ['PAYROLL']);
-    foreach ($payrollRows as $line) {
+    foreach ($opexRows as $line) {
         fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
     }
-    fputcsv($out, ['TOTAL PAYROLL', number_format($totalPayroll, 2, '.', '')]);
-
-    fputcsv($out, ['UTILITIES']);
-    foreach ($utilityRows as $line) {
-        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
-    }
-    fputcsv($out, ['TOTAL UTILITIES', number_format($totalUtilities, 2, '.', '')]);
-
-    fputcsv($out, ['OTHER OPERATING EXPENSES']);
-    foreach ($otherOpexRows as $line) {
-        fputcsv($out, [$line['name'], number_format($line['value'], 2, '.', ''), $line['remark']]);
-    }
-    fputcsv($out, ['TOTAL OTHER OPERATING EXPENSES', number_format($totalOtherOpex, 2, '.', '')]);
     fputcsv($out, ['TOTAL OPERATING EXPENSES', number_format($totalOPEX, 2, '.', '')]);
     fputcsv($out, ['TOTAL EXPENSES', number_format($totalExpenses, 2, '.', '')]);
     fputcsv($out, ['GROSS PROFIT', number_format($grossProfit, 2, '.', '')]);
@@ -1690,7 +1388,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             </tr>
                             <?php endif; ?>
                             <tr class="excel-total-row">
-                                <td colspan="5"><strong>TOTALS (<?= number_format($statTotalGL) ?> journal entries)</strong></td>
+                                <td colspan="5"><strong>TOTALS (<?= number_format($statPostedGL) ?> posted journal entries)</strong></td>
                                 <td class="numeric"><strong><?= gl_money($statTotalDebitGL) ?></strong></td>
                                 <td class="numeric"><strong><?= gl_money($statTotalCreditGL) ?></strong></td>
                                 <td colspan="2" class="action-column"></td>
@@ -1937,12 +1635,20 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <option value="daily" <?= $reportPeriod === 'daily' ? 'selected' : '' ?>>Daily</option>
                             <option value="weekly" <?= $reportPeriod === 'weekly' ? 'selected' : '' ?>>Weekly</option>
                             <option value="monthly" <?= $reportPeriod === 'monthly' ? 'selected' : '' ?>>Monthly</option>
+                            <option value="annual" <?= $reportPeriod === 'annual' ? 'selected' : '' ?>>Annual</option>
                             <option value="custom" <?= $reportPeriod === 'custom' ? 'selected' : '' ?>>Custom date range</option>
                         </select>
+                    </label>
+                    <label data-fr-period="annual" <?= $reportPeriod === 'annual' ? '' : 'hidden' ?>>Year
+                        <input type="number" name="year_fr" min="1000" max="9999" value="<?= gl_h($yearFR) ?>">
                     </label>
                     <label data-fr-period="daily" <?= $reportPeriod === 'daily' ? '' : 'hidden' ?>>
                         Report date
                         <input type="date" name="day" value="<?= gl_h($dayVal) ?>">
+                    </label>
+                    <label data-fr-period="weekly" <?= $reportPeriod === 'weekly' ? '' : 'hidden' ?>>
+                        Week containing
+                        <input type="date" name="week_of" value="<?= gl_h($weekVal) ?>">
                     </label>
                     <label data-fr-period="monthly" <?= $reportPeriod === 'monthly' ? '' : 'hidden' ?>>
                         Report month
@@ -1980,11 +1686,11 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </a>
             </div>
 
-            <?php if ((int)$activityStats['entry_count'] === 0 && $unpostedCount === 0): ?>
+            <?php if ((int)$activityStats['entry_count'] === 0): ?>
                 <section class="panel">
                     <div class="accounting-empty">
                         <strong style="display: block; font-size: 16px; margin-bottom: 6px; color: var(--text);">No posted accounting activity found for this period.</strong>
-                        No posted journal entries or eligible saved collection/expense sources were found for this reporting period.
+                        Only posted journal entries are included.
                     </div>
                 </section>
             <?php else: ?>
@@ -2002,7 +1708,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="report-section" id="report-section-revenue" style="scroll-margin-top: 80px;">
                         <h3>
                             <span>1. Revenue</span>
-                            <span style="font-weight: 500; font-size: 12px; text-transform: none;">12 line items</span>
+                            <span style="font-weight: 500; font-size: 12px; text-transform: none;"><?= count($revenueRows) ?> line items</span>
                         </h3>
                         <?php foreach ($revenueRows as $line): ?>
                             <div class="report-line">
@@ -2025,7 +1731,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="report-section" id="report-section-cos" style="scroll-margin-top: 80px;">
                         <h3>
                             <span>2. Cost of Services</span>
-                            <span style="font-weight: 500; font-size: 12px; text-transform: none;"><?= count($cosRows) + count($otherCosRows) ?> line items</span>
+                            <span style="font-weight: 500; font-size: 12px; text-transform: none;"><?= count($cosRows) ?> line items</span>
                         </h3>
                         <?php foreach ($cosRows as $line): ?>
                             <div class="report-line">
@@ -2038,17 +1744,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
-                        <div class="report-subsection-header" style="margin-top: 10px;">OTHER COST OF SERVICES</div>
-                        <?php foreach ($otherCosRows as $line): ?>
-                            <div class="report-line sub-line">
-                                <span><strong><?= gl_h($line['name']) ?></strong><?php if ($line['remark'] !== ''): ?> <span class="report-remark"><?= gl_h($line['remark']) ?></span><?php endif; ?></span>
-                                <span class="numeric"><?= gl_money($line['value']) ?></span>
-                            </div>
-                        <?php endforeach; ?>
-                        <div class="report-line sub-total">
-                            <span>TOTAL OTHER COST OF SERVICES</span>
-                            <span class="numeric"><?= gl_money($totalOtherCOS) ?></span>
-                        </div>
                         <div class="report-line total">
                             <span>TOTAL COST OF SERVICES</span>
                             <span class="numeric"><?= gl_money($totalCOS) ?></span>
@@ -2059,12 +1754,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="report-section" id="report-section-opex" style="scroll-margin-top: 80px;">
                         <h3>
                             <span>3. Operating Expenses</span>
-                            <span style="font-weight: 500; font-size: 12px; text-transform: none;">Payroll, Utilities, Other</span>
+                            <span style="font-weight: 500; font-size: 12px; text-transform: none;"><?= count($opexRows) ?> line items</span>
                         </h3>
 
-                        <!-- PAYROLL -->
-                        <div class="report-subsection-header">PAYROLL</div>
-                        <?php foreach ($payrollRows as $line): ?>
+                        <?php foreach ($opexRows as $line): ?>
                             <div class="report-line sub-line">
                                 <span>
                                     <strong><?= gl_h($line['name']) ?></strong>
@@ -2075,47 +1768,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <span class="numeric"><?= gl_money($line['value']) ?></span>
                             </div>
                         <?php endforeach; ?>
-                        <div class="report-line sub-total">
-                            <span>TOTAL PAYROLL</span>
-                            <span class="numeric"><?= gl_money($totalPayroll) ?></span>
-                        </div>
-
-                        <!-- UTILITIES -->
-                        <div class="report-subsection-header" style="margin-top: 10px;">UTILITIES</div>
-                        <?php foreach ($utilityRows as $line): ?>
-                            <div class="report-line sub-line">
-                                <span>
-                                    <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['remark'] !== ''): ?>
-                                        <span class="report-remark"><?= gl_h($line['remark']) ?></span>
-                                    <?php endif; ?>
-                                </span>
-                                <span class="numeric"><?= gl_money($line['value']) ?></span>
-                            </div>
-                        <?php endforeach; ?>
-                        <div class="report-line sub-total">
-                            <span>TOTAL UTILITIES</span>
-                            <span class="numeric"><?= gl_money($totalUtilities) ?></span>
-                        </div>
-
-                        <!-- OTHER OPERATING EXPENSES -->
-                        <div class="report-subsection-header" style="margin-top: 10px;">OTHER OPERATING EXPENSES</div>
-                        <?php foreach ($otherOpexRows as $line): ?>
-                            <div class="report-line sub-line">
-                                <span>
-                                    <strong><?= gl_h($line['name']) ?></strong>
-                                    <?php if ($line['remark'] !== ''): ?>
-                                        <span class="report-remark"><?= gl_h($line['remark']) ?></span>
-                                    <?php endif; ?>
-                                </span>
-                                <span class="numeric"><?= gl_money($line['value']) ?></span>
-                            </div>
-                        <?php endforeach; ?>
-                        <div class="report-line sub-total">
-                            <span>TOTAL OTHER OPERATING EXPENSES</span>
-                            <span class="numeric"><?= gl_money($totalOtherOpex) ?></span>
-                        </div>
-
                         <!-- TOTAL OPERATING EXPENSES -->
                         <div class="report-line total" style="margin-top: 8px;">
                             <span>TOTAL OPERATING EXPENSES</span>
@@ -2166,17 +1818,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
-                            <tr class="excel-subsection-row"><td colspan="2">OTHER COST OF SERVICES</td></tr>
-                            <?php foreach ($otherCosRows as $line): ?>
-                                <tr class="excel-data-row">
-                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?></td>
-                                    <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                </tr>
-                            <?php endforeach; ?>
-                            <tr class="excel-subtotal-row">
-                                <td style="padding-left: 18px;"><strong>TOTAL OTHER COST OF SERVICES</strong></td>
-                                <td class="numeric"><strong><?= gl_money($totalOtherCOS) ?></strong></td>
-                            </tr>
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL COST OF SERVICES</strong></td>
                                 <td class="numeric"><strong><?= gl_money($totalCOS) ?></strong></td>
@@ -2184,41 +1825,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <tr class="excel-spacer-row"><td colspan="2"></td></tr>
 
                             <tr class="excel-section-row"><td colspan="2"><strong>3. OPERATING EXPENSES</strong></td></tr>
-                            <tr class="excel-subsection-row"><td colspan="2">PAYROLL</td></tr>
-                            <?php foreach ($payrollRows as $line): ?>
-                                <tr class="excel-data-row">
-                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?></td>
-                                    <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                </tr>
-                            <?php endforeach; ?>
-                            <tr class="excel-subtotal-row">
-                                <td style="padding-left: 18px;"><strong>TOTAL PAYROLL</strong></td>
-                                <td class="numeric"><strong><?= gl_money($totalPayroll) ?></strong></td>
-                            </tr>
-
-                            <tr class="excel-subsection-row"><td colspan="2">UTILITIES</td></tr>
-                            <?php foreach ($utilityRows as $line): ?>
+                            <?php foreach ($opexRows as $line): ?>
                                 <tr class="excel-data-row">
                                     <td style="padding-left: 18px;"><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
                                     <td class="numeric"><?= gl_money($line['value']) ?></td>
                                 </tr>
                             <?php endforeach; ?>
-                            <tr class="excel-subtotal-row">
-                                <td style="padding-left: 18px;"><strong>TOTAL UTILITIES</strong></td>
-                                <td class="numeric"><strong><?= gl_money($totalUtilities) ?></strong></td>
-                            </tr>
-
-                            <tr class="excel-subsection-row"><td colspan="2">OTHER OPERATING EXPENSES</td></tr>
-                            <?php foreach ($otherOpexRows as $line): ?>
-                                <tr class="excel-data-row">
-                                    <td style="padding-left: 18px;"><?= gl_h($line['name']) ?><?php if ($line['remark'] !== ''): ?> <span class="excel-remark">(<?= gl_h($line['remark']) ?>)</span><?php endif; ?></td>
-                                    <td class="numeric"><?= gl_money($line['value']) ?></td>
-                                </tr>
-                            <?php endforeach; ?>
-                            <tr class="excel-subtotal-row">
-                                <td style="padding-left: 18px;"><strong>TOTAL OTHER OPERATING EXPENSES</strong></td>
-                                <td class="numeric"><strong><?= gl_money($totalOtherOpex) ?></strong></td>
-                            </tr>
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL OPERATING EXPENSES</strong></td>
                                 <td class="numeric"><strong><?= gl_money($totalOPEX) ?></strong></td>
@@ -2435,18 +2047,41 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         </div>
         <form method="post" id="addJournalEntryForm">
             <input type="hidden" name="_auth_csrf" value="<?= gl_h($csrf) ?>">
+            <?php
+            $manualToken = bin2hex(random_bytes(16));
+            $_SESSION['manual_tokens'][$manualToken] = true;
+            $_SESSION['manual_tokens'] = array_slice($_SESSION['manual_tokens'], -20, null, true);
+            $fundRoles = gl_fund_account_roles($pdo);
+            $advances = $pdo->query("SELECT j.id,j.entry_number,j.description,l.account_id
+                FROM journal_entries j JOIN journal_entry_lines l ON l.journal_entry_id=j.id AND l.debit_amount>0
+                LEFT JOIN journal_entries r ON r.reversal_of_id=j.id
+                WHERE j.source_table='manual_revolving' AND j.source_key LIKE 'fund:Advance:%'
+                AND j.status='Posted' AND r.id IS NULL ORDER BY j.id DESC")->fetchAll(PDO::FETCH_ASSOC);
+            ?>
+            <input type="hidden" name="manual_token" value="<?= gl_h($manualToken) ?>">
             <input type="hidden" name="action" value="create_manual_entry">
             <input type="hidden" name="tab" value="general-ledger">
             <div class="modal-body">
                 <div class="modal-notice modal-notice-info">
-                    <span class="revolving-entry-help">Revolving records unused or excess fund cash returned to the resort. Posting is waiting for accountant approval of the debit account, credit account, and whether each return must link to its original fund advance. No entry will be saved until these rules are approved.</span>
+                    <span class="revolving-entry-help">Use the petty cash asset for the fund. Link each expense, refund or unused cash return to its advance.</span>
                     <span class="bank-transfer-entry-help" hidden>For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.</span>
                 </div>
                 <div class="form-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;">
                     <label>Journal Entry Type
                         <select name="entry_type" id="manualEntryType" required>
-                            <option value="Revolving">Revolving</option>
+                            <option value="Advance">Revolving advance</option>
+                            <option value="Liquidation">Expense liquidation</option>
+                            <option value="Return">Unused cash return</option>
+                            <option value="Refund">Expense refund to fund</option>
                             <option value="Bank Transfer">Bank Transfer</option>
+                        </select>
+                    </label>
+                    <label id="advanceField" hidden>Original advance
+                        <select name="advance_id" id="advanceId">
+                            <option value="">Choose advance</option>
+                            <?php foreach ($advances as $advance): ?>
+                                <option value="<?= (int)$advance['id'] ?>" data-fund="<?= (int)$advance['account_id'] ?>"><?= gl_h($advance['entry_number'].' · '.$advance['description']) ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </label>
                     <label>Transaction Date
@@ -2455,14 +2090,14 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <label>Reference Number
                         <input type="text" value="Generated automatically" readonly>
                     </label>
-                    <label><span class="manual-amount-label">Amount Returned (<?= gl_h($currencySymbol) ?>)</span>
+                    <label><span class="manual-amount-label">Amount (<?= gl_h($currencySymbol) ?>)</span>
                         <input type="number" name="amount" min="0.01" step="0.01" required>
                     </label>
                     <label class="manual-account-field">Corresponding Debit Account
                         <select name="debit_account_id" id="manualDebitAccount" required>
                             <option value="">Choose debit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
-                                <option value="<?= (int)$account['id'] ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
+                                <option value="<?= (int)$account['id'] ?>" data-fund-role="<?= gl_h($fundRoles[$account['id']] ?? '') ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </label>
@@ -2470,12 +2105,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <select name="credit_account_id" id="manualCreditAccount" required>
                             <option value="">Choose credit account</option>
                             <?php foreach ($activeAccounts as $account): ?>
-                                <option value="<?= (int)$account['id'] ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
+                                <option value="<?= (int)$account['id'] ?>" data-fund-role="<?= gl_h($fundRoles[$account['id']] ?? '') ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </label>
                     <label style="grid-column:1/-1;">Description / Explanation
-                        <textarea name="description" rows="3" maxlength="500" required placeholder="Describe the returned revolving fund"></textarea>
+                        <textarea name="description" rows="3" maxlength="500" required placeholder="Describe the transaction"></textarea>
                     </label>
                 </div>
             </div>
@@ -3109,46 +2744,31 @@ window.accountingReportConfig = {
     const addJournalModal = document.getElementById('addJournalModal');
     const manualEntryType = document.getElementById('manualEntryType');
     const manualAccountSelects = [document.getElementById('manualDebitAccount'), document.getElementById('manualCreditAccount')].filter(Boolean);
-    const manualAccountFields = Array.from(document.querySelectorAll('.manual-account-field'));
-    const manualEntrySubmit = document.getElementById('manualEntrySubmit');
-
+    const advance = document.getElementById('advanceId');
     const updateManualAccountOptions = () => {
-        const bankTransfer = manualEntryType?.value === 'Bank Transfer';
-        manualAccountFields.forEach(field => { field.style.display = bankTransfer ? '' : 'none'; });
-        manualAccountSelects.forEach(select => {
-            select.required = bankTransfer;
-            Array.from(select.options).forEach(option => {
-                if (!option.value) return;
-                option.disabled = bankTransfer && option.dataset.accountType !== 'Asset';
+        const type = manualEntryType.value;
+        const roles = {Advance:['fund','payment'],Liquidation:['expense','fund'],
+            Return:['payment','fund'],Refund:['fund','expense']}[type];
+        const linked = !!roles && type !== 'Advance';
+        advance.disabled = !linked;
+        advance.required = linked;
+        document.getElementById('advanceField').hidden = !linked;
+        manualAccountSelects.forEach((select,index) => {
+            const fixedFund = linked && roles[index] === 'fund';
+            for (const option of select.options) {
+                if (!option.value) continue;
+                option.disabled = roles ? option.dataset.fundRole !== roles[index] : option.dataset.accountType !== 'Asset';
+                if (fixedFund && option.value !== advance.selectedOptions[0]?.dataset.fund) option.disabled = true;
                 if (option.disabled && option.selected) select.value = '';
-            });
+            }
+            if (fixedFund) select.value = advance.selectedOptions[0]?.dataset.fund || '';
         });
-        document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', bankTransfer);
-        document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !bankTransfer);
-        const amountLabel = document.querySelector('.manual-amount-label');
-        if (amountLabel) amountLabel.textContent = bankTransfer ? `Amount (${window.KatungganSettings.currencySymbol})` : `Amount Returned (${window.KatungganSettings.currencySymbol})`;
-        if (manualEntrySubmit) {
-            manualEntrySubmit.textContent = bankTransfer
-                ? (<?= $canPostGL ? 'true' : 'false' ?> ? 'Save & Post' : 'Save as Draft')
-                : 'Save & Post';
-            manualEntrySubmit.disabled = false;
-            manualEntrySubmit.title = bankTransfer ? '' : 'Posting is waiting for accountant approval of the accounts and original-advance treatment.';
-        }
+        document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', !roles);
+        document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !!roles);
     };
     manualEntryType?.addEventListener('change', updateManualAccountOptions);
-    updateManualAccountOptions();
-
-    document.getElementById('addJournalEntryForm')?.addEventListener('submit', (event) => {
-        if (manualEntryType?.value !== 'Revolving') return;
-        event.preventDefault();
-        const approvalMessage = document.querySelector('.revolving-entry-help');
-        if (approvalMessage) {
-            approvalMessage.textContent = 'Cannot save or post this Revolving Fund Return yet. Accountant approval is required for (1) the debit account code and name, (2) the credit account code and name, and (3) whether the return must link to its original revolving fund advance. No draft or journal entry was created.';
-            approvalMessage.setAttribute('role', 'alert');
-            approvalMessage.setAttribute('aria-live', 'assertive');
-        }
-    });
-
+    advance?.addEventListener('change', updateManualAccountOptions);
+    if (manualEntryType && advance) updateManualAccountOptions();
     if (openAddJournalBtn && addJournalModal) {
         openAddJournalBtn.addEventListener('click', () => openModal(addJournalModal));
     }

@@ -388,6 +388,47 @@ if (!function_exists('gl_resolve_account_id_by_category')) {
     }
 }
 
+// Existing posted receipts may predate verifier IDs. New postings require
+// both workflow events and an independent reviewer (see gl_source_lines).
+function gl_reviewed_shift_sql(): string
+{
+    return "r.status IN ('Checked','Cash Received') AND NULLIF(TRIM(r.checked_by),'') IS NOT NULL
+        AND ((r.verified_at IS NOT NULL AND r.verified_by_user_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM audit_log review_event
+            WHERE review_event.entity='daily_sales_reports' AND review_event.record_id=r.id
+            AND review_event.user_id=r.verified_by_user_id
+            AND review_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')
+        )) OR (r.verified_by_user_id IS NULL AND r.cash_received_at IS NOT NULL AND r.cash_received_by IS NOT NULL))";
+}
+
+// Operational register: one receipt regardless of how many lines its journal contains.
+function gl_posted_receipt_sql(): string
+{
+    return "c.status='Posted' AND " . gl_reviewed_shift_sql() . " AND EXISTS (
+        SELECT 1 FROM journal_entries posted
+        WHERE posted.source_table='collections' AND posted.source_id=c.id AND posted.status='Posted'
+        AND NOT EXISTS (SELECT 1 FROM journal_entries rev WHERE rev.reversal_of_id=posted.id AND rev.status='Posted')
+    )";
+}
+
+// Keep the original and reversal in their own accounting periods.
+function gl_report_entry_sql(): string
+{
+    $reviewed = gl_reviewed_shift_sql();
+    return "je.status='Posted' AND (
+        COALESCE(je.source_table,'') NOT IN ('collections','expenses','guest_deposits')
+        OR EXISTS (SELECT 1 FROM journal_entries reversal WHERE reversal.reversal_of_id=je.id AND reversal.status='Posted')
+        OR (je.source_table='expenses' AND EXISTS (SELECT 1 FROM expenses e WHERE e.id=je.source_id AND e.status='Recorded'))
+        OR (je.source_table='collections' AND EXISTS (
+            SELECT 1 FROM collections c JOIN daily_sales_reports r ON r.id=c.daily_sales_report_id
+            WHERE c.id=je.source_id AND c.status='Posted' AND {$reviewed}))
+        OR (je.source_table='guest_deposits' AND EXISTS (
+            SELECT 1 FROM guest_deposits gd JOIN collections c ON c.id=gd.collection_id
+            JOIN daily_sales_reports r ON r.id=c.daily_sales_report_id
+            WHERE gd.id=je.source_id AND " . gl_posted_receipt_sql() . "))
+    )";
+}
+
 function gl_source_lines(PDO $pdo, array $entry): array
 {
     if ($entry['source_table'] === 'collections') {
@@ -395,6 +436,19 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $stmt->execute([(int)$entry['source_id']]);
         $source = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$source || $source['status'] !== 'Posted') throw new RuntimeException('Only a Posted collection can be journal-posted.');
+        $review = $pdo->prepare("SELECT r.id FROM daily_sales_reports r
+            WHERE r.id=? AND r.status='Checked' AND r.submitted_at IS NOT NULL
+              AND r.verified_at >= r.submitted_at AND r.verified_by_user_id<>r.created_by_user_id
+              AND EXISTS (SELECT 1 FROM audit_log al WHERE al.entity='daily_sales_reports'
+                AND al.record_id=r.id AND al.user_id=r.created_by_user_id
+                AND al.action IN ('Submit Shift Report','Resubmit Shift Report for Manager Review','Submit Manager Shift for Finalization')
+                AND al.created_at>=r.submitted_at)
+              AND EXISTS (SELECT 1 FROM audit_log al WHERE al.entity='daily_sales_reports'
+                AND al.record_id=r.id AND al.user_id=r.verified_by_user_id
+                AND al.action='Verify Staff Shift Summary' AND al.created_at>=r.verified_at)
+            FOR UPDATE");
+        $review->execute([$source['daily_sales_report_id']]);
+        if (!$review->fetchColumn()) throw new RuntimeException('The shift requires submission and independent verification.');
         $amount = round((float)$source['amount'], 2);
         if ($amount <= 0) throw new RuntimeException('The collection total must be greater than zero.');
 
@@ -403,6 +457,7 @@ function gl_source_lines(PDO $pdo, array $entry): array
             'Card' => round((float)$source['card_amount'], 2),
             'Online' => round((float)$source['online_amount'], 2),
         ];
+        if (min($payments) < 0) throw new RuntimeException('Negative collection payments cannot be posted.');
         $paymentTotal = round(array_sum($payments), 2);
         // Support the legacy single-method representation without changing the source row.
         if ($paymentTotal === 0.0) {
@@ -444,7 +499,8 @@ function gl_source_lines(PDO $pdo, array $entry): array
             $creditTotal = 0.0;
             foreach ($revenueItems as $revItem) {
                 $itemAmount = round((float)$revItem['amount'], 2);
-                if ($itemAmount <= 0) continue;
+                if ($itemAmount < 0) throw new RuntimeException('Negative collection items cannot be posted.');
+                if ($itemAmount == 0) continue;
                 $creditTotal += $itemAmount;
 
                 $itemCat = trim((string)$revItem['category']);
@@ -535,10 +591,12 @@ function gl_source_lines(PDO $pdo, array $entry): array
         if (!$source || $source['status'] !== 'Recorded') throw new RuntimeException('Only a Recorded expense can be journal-posted.');
         $amount = round((float)$source['amount'], 2);
         if ($amount <= 0) throw new RuntimeException('The expense amount must be greater than zero.');
-        $expenseCategory = str_replace('CafÃ© Supplies', 'Cafe Supplies', (string)$source['category']);
+        $expenseCategory = trim((string)$source['category']);
         try {
             $expense = gl_active_mapping($pdo, 'Expenses', $expenseCategory, (string)$source['classification'], 'Expense');
         } catch (RuntimeException $mappingError) {
+            // Only free-text categories use the established miscellaneous mapping.
+            if (!str_starts_with($expenseCategory, 'Others: ') || $mappingError instanceof PDOException) throw $mappingError;
             $fallbackCategory = (string)$source['classification'] === 'COS'
                 ? 'Miscellaneous Direct Service Cost'
                 : 'Miscellaneous Operating Expense';
@@ -947,6 +1005,13 @@ function gl_source_lines(PDO $pdo, array $entry): array
         $sourceKey = (string)($entry['source_key'] ?? '');
 
         if (str_starts_with($sourceKey, 'guest_deposit_earned:')) {
+            $eligible = $pdo->prepare("SELECT c.id FROM collections c
+                JOIN daily_sales_reports r ON r.id=c.daily_sales_report_id
+                WHERE c.id=? AND " . gl_posted_receipt_sql() . " FOR UPDATE");
+            $eligible->execute([$source['collection_id']]);
+            if (!$eligible->fetchColumn() || !in_array($source['status'], ['Active Deposit','Earned'],true)) {
+                throw new RuntimeException('This deposit requires a verified and posted collection.');
+            }
             // Transition to Room Revenue when accommodation service is provided
             $parts = explode(':', $sourceKey);
             $customEarned = isset($parts[2]) ? (float)$parts[2] : 0.0;
@@ -1005,9 +1070,69 @@ function gl_source_lines(PDO $pdo, array $entry): array
     throw new RuntimeException('This journal entry is not linked to a supported source transaction.');
 }
 
+// The advance is the parent journal. Subsequent movements reference it via source_id.
+function gl_fund_account_roles(PDO $pdo): array
+{
+    $roles = [];
+    $sql = "SELECT a.id,a.account_type,a.report_group,
+        EXISTS(SELECT 1 FROM accounting_category_mappings m WHERE m.account_id=a.id
+            AND m.is_active=1 AND m.module_name='Expenses Payment' AND m.account_role='ASSET') payment,
+        EXISTS(SELECT 1 FROM accounting_category_mappings m WHERE m.account_id=a.id
+            AND m.account_role='ASSET') assigned_asset
+        FROM chart_of_accounts a WHERE a.is_active=1";
+    foreach ($pdo->query($sql) as $a) {
+        if ($a['account_type']==='Expense' && in_array($a['report_group'], ['COS','OPEX'], true)) {
+            $roles[$a['id']] = 'expense';
+        } elseif ($a['account_type']==='Asset' && $a['report_group']==='Balance Sheet' && ($a['payment'] || !$a['assigned_asset'])) {
+            $roles[$a['id']] = $a['payment'] ? 'payment' : 'fund';
+        }
+    }
+    return $roles;
+}
+
+function gl_validate_fund(PDO $pdo, string $kind, int $parent, string $date, int $dr, int $cr, float $amount): void
+{
+    if (!$pdo->inTransaction()) throw new LogicException('Fund posting requires a transaction.');
+    $roles = gl_fund_account_roles($pdo);
+    $expected = match ($kind) {
+        'Advance' => ['fund','payment'],
+        'Return' => ['payment','fund'],
+        'Liquidation' => ['expense','fund'],
+        'Refund' => ['fund','expense'],
+        default => throw new RuntimeException('Unknown revolving transaction type.'),
+    };
+    if ([$roles[$dr] ?? null,$roles[$cr] ?? null] !== $expected || $amount <= 0) {
+        throw new RuntimeException('Choose valid revolving accounts and a positive amount.');
+    }
+    if ($kind === 'Advance' && !$parent) return;
+    $lock = $pdo->prepare("SELECT id FROM journal_entries WHERE id=? AND source_table='manual_revolving'
+        AND source_id IS NULL AND status='Posted' AND source_key LIKE 'fund:Advance:%' FOR UPDATE");
+    $lock->execute([$parent]);
+    if (!$lock->fetchColumn() || $kind === 'Advance') throw new RuntimeException('Choose a posted advance.');
+    // Lock current balances, excluding reversed movements. Do not allow backdated overdrafts.
+    $history = $pdo->prepare("SELECT j.id,j.entry_date,l.account_id,l.debit_amount,l.credit_amount
+        FROM journal_entries j JOIN journal_entry_lines l ON l.journal_entry_id=j.id
+        LEFT JOIN journal_entries r ON r.reversal_of_id=j.id AND r.status='Posted'
+        WHERE j.source_table='manual_revolving' AND (j.id=? OR j.source_id=?)
+          AND j.status='Posted' AND r.id IS NULL FOR UPDATE");
+    $history->execute([$parent,$parent]);
+    $fund = null;
+    $balance = [];
+    foreach ($history as $line) {
+        if ($line['entry_date'] > $date) throw new RuntimeException('Use a date on or after the latest fund movement.');
+        $id = (int)$line['account_id'];
+        if ($line['id']==$parent && $line['debit_amount']>0) $fund = $id;
+        $balance[$id] = ($balance[$id] ?? 0) + $line['debit_amount'] - $line['credit_amount'];
+    }
+    if ($fund !== ($kind==='Refund' ? $dr : $cr) || round($balance[$cr] ?? 0,2) < $amount) {
+        throw new RuntimeException('Check the advance account and remaining fund or refundable expense balance.');
+    }
+}
+
 /** Build and post a linked source draft atomically. Caller can bypass permission check for automated workflows. */
 function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $requirePermission = true): void
 {
+    if (!$pdo->inTransaction()) throw new LogicException('Journal posting requires an active transaction.');
     if ($requirePermission && function_exists('auth_require_permission')) {
         auth_require_permission($pdo, 'General Ledger', 'post');
     }
@@ -1015,6 +1140,10 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
     $stmt->execute([$entryId]);
     $entry = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$entry || $entry['status'] !== 'Draft') throw new RuntimeException('Only an unposted Draft entry can be posted.');
+    if (in_array($entry['source_table'], ['collections','guest_deposits'], true)
+        && !in_array(strtolower((string)($user['role'] ?? '')), ['manager','admin'], true)) {
+        throw new RuntimeException('Only a Manager or Admin can post collections.');
+    }
     $supportedTables = ['collections', 'expenses', 'supplier_invoices', 'guest_deposits', 'stock_receipts', 'stock_movements', 'grni_resolutions', 'manual_revolving', 'manual_bank_transfer'];
     if (!in_array($entry['source_table'], $supportedTables, true)) throw new RuntimeException('This draft is not linked to a supported source transaction.');
     $source = null;
@@ -1045,6 +1174,13 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
             'description'=>$entry['description'],
             'lines'=>$lines,
         ];
+        if ($entry['source_table'] === 'manual_revolving') {
+            $dr = array_values(array_filter($lines, static fn($l) => $l['debit']>0 && $l['credit']==0));
+            $cr = array_values(array_filter($lines, static fn($l) => $l['credit']>0 && $l['debit']==0));
+            if (count($lines)!==2 || count($dr)!==1 || count($cr)!==1) throw new RuntimeException('Invalid fund lines.');
+            gl_validate_fund($pdo, explode(':',$entry['source_key'])[1] ?? '', (int)$entry['source_id'],
+                $entry['entry_date'], $dr[0]['account_id'], $cr[0]['account_id'], $dr[0]['debit']);
+        }
         if ($entry['source_table'] === 'manual_bank_transfer' && count($lines) !== 2) {
             throw new RuntimeException('A bank transfer must contain exactly one debit and one credit line.');
         }
@@ -1057,6 +1193,19 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
         }
     } else {
         $source = gl_source_lines($pdo, $entry);
+    }
+    if (in_array($entry['source_table'], ['expenses','collections','stock_receipts'], true)) {
+        $duplicate = $pdo->prepare("SELECT id FROM journal_entries
+            WHERE source_table=? AND source_id=? AND status='Posted' LIMIT 1 FOR UPDATE");
+        $duplicate->execute([$entry['source_table'],$entry['source_id']]);
+        if ($duplicate->fetchColumn()) throw new RuntimeException('This source has already been posted.');
+    }
+    foreach ($source['lines'] as $line) {
+        $dr = round((float)$line['debit'],2);
+        $cr = round((float)$line['credit'],2);
+        if ($dr < 0 || $cr < 0 || ($dr > 0) === ($cr > 0)) {
+            throw new RuntimeException('Each line must have exactly one positive debit or credit.');
+        }
     }
     $debit = round(array_sum(array_column($source['lines'], 'debit')), 2);
     $credit = round(array_sum(array_column($source['lines'], 'credit')), 2);
@@ -1122,6 +1271,16 @@ function gl_reverse_entry(PDO $pdo, int $entryId, string $reason, array $user): 
     $stmt->execute([$entryId]);
     $original = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$original || $original['status'] !== 'Posted' || $original['reversal_of_id'] !== null) throw new RuntimeException('Only an original Posted entry can be reversed.');
+    if ($original['source_table']==='manual_revolving') {
+        $parent = $original['source_id'] ?: $entryId;
+        $pdo->prepare('SELECT id FROM journal_entries WHERE id=? FOR UPDATE')->execute([$parent]);
+        $later = $pdo->prepare("SELECT j.id FROM journal_entries j
+            LEFT JOIN journal_entries r ON r.reversal_of_id=j.id
+            WHERE j.source_table='manual_revolving' AND j.source_id=? AND j.status='Posted'
+            AND r.id IS NULL AND (j.entry_date>? OR (j.entry_date=? AND j.id>?) OR ?=?) AND j.id<>? FOR UPDATE");
+        $later->execute([$parent,$original['entry_date'],$original['entry_date'],$entryId,$parent,$entryId,$entryId]);
+        if ($later->fetchColumn()) throw new RuntimeException('Reverse later fund movements first.');
+    }
     $existing = $pdo->prepare('SELECT id FROM journal_entries WHERE reversal_of_id=?');
     $existing->execute([$entryId]);
     if ($existing->fetchColumn()) throw new RuntimeException('This journal entry already has a reversal.');
