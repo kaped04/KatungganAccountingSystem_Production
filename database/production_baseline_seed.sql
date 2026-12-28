@@ -599,11 +599,19 @@ ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(
 -- SECTION 5: SECURITY SETTINGS & SYSTEM CONFIGURATION
 -- -----------------------------------------------------------------------------
 INSERT INTO `app_security_settings` (`setting_key`, `setting_value`) VALUES
-('organization_name', 'Katunggan Beach Resort'),
-('currency_symbol', 'PHP'),
+('currency_symbol', '₱'),
+('system_name', 'Katunggan Accounting Management System'),
+('business_name', 'Katunggan Beach Resort'),
+('business_address', ''),
+('business_contact', ''),
+('business_email', ''),
+('currency_code', 'PHP'),
+('date_format', 'm-d-Y'),
+('time_zone', 'Asia/Manila'),
+('default_landing_page', 'index.php'),
 ('default_accounting_period', 'Calendar'),
 ('inventory_costing_method', 'Weighted Average')
-ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`);
+ON DUPLICATE KEY UPDATE `setting_value` = `setting_value`;
 
 
 INSERT INTO `accounting_category_mappings`

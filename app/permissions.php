@@ -60,7 +60,6 @@ function auth_effective_permissions(PDO $pdo, array $user): array
         foreach ([
             'IT Maintenance & Recovery Center',
             'System Diagnostics',
-            'Database Backup & Restore',
         ] as $technicalModule) {
             unset($permissions[$technicalModule]);
         }
@@ -140,7 +139,7 @@ function auth_deny_access(
     echo '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         . '<meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta http-equiv="refresh" content="3;url=' . $safeLanding . '">'
-        . '<title>Access Denied | Katunggan Accounting</title>'
+        . '<title>' . app_page_title($pdo, 'Access Denied') . '</title>'
         . '<style>'
         . 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
         . 'background:#f8fafc;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}'
@@ -204,6 +203,15 @@ function auth_user_can(PDO $pdo, string $moduleName, string $permissionName): bo
 /** Choose a safe default page that the signed-in user can access. */
 function auth_default_landing_page(PDO $pdo): ?string
 {
+    if (function_exists('app_general_setting') && function_exists('app_landing_destinations')) {
+        $configured = app_general_setting($pdo, 'default_landing_page');
+        $registered = app_landing_destinations();
+        if ($configured !== '' && isset($registered[$configured])) {
+            [$module, $permission] = $registered[$configured];
+            if (auth_user_can($pdo, $module, $permission)) return $configured;
+        }
+    }
+
     $destinations = [
         ['Dashboard', 'view', 'index.php'],
         ['Collections & Revenue', 'view', 'collections.php'],
@@ -229,7 +237,7 @@ function auth_default_landing_page(PDO $pdo): ?string
 function auth_resolve_login_redirect(PDO $pdo, string $target): string
 {
     $targetPage = basename((string)(parse_url($target, PHP_URL_PATH) ?: ''));
-    if ($targetPage !== 'index.php' || auth_user_can($pdo, 'Dashboard', 'view')) {
+    if ($targetPage !== 'index.php') {
         return $target;
     }
 

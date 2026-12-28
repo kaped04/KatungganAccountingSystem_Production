@@ -26,7 +26,7 @@ function pi_money($value): string
     if ($value === null || $value === '') {
         return '—';
     }
-    return '₱' . number_format((float) $value, 2);
+    return app_money($value);
 }
 
 /**
@@ -170,7 +170,7 @@ function pi_date($date): string
 {
     if (empty($date)) return '-';
     $ts = strtotime($date);
-    return $ts ? date('m-d-Y', $ts) : pi_h($date);
+    return $ts ? app_format_date(date('Y-m-d', $ts)) : pi_h($date);
 }
 
 /**
@@ -180,7 +180,7 @@ function pi_datetime($datetime): string
 {
     if (empty($datetime)) return '-';
     $ts = strtotime($datetime);
-    return $ts ? date('m-d-Y h:i A', $ts) : pi_h($datetime);
+    return $ts ? app_format_date(date('Y-m-d H:i:s', $ts), null, true) : pi_h($datetime);
 }
 
 /**
@@ -703,6 +703,7 @@ function pi_pending_purchase_items(PDO $pdo): array
             poi.id AS po_item_id,
             poi.inventory_item_id,
             ii.name AS item_name,
+            ii.unit,
             poi.quantity_ordered,
             poi.quantity_cancelled,
             COALESCE(rcv.accepted_qty, 0) AS effective_received
@@ -740,6 +741,7 @@ function pi_pending_purchase_items(PDO $pdo): array
                 'po_number' => (string)$row['po_number'],
                 'order_date' => (string)$row['order_date'],
                 'item_name' => (string)$row['item_name'],
+                'unit' => (string)($row['unit'] ?? ''),
                 'ordered' => 0.0,
                 'received' => 0.0,
                 'cancelled' => 0.0,
@@ -786,6 +788,7 @@ function pi_pending_purchase_items(PDO $pdo): array
         $byPo[$poId]['items'][] = [
             'item_name' => $item['item_name'],
             'qty_to_buy' => $qtyToBuy,
+            'unit' => $item['unit'],
         ];
     }
 

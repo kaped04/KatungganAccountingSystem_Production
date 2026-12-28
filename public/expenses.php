@@ -316,7 +316,8 @@ try {
             if (!$id || $reason === '') throw new RuntimeException('A valid expense and voiding reason are required.');
             $pinHash = '';
             try { $q=$pdo->prepare("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'"); $q->execute(); $pinHash=(string)$q->fetchColumn(); } catch (Throwable $ignored) {}
-            if ($pinHash === '' || !password_verify((string)($_POST['admin_pin'] ?? ''), $pinHash)) throw new RuntimeException('Admin verification failed. Configure and enter the Admin PIN before voiding.');
+            $enteredAdminPin = (string)($_POST['admin_pin'] ?? '');
+            if ($pinHash === '' || !preg_match('/\A[0-9]{8}\z/', $enteredAdminPin) || !password_verify($enteredAdminPin, $pinHash)) throw new RuntimeException('Admin verification failed. Enter the 8-digit Admin PIN before voiding.');
             $pdo->beginTransaction();
             $postedEntry = $pdo->prepare("SELECT id FROM journal_entries WHERE source_table='expenses' AND source_id=? AND status='Posted' FOR UPDATE");
             $postedEntry->execute([(int)$id]);
@@ -545,17 +546,18 @@ try {
 }
 $allCategories=array_merge($opexCategories,$cosCategories);
 ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Expenses &amp; Cost of Services</title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=app_page_title($pdo, 'Expenses & Cost of Services')?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
 <div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
 <div class="print-header" style="display: none;">
     <div class="print-brand">
-        <h2>KATUNGGAN COVE RESORT</h2>
+        <h2><?= htmlspecialchars(mb_strtoupper(app_general_setting($pdo, 'business_name'), 'UTF-8'), ENT_QUOTES, 'UTF-8') ?></h2>
+        <?php if (($businessContactLine = app_business_contact_line($pdo)) !== ''): ?><p><?= $businessContactLine ?></p><?php endif; ?>
         <h1>Expenses &amp; Cost of Services Report</h1>
         <p>OPEX and COS disbursements; Inventory Purchases shown for monitoring only.</p>
     </div>
     <div class="print-meta">
-        <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
-        <div>System: <strong>Accounting Management System</strong></div>
+        <div>Date: <strong><?= htmlspecialchars(app_format_date(date('Y-m-d'), $pdo), ENT_QUOTES, 'UTF-8') ?></strong></div>
+        <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
     </div>
 </div>
 <header class="page-header"><div><h1 class="page-title">Expenses &amp; Cost of Services</h1><p class="page-description">Manage resort operating expenses, vendor disbursements, and direct service costs.</p></div><div class="header-actions"><?php if($canAdd): ?><button class="btn btn-primary" type="button" data-open-modal="recordExpenseModal">+ Record Expense</button><?php endif ?><button class="btn btn-secondary" type="button" data-open-modal="expenseReportsModal">Reports</button></div></header>
@@ -564,9 +566,9 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
 <!-- Summary cards removed: the report period controls are the primary report summary. -->
 <!-- <section class="summary-grid">
-    <article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value">₱<?=number_format((float)$summary['total'],2)?></strong></article>
-    <article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value">₱<?=number_format((float)$summary['opex'],2)?></strong></article>
-    <article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value">₱<?=number_format((float)$summary['cos'],2)?></strong></article>
+    <article class="summary-card"><span class="summary-label">Total Disbursements</span><strong class="summary-value"><?=pi_money($summary['total'])?></strong></article>
+    <article class="summary-card"><span class="summary-label">Operating Expenses (OPEX)</span><strong class="summary-value"><?=pi_money($summary['opex'])?></strong></article>
+    <article class="summary-card"><span class="summary-label">Direct Cost of Services (COS)</span><strong class="summary-value"><?=pi_money($summary['cos'])?></strong></article>
 </section> -->
 <section class="panel expenses-table-panel">
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
@@ -598,7 +600,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                     'description' => $expense['description'] ?: '—',
                     'payment_method' => $expense['payment_method'] ?: '—',
                     'reference' => implode(' · ', $displayReferences) ?: '—',
-                    'amount' => '₱' . number_format((float)$expense['amount'], 2),
+                    'amount' => pi_money($expense['amount']),
                     'status' => $expense['status'],
                     'void_reason' => $expense['void_reason'] ?: '—',
                     'po_number' => $expense['po_number'] ?: '—',
@@ -613,14 +615,14 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                     <td data-label="Payee / Vendor"><?=ex_h($expense['payee'] ?: '—')?></td>
                     <td data-label="Description / Purpose" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=ex_h($displayDescription)?></td>
                     <td data-label="Payment"><?=ex_h($expense['payment_method'])?></td>
-                    <td data-label="Amount" class="numeric">₱<?=number_format((float)$expense['amount'], 2)?></td>
+                    <td data-label="Amount" class="numeric"><?=pi_money($expense['amount'])?></td>
                     <td data-label="Status"><span class="status-pill <?=$isInventoryPurchase ? $inventoryStatusClass : ($expense['status'] === 'Voided' ? 'status-cancelled' : 'status-posted')?>"><?=ex_h($expense['status'])?></span></td>
                     <td data-label="Actions" class="action-column">
                         <button type="button" class="expense-row-action" data-view-expense="<?=ex_h(json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT))?>" title="View Details" aria-label="View details for <?=ex_h($expense['payee'] ?: ($expense['po_number'] ?: 'expense'))?>">
                             View
                         </button>
                         <?php if (!$isInventoryPurchase && $canVoid && $expense['status'] === 'Recorded'): ?>
-                            <button type="button" class="expense-row-action expense-row-action-void" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' · ' . $expense['category'] . ' · ₱' . number_format((float)$expense['amount'], 2))?>" title="Void Expense" aria-label="Void expense for <?=ex_h($expense['payee'] ?: 'vendor')?>">
+                            <button type="button" class="expense-row-action expense-row-action-void" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' - ' . $expense['category'] . ' - ' . pi_money($expense['amount']))?>" title="Void Expense" aria-label="Void expense for <?=ex_h($expense['payee'] ?: 'vendor')?>">
                                 Void
                             </button>
                         <?php endif ?>
@@ -689,7 +691,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <label>Category<select name="category" id="expenseCategory" required disabled><option value="">Choose classification first</option></select></label>
 <div id="expenseCustomCategoryWrap" style="display:none;"><label><span class="expense-required-label">Specify Category <span style="color:#b91c1c;">*</span></span><input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
 <label>Payee / Vendor<input name="payee" maxlength="160" placeholder="Supplier, utility, employee, or vendor"></label>
-<label>Amount (₱)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
+<label>Amount (<?=htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8')?>)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
 <label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Maya">Maya</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
 <label id="mayaPaymentAccountLabel" style="display:none;">Payment Account<input type="text" value="Cash in Bank – Maya" readonly></label>
 <label id="mayaTransactionReferenceLabel" style="display:none;"><span class="expense-required-label">Transaction Reference Number<span style="color:#b91c1c;"> *</span></span><input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
@@ -699,7 +701,7 @@ $allCategories=array_merge($opexCategories,$cosCategories);
 <label id="checkNumberLabel" style="display:none;"><span class="expense-required-label">Check Number<span style="color:#b91c1c;"> *</span></span><input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
 <label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
 </div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
-<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" required autocomplete="current-password" placeholder="Enter Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
+<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="current-password" placeholder="Enter 8-digit Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
 <div class="modal" id="expenseReportsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
@@ -775,10 +777,10 @@ $allCategories=array_merge($opexCategories,$cosCategories);
                             <td><?=pi_date($expense['expense_date'])?></td>
                             <td><?= $reportControl !== '' ? ex_h($reportControl) : '&mdash;' ?></td>
                             <td><?= $reportDescription !== '' ? ex_h($reportDescription) : '&mdash;' ?></td>
-                            <td class="numeric">&#8369;<?=number_format($reportCash, 2)?></td>
-                            <td class="numeric">&#8369;<?=number_format($reportCard, 2)?></td>
-                            <td class="numeric">&#8369;<?=number_format($reportOnline, 2)?></td>
-                            <td class="numeric">&#8369;<?=number_format($reportAmount, 2)?></td>
+                            <td class="numeric"><?=pi_money($reportCash)?></td>
+                            <td class="numeric"><?=pi_money($reportCard)?></td>
+                            <td class="numeric"><?=pi_money($reportOnline)?></td>
+                            <td class="numeric"><?=pi_money($reportAmount)?></td>
                             <td><?= $reportRemarks !== '' ? ex_h($reportRemarks) : '&mdash;' ?></td>
                         </tr>
                     <?php endforeach; endif ?>

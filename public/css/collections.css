@@ -1280,7 +1280,7 @@ textarea {
 .report-filters {
   display: flex;
   align-items: flex-end;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 18px;
 }
@@ -1296,13 +1296,13 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   color: #334155;
   background: #fff;
   border: 1px solid #cbd5e1;
-  border-radius: 7px;
+  border-radius: 8px;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -3576,11 +3576,9 @@ body.collections-page .daily-register-filters {
 
 body.collections-page .daily-register-filter-row {
   display: grid;
-  grid-template-columns:
-    minmax(140px, 1fr) minmax(180px, 1.35fr) minmax(130px, 0.9fr)
-    minmax(170px, 1.25fr) auto;
+  grid-template-columns: minmax(150px, 1fr) minmax(135px, 0.9fr) minmax(150px, 1fr) auto;
   align-items: end;
-  gap: 12px;
+  gap: 10px;
 }
 
 body.collections-page .daily-register-filter-row .filter-field {

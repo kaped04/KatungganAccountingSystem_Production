@@ -88,8 +88,9 @@ No Markdown file was permanently deleted.
 - `public/css/reports.css` was zero bytes and had no page or asset references.
   It was archived and removed from the active tree; no stylesheet rules were
   changed.
-- Repeated `.gitkeep` files in `storage/backups/`, `storage/invoices/`, and
-  `storage/profile_photos/` are intentional path placeholders and remain.
+- Repeated `.gitkeep` files in `storage/backups/` and `storage/invoices/` are
+  intentional path placeholders and remain. The unused profile photo storage
+  directory was removed with the profile photo feature.
 - `database/backups/` remains empty by design as the ignored local backup
   directory described by `.gitignore`.
 - Removed only verified-empty `database/_backup_sql_pre_cleanup/`,

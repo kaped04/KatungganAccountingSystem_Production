@@ -1479,7 +1479,7 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Inventory Management | Katunggan Cove Resort</title>
+    <title><?= app_page_title($pdo, 'Inventory Management') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
@@ -1495,13 +1495,14 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
         <?php require __DIR__ . '/../app/header.php'; ?>
         <div class="print-header" style="display: none;">
             <div class="print-brand">
-                <h2>KATUNGGAN COVE RESORT</h2>
+                <h2><?= htmlspecialchars(mb_strtoupper(app_general_setting($pdo, 'business_name'), 'UTF-8'), ENT_QUOTES, 'UTF-8') ?></h2>
+                <?php if (($businessContactLine = app_business_contact_line($pdo)) !== ''): ?><p><?= $businessContactLine ?></p><?php endif; ?>
                 <h1>Inventory Stock Sheet &amp; Count Report</h1>
                 <p>Stock-On-Hand, Par Levels, Last Purchased Cost &amp; Reorder Status</p>
             </div>
             <div class="print-meta">
-                <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
-                <div>System: <strong>Accounting Management System</strong></div>
+                <div>Date: <strong><?= htmlspecialchars(app_format_date(date('Y-m-d'), $pdo), ENT_QUOTES, 'UTF-8') ?></strong></div>
+                <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
             </div>
         </div>
         <header class="page-header">

@@ -17,14 +17,10 @@ if ($sharedHeaderUserName === '') {
     }
 }
 $sharedHeaderNameParts = preg_split('/\s+/u', $sharedHeaderUserName, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-$sharedHeaderInitials = $sharedHeaderNameParts
-    ? mb_strtoupper(mb_substr($sharedHeaderNameParts[0], 0, 1) . (count($sharedHeaderNameParts) > 1 ? mb_substr($sharedHeaderNameParts[count($sharedHeaderNameParts) - 1], 0, 1) : ''), 'UTF-8')
+$sharedHeaderFirstName = $sharedHeaderNameParts[0] ?? '';
+$sharedHeaderInitial = $sharedHeaderFirstName !== ''
+    ? mb_strtoupper(mb_substr($sharedHeaderFirstName, 0, 1, 'UTF-8'), 'UTF-8')
     : 'U';
-$sharedHeaderPhoto = $_SESSION['user_profile_photo'] ?? null;
-$sharedHeaderPhotoValid = is_string($sharedHeaderPhoto) && (bool)preg_match('/\A[a-f0-9]{48}\.(?:jpg|png|webp)\z/', $sharedHeaderPhoto);
-$sharedHeaderPhotoUrl = $sharedHeaderPhotoValid
-    ? 'profile_photo.php?v=' . rawurlencode(substr(hash('sha256', $sharedHeaderPhoto), 0, 16))
-    : null;
 
 // Fetch notifications for the authenticated user
 $headerUserRole = $_SESSION['user_role'] ?? null;
@@ -47,7 +43,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
 <header class="shared-app-header" role="banner">
     <div class="sidebar-toggle-mobile-slot" id="sidebarToggleMobileSlot"></div>
     <div class="shared-app-header-actions">
-        <div class="shared-notifications">
+        <div class="shared-notifications" data-csrf="<?= htmlspecialchars(auth_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
             <button type="button" class="shared-notifications-toggle" id="sharedNotificationsToggle" aria-label="Notifications" aria-expanded="false" aria-controls="sharedNotificationsPanel">
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
@@ -88,18 +84,13 @@ if (isset($pdo) && $pdo instanceof PDO) {
                 </div>
             </div>
         </div>
-        <a class="shared-user-profile" href="settings.php#profile-photo" aria-label="Manage profile for <?= htmlspecialchars($sharedHeaderUserName, ENT_QUOTES, 'UTF-8') ?> (<?= htmlspecialchars($headerUserRole ?? 'User', ENT_QUOTES, 'UTF-8') ?>)">
+        <a class="shared-user-profile" href="settings.php#section-profile" aria-label="Account for <?= htmlspecialchars($sharedHeaderUserName, ENT_QUOTES, 'UTF-8') ?> (<?= htmlspecialchars($headerUserRole ?? 'User', ENT_QUOTES, 'UTF-8') ?>)">
             <div class="shared-user-info">
                 <span class="shared-user-name"><?= htmlspecialchars($sharedHeaderUserName, ENT_QUOTES, 'UTF-8') ?></span>
                 <span class="shared-user-role"><?= htmlspecialchars($headerUserRole ?? 'User', ENT_QUOTES, 'UTF-8') ?></span>
             </div>
             <span class="shared-profile-avatar">
-                <?php if ($sharedHeaderPhotoUrl !== null): ?>
-                    <img src="<?= htmlspecialchars($sharedHeaderPhotoUrl, ENT_QUOTES, 'UTF-8') ?>" alt="" data-shared-profile-photo>
-                    <span class="shared-profile-initials" data-shared-profile-initials hidden><?= htmlspecialchars($sharedHeaderInitials, ENT_QUOTES, 'UTF-8') ?></span>
-                <?php else: ?>
-                    <span class="shared-profile-initials" data-shared-profile-initials><?= htmlspecialchars($sharedHeaderInitials, ENT_QUOTES, 'UTF-8') ?></span>
-                <?php endif; ?>
+                <span class="shared-profile-initial"><?= htmlspecialchars($sharedHeaderInitial, ENT_QUOTES, 'UTF-8') ?></span>
             </span>
         </a>
     </div>

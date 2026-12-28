@@ -260,13 +260,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function money(valueInCents) {
     const val = Number(valueInCents) || 0;
-    return (
-      "\u20B1" +
-      (val / 100).toLocaleString("en-PH", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })
-    );
+    return window.KatungganSettings.formatCurrency(val / 100);
   }
 
   function parseAmount(val) {
@@ -1128,7 +1122,7 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!/^\d+(?:\.\d{0,2})?$/.test(value))
       return "Use a non-negative amount with up to two decimal places.";
     if (Number(value) > 9999999999.99)
-      return "The amount cannot exceed ₱9,999,999,999.99.";
+      return `The amount cannot exceed ${window.KatungganSettings.currencySymbol}9,999,999,999.99.`;
     return "";
   }
 
@@ -1428,7 +1422,7 @@ document.addEventListener("DOMContentLoaded", function () {
           showValidationToast(
             "Payment allocations for category " +
               cat +
-              " must equal ₱" +
+              ` must equal ${window.KatungganSettings.currencySymbol}` +
               amt.toFixed(2) +
               ".",
           );
@@ -1894,7 +1888,7 @@ document.addEventListener("DOMContentLoaded", function () {
         '">' +
         cell(
           "A" + rowNumber,
-          "KATUNGGAN COVE RESORT - DAILY COLLECTION REGISTER",
+          `${window.KatungganSettings.businessName} - DAILY COLLECTION REGISTER`,
           1,
         ) +
         "</row>",
@@ -2252,7 +2246,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function getPhilippineDateValue() {
     const parts = new Intl.DateTimeFormat("en", {
-      timeZone: "Asia/Manila",
+      timeZone: window.KatungganSettings.timeZone || "UTC",
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -2646,13 +2640,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function formatReportCurrency(value) {
     const amount = Number(String(value ?? "0").replace(/[^0-9.-]+/g, "")) || 0;
-    return (
-      "\u20B1" +
-      amount.toLocaleString("en-PH", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })
-    );
+    return window.KatungganSettings.formatCurrency(amount);
   }
 
   function formatReportDate(value) {
@@ -2663,11 +2651,7 @@ document.addEventListener("DOMContentLoaded", function () {
       Number(match[2]) - 1,
       Number(match[3]),
     );
-    return date.toLocaleDateString("en-US", {
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-    });
+    return window.KatungganSettings.formatDate(value);
   }
 
   function formatReportDescription(cell) {
@@ -2679,12 +2663,7 @@ document.addEventListener("DOMContentLoaded", function () {
         .map(function (item) {
           const category = item.dataset.category || "Revenue";
           const numericAmount = reportNumericValue(item.dataset.amount || 0);
-          const amount = numericAmount === 0
-            ? "—"
-            : numericAmount.toLocaleString("en-PH", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              });
+          const amount = numericAmount === 0 ? "—" : formatReportCurrency(numericAmount);
           return category + ": " + amount;
         })
         .join(" | ");
@@ -3039,10 +3018,10 @@ document.addEventListener("DOMContentLoaded", function () {
       "Date",
       "Control Number(s)",
       "Description",
-      "Cash (\u20b1)",
-      "Card (\u20b1)",
-      "Online (\u20b1)",
-      "Total (\u20b1)",
+      `Cash (${window.KatungganSettings.currencySymbol})`,
+      `Card (${window.KatungganSettings.currencySymbol})`,
+      `Online (${window.KatungganSettings.currencySymbol})`,
+      `Total (${window.KatungganSettings.currencySymbol})`,
     ];
     const rows = getReportRowsWithTotals().map(function (row) {
       return row.slice(0, 7);
@@ -3083,7 +3062,7 @@ document.addEventListener("DOMContentLoaded", function () {
       '<row r="1" ht="24" customHeight="1">' +
       textCell(
         "A1",
-        "Katunggan Cove Resort - Collections & Revenue Report",
+        `${window.KatungganSettings.businessName} - Collections & Revenue Report`,
         1,
       ) +
       "</row>";
@@ -3149,7 +3128,7 @@ document.addEventListener("DOMContentLoaded", function () {
       {
         name: "xl/styles.xml",
         content:
-          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="&quot;&#8369;&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+          '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF12345B"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE6F1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top style="thin"><color rgb="FF8094AA"/></top><bottom style="thin"><color rgb="FF8094AA"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="2" fillId="2" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="165" fontId="2" fillId="0" borderId="1" applyFont="1" applyBorder="1" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
       },
       { name: "xl/worksheets/sheet1.xml", content: sheetXml },
     ];
@@ -3616,7 +3595,7 @@ window.openDepositDetailsModal = function (dep, reportId) {
 
   function formatPeso(val) {
     const num = parseFloat(val) || 0;
-    return "?" + num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return window.KatungganSettings.formatCurrency(num);
   }
 
   const depId = dep.id || "";

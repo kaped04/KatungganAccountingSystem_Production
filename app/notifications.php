@@ -6,6 +6,8 @@ declare(strict_types=1);
  * Katunggan Cove Resort Management & Accounting System
  */
 
+require_once __DIR__ . '/permissions.php';
+
 function notifications_create(
     PDO $pdo,
     ?string $targetRole,
@@ -37,7 +39,9 @@ function notifications_create_for_authorized_users(
     array $excludedUserIds,
     string $title,
     string $message,
-    string $linkUrl
+    string $linkUrl,
+    bool $activeUsersOnly = false,
+    bool $deduplicateByLink = false
 ): array {
     if (!function_exists('auth_user_has_permission')) {
         return [];
@@ -63,11 +67,12 @@ function notifications_create_for_authorized_users(
         return [];
     }
 
+    $recipientStatusSql = $activeUsersOnly ? " AND u.status = 'Active'" : '';
     $recipients = $pdo->prepare(
         'SELECT u.id, u.role_id, r.name AS role_name
          FROM app_users u
          JOIN app_roles r ON r.id = u.role_id
-         WHERE (' . implode(' OR ', $conditions) . ')'
+         WHERE (' . implode(' OR ', $conditions) . ')' . $recipientStatusSql
     );
     $recipients->execute($params);
     $createdIds = [];
@@ -76,10 +81,109 @@ function notifications_create_for_authorized_users(
         if (isset($excluded[$recipientId]) || !auth_user_has_permission($pdo, $recipient, $moduleName, $permissionName)) {
             continue;
         }
+        if ($deduplicateByLink) {
+            $existing = $pdo->prepare('SELECT 1 FROM app_notifications WHERE target_user_id = ? AND title = ? AND link_url = ? LIMIT 1');
+            $existing->execute([$recipientId, mb_substr($title, 0, 150), $linkUrl]);
+            if ($existing->fetchColumn() !== false) {
+                continue;
+            }
+        }
         $createdIds[] = notifications_create($pdo, null, $recipientId, $title, $message, $linkUrl);
     }
 
     return $createdIds;
+}
+
+/**
+ * Creates a notification for a completed workflow event using the shared
+ * notification store and the current permission assignments of each recipient.
+ */
+function notifications_create_workflow_event(
+    PDO $pdo,
+    string $moduleName,
+    string $permissionName,
+    array $targetRoles,
+    array $targetUserIds,
+    array $excludedUserIds,
+    string $moduleOrTransaction,
+    string $reference,
+    string $submitter,
+    string $submittedAt,
+    string $actionRequired,
+    string $linkUrl,
+    bool $activeUsersOnly = true,
+    bool $deduplicateByLink = false,
+    ?string $titleOverride = null,
+    string $additionalDetails = ''
+): array {
+    $type = trim($moduleOrTransaction) !== '' ? trim($moduleOrTransaction) : 'Record';
+    $reference = trim($reference) !== '' ? trim($reference) : 'Unnumbered';
+    $submitter = trim($submitter) !== '' ? trim($submitter) : 'System user';
+    $submittedAt = trim($submittedAt) !== '' ? trim($submittedAt) : date('Y-m-d H:i:s');
+    $actionRequired = trim($actionRequired) !== '' ? trim($actionRequired) : 'Review the submission.';
+    $title = mb_substr($titleOverride !== null && trim($titleOverride) !== ''
+        ? trim($titleOverride)
+        : $type . ' ' . $reference . ' Requires Review', 0, 150);
+    $message = sprintf(
+        '%s %s was submitted by %s on %s. %s',
+        $type,
+        $reference,
+        $submitter,
+        $submittedAt,
+        trim($actionRequired . ($additionalDetails !== '' ? ' ' . trim($additionalDetails) : ''))
+    );
+
+    return notifications_create_for_authorized_users(
+        $pdo,
+        $moduleName,
+        $permissionName,
+        $targetRoles,
+        $targetUserIds,
+        $excludedUserIds,
+        $title,
+        $message,
+        $linkUrl,
+        $activeUsersOnly,
+        $deduplicateByLink
+    );
+}
+
+function notifications_user_can_view_purchase_orders(PDO $pdo, ?int $userId): bool
+{
+    if (!$userId || $userId <= 0 || !function_exists('auth_user_has_permission')) {
+        return false;
+    }
+    $stmt = $pdo->prepare("SELECT u.id, u.role_id, r.name AS role_name
+        FROM app_users u JOIN app_roles r ON r.id = u.role_id
+        WHERE u.id = ? AND u.status = 'Active' LIMIT 1");
+    $stmt->execute([$userId]);
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);
+    return is_array($user) && auth_user_has_permission($pdo, $user, 'Purchase & Payables', 'view');
+}
+
+function notifications_user_can_view_link(PDO $pdo, ?int $userId, ?string $linkUrl): bool
+{
+    if (!$userId || $userId <= 0 || !function_exists('auth_user_has_permission') || $linkUrl === null || $linkUrl === '') {
+        return false;
+    }
+    $path = basename((string)(parse_url($linkUrl, PHP_URL_PATH) ?? ''));
+    $query = (string)(parse_url($linkUrl, PHP_URL_QUERY) ?? '');
+    parse_str($query, $queryParams);
+    $module = null;
+    if ($path === 'purchases.php' && isset($queryParams['view_po'])) {
+        $module = 'Purchase & Payables';
+    } elseif ($path === 'collections.php' && isset($queryParams['report_id'])) {
+        $module = 'Daily Sales / Shift Summary';
+    }
+    if ($module === null) {
+        return true;
+    }
+    $stmt = $pdo->prepare("SELECT u.id, u.role_id, r.name AS role_name
+        FROM app_users u JOIN app_roles r ON r.id = u.role_id
+        WHERE u.id = ? AND u.status = 'Active' LIMIT 1");
+    $stmt->execute([$userId]);
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);
+    return is_array($user) && auth_user_has_permission($pdo, $user, $module, 'view');
 }
 
 function notifications_get_for_user(PDO $pdo, ?string $userRole, ?int $userId, int $limit = 15): array {
@@ -105,10 +209,17 @@ function notifications_get_for_user(PDO $pdo, ?string $userRole, ?int $userId, i
         "SELECT * FROM app_notifications
          WHERE ({$whereSql})
          ORDER BY is_read ASC, created_at DESC, id DESC
-         LIMIT " . (int)$limit
+         LIMIT 500"
     );
     $stmt->execute($params);
-    return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $visible = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $notification) {
+        if (notifications_user_can_view_link($pdo, $userId, (string)($notification['link_url'] ?? ''))) {
+            $visible[] = $notification;
+            if (count($visible) >= max(1, $limit)) break;
+        }
+    }
+    return $visible;
 }
 
 function notifications_count_unread(PDO $pdo, ?string $userRole, ?int $userId): int {
@@ -131,48 +242,28 @@ function notifications_count_unread(PDO $pdo, ?string $userRole, ?int $userId): 
 
     $whereSql = implode(' OR ', $where);
     $stmt = $pdo->prepare(
-        "SELECT COUNT(*) FROM app_notifications
+        "SELECT link_url FROM app_notifications
          WHERE is_read = 0 AND ({$whereSql})"
     );
     $stmt->execute($params);
-    return (int)$stmt->fetchColumn();
+    $count = 0;
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $linkUrl) {
+        if (notifications_user_can_view_link($pdo, $userId, is_string($linkUrl) ? $linkUrl : null)) {
+            $count++;
+        }
+    }
+    return $count;
 }
 
 function notifications_mark_all_read(PDO $pdo, ?string $userRole, ?int $userId): void {
-    if ($userRole !== null && strcasecmp($userRole, 'Admin') === 0) {
-        $stmt = $pdo->prepare(
-            "UPDATE app_notifications SET is_read = 1
-             WHERE is_read = 0 AND (target_role = 'Admin' OR target_user_id = :user_id OR (target_role IS NULL AND target_user_id IS NULL))"
-        );
-        $stmt->execute([':user_id' => $userId]);
+    if (!$userId || $userId <= 0) {
         return;
     }
-
-    $where = [];
-    $params = [];
-
-    if ($userId && $userId > 0) {
-        $where[] = "(target_user_id = :user_id)";
-        $params[':user_id'] = $userId;
-    }
-
-    if ($userRole && $userRole !== '') {
-        $where[] = "(target_role = :role)";
-        $params[':role'] = $userRole;
-    }
-
-    $where[] = "(target_user_id IS NULL AND target_role IS NULL)";
-
-    if (empty($where)) {
-        return;
-    }
-
-    $whereSql = implode(' OR ', $where);
     $stmt = $pdo->prepare(
         "UPDATE app_notifications SET is_read = 1
-         WHERE is_read = 0 AND ({$whereSql})"
+         WHERE is_read = 0 AND target_user_id = :user_id"
     );
-    $stmt->execute($params);
+    $stmt->execute([':user_id' => $userId]);
 }
 
 function notifications_mark_one_read(PDO $pdo, int $notifId, ?string $userRole, ?int $userId): void {
@@ -180,36 +271,12 @@ function notifications_mark_one_read(PDO $pdo, int $notifId, ?string $userRole, 
         return;
     }
 
-    // Admin has universal permission to mark any notification read
-    if ($userRole !== null && strcasecmp($userRole, 'Admin') === 0) {
-        $stmt = $pdo->prepare("UPDATE app_notifications SET is_read = 1 WHERE id = :id");
-        $stmt->execute([':id' => $notifId]);
+    if (!$userId || $userId <= 0) {
         return;
     }
-
-    $where = [];
-    $params = [':id' => $notifId];
-
-    if ($userId && $userId > 0) {
-        $where[] = "(target_user_id = :user_id)";
-        $params[':user_id'] = $userId;
-    }
-
-    if ($userRole && $userRole !== '') {
-        $where[] = "(target_role = :role)";
-        $params[':role'] = $userRole;
-    }
-
-    $where[] = "(target_user_id IS NULL AND target_role IS NULL)";
-
-    if (empty($where)) {
-        return;
-    }
-
-    $whereSql = implode(' OR ', $where);
     $stmt = $pdo->prepare(
         "UPDATE app_notifications SET is_read = 1
-         WHERE id = :id AND ({$whereSql})"
+         WHERE id = :id AND target_user_id = :user_id AND is_read = 0"
     );
-    $stmt->execute($params);
+    $stmt->execute([':id' => $notifId, ':user_id' => $userId]);
 }

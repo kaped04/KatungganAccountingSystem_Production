@@ -89,6 +89,14 @@ Receipt payment fields remain part of the receiving workflow.
 adds hashed, server-side login throttle state for unknown usernames and source
 IP addresses. Apply it to existing installations before deploying the updated
 login page.
+[`migrations/045_remove_profile_photo_support.sql`](./migrations/045_remove_profile_photo_support.sql)
+removes the unused `app_users.profile_photo_path` column after profile-photo
+upload and display support has been removed. It does not change user rows or
+other account fields.
+[`migrations/20261231_account_security_metadata.sql`](./migrations/20261231_account_security_metadata.sql)
+adds a nullable password-change timestamp for future account password changes
+and resets. Existing timestamps remain NULL unless the Account section can
+derive a real event time from the existing audit log.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

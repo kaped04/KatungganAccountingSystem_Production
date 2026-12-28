@@ -279,6 +279,33 @@ body.auth-fullscreen-mode {
     line-height: 1.5;
 }
 
+.auth-error-slot {
+    position: relative;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: center;
+    height: 66px;
+    overflow-y: auto;
+    padding: 10px 40px;
+    text-align: center;
+}
+
+.auth-error-slot.auth-error-empty,
+.auth-error-slot.auth-error-dismissed {
+    visibility: hidden;
+}
+
+.auth-error-slot .notice-svg {
+    position: absolute;
+    left: 16px;
+    margin-top: 0;
+}
+
+.auth-error-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 .notice-info {
     background: #eff6ff;
     border: 1px solid #bfdbfe;
@@ -452,23 +479,15 @@ body.auth-fullscreen-mode {
     outline-offset: 2px;
 }
 
-.auth-submit .submit-arrow {
-    transition: transform 0.2s ease;
-}
-
-.auth-submit:hover .submit-arrow {
-    transform: translateX(3px);
-}
-
 .forgot-password-link {
-    justify-self: center;
+    justify-self: end;
     background: none;
     border: none;
     padding: 2px 4px;
     color: var(--auth-primary, #2563eb);
     font-size: 13.5px;
     font-weight: 600;
-    text-decoration: underline;
+    text-decoration: none;
     cursor: pointer;
 }
 
@@ -700,6 +719,10 @@ body.auth-page:not(.auth-fullscreen-mode) {
     justify-content: center;
     padding: 20px;
     z-index: 2000;
+}
+
+#forgotPasswordModal.auth-popup-overlay {
+    backdrop-filter: blur(2px);
 }
 
 .auth-popup-overlay.show {

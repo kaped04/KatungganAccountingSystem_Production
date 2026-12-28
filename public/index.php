@@ -438,7 +438,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard | Katunggan Accounting Management System</title>
+    <title><?= app_page_title($pdo, 'Dashboard') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -539,7 +539,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
                         </div>
                     </div>
                     <div class="dashboard-daily-sales-chart-heading">
-                        <strong><?= pi_h($dailySalesPeriodLabel) ?> sales (&#8369;)</strong>
+                        <strong><?= pi_h($dailySalesPeriodLabel) ?> sales (<?= pi_h(app_currency_symbol($pdo)) ?>)</strong>
                         <span><?= pi_date($dailySalesStart) ?> &ndash; <?= pi_date($dailySalesEnd) ?></span>
                     </div>
                     <?php if (!$checkedDailySales): ?>
@@ -565,7 +565,7 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
                                             $dailySalesBarHeight = $dailySalesMaximum > 0
                                                 ? max($dailySalesValue > 0 ? 2 : 0, ($dailySalesValue / $dailySalesBarMax) * 100)
                                                 : 0;
-                                            $dailySalesDateLabel = date('M j', strtotime((string)$dailySalesRow['business_date']));
+                                            $dailySalesDateLabel = pi_date((string)$dailySalesRow['business_date']);
                                             ?>
                                             <div class="dashboard-daily-sales-bar-column" title="<?= pi_h(pi_date((string)$dailySalesRow['business_date']) . ': ' . pi_money($dailySalesValue) . ' from ' . (int)$dailySalesRow['checked_reports'] . ' checked shift report(s)') ?>">
                                                 <div class="dashboard-daily-sales-bar-area">

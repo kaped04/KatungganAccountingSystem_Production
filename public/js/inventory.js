@@ -220,10 +220,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     function formatMoney(amount) {
         if (amount === null || amount === undefined || amount === '') return '—';
-        return '₱' + Number(amount || 0).toLocaleString('en-PH', {
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        });
+        return window.KatungganSettings.formatCurrency(amount);
     }
 
     function formatQty(qty, unit = '') {
@@ -960,17 +957,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const itemHistoryBody = document.getElementById('itemHistoryBody');
 
     function formatDateTime12h(dateStr) {
-        if (!dateStr) return '—';
-        const d = new Date(String(dateStr).replace(/-/g, '/'));
-        if (isNaN(d.getTime())) return dateStr;
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        const year = d.getFullYear();
-        let hours = d.getHours();
-        const minutes = String(d.getMinutes()).padStart(2, '0');
-        const ampm = hours >= 12 ? 'PM' : 'AM';
-        hours = hours % 12 || 12;
-        return `${month}-${day}-${year}, ${hours}:${minutes} ${ampm}`;
+        return window.KatungganSettings.formatDate(dateStr, true);
     }
 
     // Make inventory item name and table rows clickable to open Price & Movement History
@@ -1452,7 +1439,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const cell = function (reference, value, bold) {
             return '<c r="' + reference + '" t="inlineStr"' + (bold ? ' s="1"' : '') + '><is><t xml:space="preserve">' + escapeInventoryXml(value) + '</t></is></c>';
         };
-        let sheetRows = '<row r="1">' + cell('A1', 'KATUNGGAN COVE RESORT - INVENTORY TRANSACTION REPORT', true) + '</row>';
+        let sheetRows = '<row r="1">' + cell('A1', window.KatungganSettings.businessName + ' - INVENTORY TRANSACTION REPORT', true) + '</row>';
         sheetRows += '<row r="2">' + cell('A2', 'Reporting Period: ' + report.period) + '</row>';
         sheetRows += '<row r="4">' + columns.map(function (header, index) { return cell(columnName(index + 1) + '4', header, true); }).join('') + '</row>';
         tableRows.forEach(function (row, index) {
@@ -1606,7 +1593,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 showPrintTimestamp: false,
                 showSignatureFooter: false,
                 subtitle: 'Stock-On-Hand, Minimum Stock Levels & Reorder Status',
-                period: 'As of ' + new Date().toLocaleDateString('en-US', { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll('/', '-'),
+                period: 'As of ' + window.KatungganSettings.formatDate(new Date().toISOString()),
                 meta: [
                     { label: 'Category', value: selectedCat },
                     { label: 'Status Filter', value: selectedStat },
@@ -1688,8 +1675,8 @@ document.addEventListener('DOMContentLoaded', function () {
             return Number.isFinite(number) ? '<c r="' + reference + '"' + (style ? ' s="' + style + '"' : '') + '><v>' + number + '</v></c>' : xmlTextCell(reference, '');
         };
         const columnName = number => String.fromCharCode(64 + number);
-        let sheetRows = '<row r="1">' + xmlTextCell('A1', 'KATUNGGAN COVE RESORT - INVENTORY STOCK SHEET & COUNT REPORT', 1) + '</row>';
-        sheetRows += '<row r="2">' + xmlTextCell('A2', 'Generated: ' + new Date().toLocaleDateString('en-PH')) + '</row>';
+        let sheetRows = '<row r="1">' + xmlTextCell('A1', window.KatungganSettings.businessName + ' - INVENTORY STOCK SHEET & COUNT REPORT', 1) + '</row>';
+        sheetRows += '<row r="2">' + xmlTextCell('A2', 'Generated: ' + window.KatungganSettings.formatDate(new Date().toISOString())) + '</row>';
         sheetRows += '<row r="3">' + xmlTextCell('A3', 'Category: ' + (generatedInvFilters.category || 'All Categories')) + xmlTextCell('B3', 'Status: ' + (generatedInvFilters.status || 'All Status')) + '</row>';
         sheetRows += '<row r="5">' + headers.map((header, index) => xmlTextCell(columnName(index + 1) + '5', header, 1)).join('') + '</row>';
         invRows.forEach(function (row, index) {
@@ -1716,7 +1703,7 @@ document.addEventListener('DOMContentLoaded', function () {
             { name: '_rels/.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
             { name: 'xl/workbook.xml', content: '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Inventory Report" sheetId="1" r:id="rId1"/></sheets></workbook>' },
             { name: 'xl/_rels/workbook.xml.rels', content: '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
-            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;&#8369;&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.###"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
+            { name: 'xl/styles.xml', content: '<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;' + window.KatungganSettings.currencySymbol + '&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="0.###"/></numFmts><fonts count="2"><font><sz val="10"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDCE3EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" applyFont="1" applyFill="1" xfId="0"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>' },
             { name: 'xl/worksheets/sheet1.xml', content: worksheet }
         ];
         const safeFilters = ((generatedInvFilters.category || 'All_Categories') + '_' + (generatedInvFilters.status || 'All_Statuses')).replace(/[^a-zA-Z0-9_-]+/g, '_');

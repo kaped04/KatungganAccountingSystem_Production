@@ -3,7 +3,6 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
-require_once __DIR__ . '/../app/profile_photos.php';
 require_once __DIR__ . '/../app/backup.php';
 require_once __DIR__ . '/../app/user_security_pins.php';
 
@@ -17,12 +16,15 @@ $canManagePermissions = auth_user_can($pdo, 'User Accounts', 'manage_permissions
 $canManageSettings = auth_user_can($pdo, 'Settings', 'view')
     || $canViewUserAccounts
     || $canManagePermissions;
-$canAccessBackups = $isItSuperAdmin || $isManager;
+$generalSettingsRoleAllowed = in_array(strtolower(trim((string)($authUser['role'] ?? ''))), ['admin', 'manager', 'super admin'], true)
+    || $isItSuperAdmin;
+$canEditGeneralSettings = $generalSettingsRoleAllowed && auth_user_can($pdo, 'Settings', 'edit');
+$canAccessBackups = backup_user_can_access($pdo, $authUser);
 
 if (isset($_GET['download_backup_id'])) {
     if (!$canAccessBackups) {
         http_response_code(403);
-        exit('Access denied. Backup access is restricted to the designated IT Super Admin and Tin.');
+        exit('Access denied. You do not have permission to access backups.');
     }
     $token = (string)($_GET['csrf'] ?? '');
     if (!hash_equals(pi_csrf_token(), $token)) {
@@ -69,13 +71,9 @@ if (isset($_GET['download_backup_id'])) {
 $requestedNav = (string)($_GET['section'] ?? $_GET['tab'] ?? '');
 if (in_array(strtolower($requestedNav), ['section-backups', 'backups', 'backup'], true)) {
     if (!$canAccessBackups) {
-        auth_deny_access($pdo, 'Access denied. Backup access is restricted to the designated IT Super Admin and Tin.');
+        auth_deny_access($pdo, 'Access denied. You do not have permission to access backups.');
     }
 }
-$profilePhotoError = '';
-$profilePhotoNotice = (string)($_SESSION['profile_photo_notice'] ?? '');
-unset($_SESSION['profile_photo_notice']);
-
 $changePasswordError = '';
 $changePasswordNotice = (string)($_SESSION['change_password_notice'] ?? '');
 unset($_SESSION['change_password_notice']);
@@ -83,6 +81,24 @@ unset($_SESSION['change_password_notice']);
 $csrf = pi_csrf_token();
 
 function settings_h($value): string { return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); }
+
+function settings_audit_general_settings(PDO $pdo, array $user, string $action, array $details = []): bool
+{
+    try {
+        $statement = $pdo->prepare("INSERT INTO audit_log (user_id, actor, action, entity, record_id, details, created_at)
+            VALUES (?, ?, ?, 'app_security_settings', NULL, ?, NOW())");
+        $statement->execute([
+            (int)($user['id'] ?? 0),
+            substr((string)($user['username'] ?? 'Unknown') . ' [' . (string)($user['role'] ?? 'User') . ']', 0, 100),
+            substr($action, 0, 80),
+            json_encode($details, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
+        ]);
+        return true;
+    } catch (Throwable $auditError) {
+        error_log('General Settings audit write failed: ' . $auditError->getMessage());
+        return false;
+    }
+}
 
 function settings_error_log_preview(): array
 {
@@ -119,10 +135,9 @@ function settings_error_log_preview(): array
 }
 
 $action = (string)($_POST['action'] ?? '');
-$isProfilePhotoAction = in_array($action, ['upload_profile_photo', 'remove_profile_photo'], true);
 $isProfileInfoAction = ($action === 'update_profile_info');
 $isPasswordChangeAction = in_array($action, ['verify_current_password', 'cancel_password_change_verification', 'change_personal_password'], true);
-$isSelfAccountAction = $isProfilePhotoAction || $isProfileInfoAction || $isPasswordChangeAction;
+$isSelfAccountAction = $isProfileInfoAction || $isPasswordChangeAction;
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup') {
     header('Content-Type: application/json; charset=UTF-8');
@@ -139,7 +154,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $action === 'ajax_backup
     }
     if (!$canAccessBackups) {
         http_response_code(403);
-        echo json_encode(['success' => false, 'error' => 'Backup access is restricted to the designated IT Super Admin and Tin.']);
+        echo json_encode(['success' => false, 'error' => 'You do not have permission to access backups.']);
         exit;
     }
 
@@ -218,7 +233,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
             $_SESSION['auth_username'] = $newUsername;
 
             if ($oldFullName !== $newFullName || $oldUsername !== $newUsername) {
-                pi_audit($pdo, 'User Updated Profile Information', 'app_users', $accountId, [
+                pi_audit($pdo, 'User Updated Account Information', 'app_users', $accountId, [
                     'old_full_name' => $oldFullName,
                     'new_full_name' => $newFullName,
                     'old_username' => $oldUsername,
@@ -228,10 +243,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
 
             echo json_encode([
                 'success' => true,
-                'message' => 'Your profile information has been updated successfully.',
+                'message' => 'Your account information has been updated successfully.',
                 'full_name' => $newFullName,
                 'username' => $newUsername,
-                'initials' => profile_photo_initials($newFullName),
             ]);
             exit;
         } catch (PDOException $error) {
@@ -240,9 +254,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
                 echo json_encode(['success' => false, 'error' => 'That username is already taken. Please choose a different username.']);
                 exit;
             }
-            error_log('Profile information update failed: ' . $error->getMessage());
+            error_log('Account information update failed: ' . $error->getMessage());
             http_response_code(500);
-            echo json_encode(['success' => false, 'error' => 'We could not update your profile information. Please try again.']);
+            echo json_encode(['success' => false, 'error' => 'We could not update your account information. Please try again.']);
             exit;
         } catch (RuntimeException $error) {
             http_response_code(400);
@@ -379,7 +393,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
             }
 
             $newHash = password_hash($newPass, PASSWORD_DEFAULT);
-            $updStmt = $pdo->prepare('UPDATE app_users SET password_hash = ?, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL WHERE id = ?');
+            $updStmt = $pdo->prepare('UPDATE app_users SET password_hash = ?, password_changed_at = NOW(), must_change_password = 0, failed_login_attempts = 0, locked_until = NULL WHERE id = ?');
             $updStmt->execute([$newHash, $accountId]);
 
             // Single-use verification state: invalidate immediately after update
@@ -412,48 +426,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && $isSelfAccountAction) {
 
     pi_verify_csrf();
 
-    if ($isProfilePhotoAction) {
-        $oldPhoto = null;
-        try {
-            $photoQuery = $pdo->prepare('SELECT profile_photo_path FROM app_users WHERE id = ? LIMIT 1');
-            $photoQuery->execute([$accountId]);
-            $oldPhotoValue = $photoQuery->fetchColumn();
-            if ($oldPhotoValue === false) {
-                throw new RuntimeException('Your account could not be found. Please sign in again.');
-            }
-            $oldPhoto = is_string($oldPhotoValue) && $oldPhotoValue !== '' ? $oldPhotoValue : null;
-
-            if ($action === 'upload_profile_photo') {
-                $newPhoto = profile_photo_save_upload($_FILES['profile_photo'] ?? []);
-                try {
-                    $savePhoto = $pdo->prepare('UPDATE app_users SET profile_photo_path = ? WHERE id = ?');
-                    $savePhoto->execute([$newPhoto, $accountId]);
-                    if ($savePhoto->rowCount() !== 1) {
-                        throw new RuntimeException('The profile photo could not be saved. Please try again.');
-                    }
-                } catch (Throwable $error) {
-                    profile_photo_delete_file($newPhoto);
-                    throw $error;
-                }
-                $_SESSION['user_profile_photo'] = $newPhoto;
-                if ($oldPhoto !== $newPhoto) profile_photo_delete_file($oldPhoto);
-                $_SESSION['profile_photo_notice'] = 'Your profile photo has been updated.';
-            } else {
-                $removePhoto = $pdo->prepare('UPDATE app_users SET profile_photo_path = NULL WHERE id = ?');
-                $removePhoto->execute([$accountId]);
-                $_SESSION['user_profile_photo'] = null;
-                profile_photo_delete_file($oldPhoto);
-                $_SESSION['profile_photo_notice'] = 'Your profile photo has been removed.';
-            }
-
-            header('Location: settings.php#profile-photo');
-            exit;
-        } catch (Throwable $error) {
-            $profilePhotoError = $error instanceof PDOException
-                ? 'We could not update your profile photo. Please try again.'
-                : $error->getMessage();
-        }
-    }
 }
 
 if (!$canManageSettings) {
@@ -473,7 +445,7 @@ if (!$canManageSettings) {
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>My Profile | Katunggan Accounting</title>
+        <title><?= app_page_title($pdo, 'Account') ?></title>
         <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
         <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
         <link rel="stylesheet" href="css/collections.css">
@@ -491,13 +463,13 @@ if (!$canManageSettings) {
                         <div class="settings-nav-accent-line"></div>
                         <nav class="settings-nav-list" aria-label="Settings navigation">
                             <a href="#section-profile" class="settings-nav-link active" data-nav-target="section-profile">
-                                My Profile
+                                Account
                             </a>
                         </nav>
                     </aside>
                     <div class="settings-content-area">
                         <section class="settings-page-section" id="section-profile">
-                            <?php require __DIR__ . '/../app/profile_photo_section.php'; ?>
+                            <?php require __DIR__ . '/../app/account_section.php'; ?>
                         </section>
                     </div>
                 </div>
@@ -511,7 +483,7 @@ if (!$canManageSettings) {
     exit;
 }
 
-$modules = ['Dashboard','Collections & Revenue','Daily Sales / Shift Summary','Guest Deposits','Purchase & Payables','Inventory','Expenses','General Ledger','Chart of Accounts','Financial Reports','Audit Log','Reports','Payroll','User Accounts','Settings'];
+$modules = ['Dashboard','Collections & Revenue','Daily Sales / Shift Summary','Guest Deposits','Purchase & Payables','Inventory','Expenses','General Ledger','Chart of Accounts','Financial Reports','Audit Log','Reports','Payroll','User Accounts','Settings','Database Backup & Restore'];
 $permissions = ['view','add','edit','delete','export'];
 $accessLevels = [
     'none' => [],
@@ -534,6 +506,16 @@ $additionalPermissionChoices = [
 ];
 $messages = [];
 $error = '';
+$generalSettingsSaveError = '';
+$generalSettingsAttemptLogged = false;
+$generalSettingsToast = '';
+$userAccountToast = '';
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    $generalSettingsToast = (string)($_SESSION['general_settings_toast'] ?? '');
+    unset($_SESSION['general_settings_toast']);
+    $userAccountToast = (string)($_SESSION['user_account_toast'] ?? '');
+    unset($_SESSION['user_account_toast']);
+}
 try {
     $schemaReady = (bool)$pdo->query("SHOW TABLES LIKE 'app_security_settings'")->fetchColumn()
         && (bool)$pdo->query("SHOW TABLES LIKE 'app_users'")->fetchColumn()
@@ -543,10 +525,13 @@ try {
 
 if (!$schemaReady) {
     http_response_code(503);
-    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Settings setup required</title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/profile_photo_section.php'; ?></div></main></div></body></html><?php exit;
+    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?= app_page_title($pdo, 'Settings setup required') ?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/account_section.php'; ?></div></main></div></body></html><?php exit;
 }
 
 $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
+$adminPinMustChange = (string)$pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_must_change'")->fetchColumn() === '1';
+$generalSettings = app_general_settings($pdo);
+$generalFormValues = $generalSettings;
 $pinExists = is_string($pinRow) && $pinRow !== '';
 $managerPinState = $isManager ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 $verifyPin = static function () use ($pinExists, $pinRow): void {
@@ -554,21 +539,25 @@ $verifyPin = static function () use ($pinExists, $pinRow): void {
         throw new RuntimeException('Admin Security PIN has not been set yet. Please set an Admin PIN in the section below first.');
     }
     $enteredPin = (string)($_POST['admin_pin'] ?? '');
-    if ($enteredPin === '' || !password_verify($enteredPin, (string)$pinRow)) {
+    if (!preg_match('/\A[0-9]{8}\z/', $enteredPin) || !password_verify($enteredPin, (string)$pinRow)) {
         throw new RuntimeException('Admin PIN verification failed. Incorrect PIN entered.');
     }
 };
-$verifyAdminMutation = static function () use ($isBusinessAdmin, $verifyPin): void {
+$verifyAdminMutation = static function () use ($isBusinessAdmin, $verifyPin, $adminPinMustChange): void {
     if ($isBusinessAdmin) {
+        if ($adminPinMustChange) {
+            throw new RuntimeException('Your Admin Security PIN was recovered and must be changed before you can authorize account changes.');
+        }
         $verifyPin();
     }
 };
 
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) {
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     pi_verify_csrf();
     $action = (string)($_POST['action'] ?? '');
     $requiredPermission = [
         'set_pin' => ['Settings', 'edit'],
+        'recover_admin_pin' => ['Settings', 'manage_security_pin_recovery'],
         'save_permissions' => ['User Accounts', 'manage_permissions'],
         'rename_role' => ['User Accounts', 'manage_permissions'],
         'save_user' => ['User Accounts', (int)($_POST['id'] ?? 0) > 0 ? 'edit' : 'add'],
@@ -577,10 +566,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         'reset_password' => ['User Accounts', 'reset_password'],
         'unlock_user' => ['User Accounts', 'edit'],
         'delete_user' => ['User Accounts', 'delete'],
+        'save_general_settings' => ['Settings', 'edit'],
         'update_backup_settings' => ['Settings', 'edit'],
         'toggle_maintenance' => ['IT Maintenance & Recovery Center', 'manage_maintenance'],
         'verify_legacy_backups' => ['Database Backup & Restore', 'manage_backup_retention'],
     ][$action] ?? null;
+
+    if ($action === 'save_general_settings' && !$canEditGeneralSettings) {
+        settings_audit_general_settings($pdo, $authUser, 'General Settings Update Denied', [
+            'reason' => 'role_or_permission_denied',
+        ]);
+        http_response_code(403);
+        exit('You do not have permission to modify General Settings.');
+    }
 
     if ($action === 'change_manager_pin') {
         if (!$isManager) {
@@ -592,10 +590,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             http_response_code(403);
             exit('Only the designated IT Super Admin may recover Tin’s Security PIN.');
         }
+    } elseif ($action === 'recover_admin_pin') {
+        if (!$isItSuperAdmin) {
+            http_response_code(403);
+            exit('Only the designated IT Super Admin may recover the shared Admin Security PIN.');
+        }
     } elseif (in_array($action, ['create_backup', 'restore_backup'], true)) {
         if (!$canAccessBackups) {
             http_response_code(403);
-            exit('Backup access is restricted to the designated IT Super Admin and Tin.');
+            exit('You do not have permission to access backups.');
         }
     } elseif ($action === 'update_backup_settings') {
         if (!$isItSuperAdmin) {
@@ -617,12 +620,91 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         exit('Unsupported settings action.');
     }
 
-    if (!in_array($action, ['change_manager_pin', 'recover_manager_pin', 'create_backup', 'restore_backup'], true)) {
+    if (!in_array($action, ['change_manager_pin', 'recover_manager_pin', 'recover_admin_pin', 'create_backup', 'restore_backup'], true)) {
         auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
     }
 
     try {
-        if ($action === 'change_manager_pin') {
+        if ($action === 'save_general_settings') {
+            if ((string)($_POST['confirm_general_settings'] ?? '') !== '1') {
+                throw new RuntimeException('Review and confirm the General Settings changes before saving.');
+            }
+
+            $pdo->beginTransaction();
+            $rateState = auth_login_rate_state($pdo, 'username', 'general-settings:' . (int)$authUser['id'], null);
+            if ((int)$rateState['locked_seconds'] > 0) {
+                settings_audit_general_settings($pdo, $authUser, 'General Settings Verification Throttled', [
+                    'reason' => 'temporary_lockout',
+                    'role' => $authUser['role'],
+                ]);
+                $pdo->commit();
+                $generalSettingsAttemptLogged = true;
+                throw new RuntimeException('Too many incorrect password attempts. Please wait 15 minutes and try again.');
+            }
+
+            $password = (string)($_POST['current_password'] ?? '');
+            $passwordQuery = $pdo->prepare("SELECT password_hash FROM app_users WHERE id = ? AND status = 'Active' LIMIT 1");
+            $passwordQuery->execute([(int)$authUser['id']]);
+            $storedPasswordHash = $passwordQuery->fetchColumn();
+            if ($password === '' || !is_string($storedPasswordHash) || !password_verify($password, $storedPasswordHash)) {
+                auth_login_rate_record_failure($pdo, 'username', $rateState, 5, 900);
+                settings_audit_general_settings($pdo, $authUser, 'General Settings Verification Failed', [
+                    'reason' => $password === '' ? 'empty_password' : 'incorrect_password',
+                    'role' => $authUser['role'],
+                ]);
+                $pdo->commit();
+                $generalSettingsAttemptLogged = true;
+                throw new RuntimeException('The current password could not be verified. Please try again.');
+            }
+
+            $previousSettings = app_general_settings($pdo, true);
+            $updatedSettings = app_update_general_settings($pdo, $_POST);
+            $settingLabels = [
+                'system_name' => 'System Name',
+                'business_name' => 'Business Name',
+                'business_address' => 'Business Address',
+                'business_contact' => 'Contact Number',
+                'business_email' => 'Email Address',
+                'currency_code' => 'Currency',
+                'date_format' => 'Date Format',
+                'time_zone' => 'Time Zone',
+                'default_landing_page' => 'Default Landing Page',
+            ];
+            $changes = [];
+            foreach ($settingLabels as $key => $label) {
+                $oldValue = (string)($previousSettings[$key] ?? '');
+                $newValue = (string)($updatedSettings[$key] ?? '');
+                if ($oldValue !== $newValue) {
+                    $changes[$label] = ['previous' => $oldValue, 'updated' => $newValue];
+                }
+            }
+
+            $rateReset = $pdo->prepare("UPDATE app_login_rate_limits SET failed_attempts = 0, locked_until = NULL, window_started_at = NOW()
+                WHERE scope = 'username' AND identifier_hash = ?");
+            $rateReset->execute([(string)$rateState['hash']]);
+
+            if (!$changes) {
+                $pdo->commit();
+                app_general_settings($pdo, true);
+                app_apply_time_zone($pdo);
+                header('Location: settings.php?tab=general', true, 303);
+                exit;
+            }
+            $auditWritten = settings_audit_general_settings($pdo, $authUser, 'General Settings Updated', [
+                'username' => $authUser['username'],
+                'role' => $authUser['role'],
+                'changes' => $changes,
+            ]);
+            if (!$auditWritten) {
+                throw new RuntimeException('The audit record could not be saved, so General Settings were not changed. Please try again.');
+            }
+            $pdo->commit();
+            app_general_settings($pdo, true);
+            app_apply_time_zone($pdo);
+            $_SESSION['general_settings_toast'] = 'General Settings saved successfully.';
+            header('Location: settings.php?tab=general', true, 303);
+            exit;
+        } elseif ($action === 'change_manager_pin') {
             user_security_change_own_pin(
                 $pdo,
                 $authUser,
@@ -644,28 +726,52 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             }
             $temporaryManagerPin = user_security_provision_manager_pin($pdo, $authUser, (int)$targetManagerId);
             $messages[] = 'One-time Security PIN for ' . $targetManagerName . ': ' . $temporaryManagerPin . '. It must be changed on first use.';
+        } elseif ($action === 'recover_admin_pin') {
+            if (!$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may recover the shared Admin Security PIN.');
+            }
+            $temporaryAdminPin = (string)random_int(10000000, 99999999);
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare("INSERT INTO app_security_settings (setting_key, setting_value) VALUES ('admin_pin_hash', ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)")
+                    ->execute([password_hash($temporaryAdminPin, PASSWORD_DEFAULT)]);
+                $pdo->prepare("INSERT INTO app_security_settings (setting_key, setting_value) VALUES ('admin_pin_must_change', '1') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
+                if (!settings_audit_general_settings($pdo, $authUser, 'Admin Security PIN Recovered', [
+                    'method' => 'IT Super Admin one-time recovery',
+                    'must_change' => true,
+                ])) {
+                    throw new RuntimeException('The Admin PIN recovery audit record could not be saved. No PIN was changed.');
+                }
+                $pdo->commit();
+            } catch (Throwable $recoveryError) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $recoveryError;
+            }
+            $messages[] = 'One-time Admin Security PIN: ' . $temporaryAdminPin . '. It must be changed by the Business Administrator before protected account actions can continue.';
         } elseif ($action === 'set_pin') {
             if (!$isBusinessAdmin) {
                 throw new RuntimeException('Only the Business Administrator may change the shared business PIN.');
             }
             if ($pinExists) {
                 $currentPin = (string)($_POST['current_pin'] ?? $_POST['admin_pin'] ?? '');
-                if ($currentPin === '' || !password_verify($currentPin, (string)$pinRow)) {
+                if (!preg_match('/\A[0-9]{8}\z/', $currentPin) || !password_verify($currentPin, (string)$pinRow)) {
                     throw new RuntimeException('Current Admin PIN verification failed. Incorrect PIN entered.');
                 }
             }
             $pin = (string)($_POST['pin'] ?? '');
-            if (!preg_match('/^[0-9]{6,12}$/', $pin) || $pin !== (string)($_POST['pin_confirm'] ?? '')) {
-                throw new RuntimeException('Enter matching PINs containing 6 to 12 numeric digits.');
+            if (!preg_match('/\A[0-9]{8}\z/', $pin) || $pin !== (string)($_POST['pin_confirm'] ?? '')) {
+                throw new RuntimeException('Enter matching Admin PINs containing exactly 8 numeric digits.');
             }
             if ($pinExists && password_verify($pin, (string)$pinRow)) {
                 throw new RuntimeException('The new Admin PIN cannot be the same as your current Admin PIN.');
             }
             $stmt = $pdo->prepare("INSERT INTO app_security_settings (setting_key,setting_value) VALUES ('admin_pin_hash',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
             $stmt->execute([password_hash($pin, PASSWORD_DEFAULT)]);
+            $pdo->prepare("DELETE FROM app_security_settings WHERE setting_key='admin_pin_must_change'")->execute();
             $messages[] = $pinExists ? 'Admin Security PIN updated successfully.' : 'Admin Security PIN saved successfully.';
             $pinRow = password_hash($pin, PASSWORD_DEFAULT);
             $pinExists = true;
+            $adminPinMustChange = false;
         } elseif ($action === 'save_permissions') {
             $verifyAdminMutation();
             $roleId = (int)($_POST['role_id'] ?? 0);
@@ -831,9 +937,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $pdo->commit();
             $messages[] = "Role '{$oldRoleName}' renamed to '{$newRoleName}'. Historical transaction attribution is unchanged.";
         } elseif ($action === 'save_user') {
+            $id = (int)($_POST['id'] ?? 0);
+            if ($id === 0 && (string)($_POST['confirm_user_creation'] ?? '') !== '1') {
+                throw new RuntimeException('Review and confirm the new user account details before creating the account.');
+            }
             $verifyAdminMutation();
 
-            $id = (int)($_POST['id'] ?? 0);
             $name = trim((string)($_POST['full_name'] ?? ''));
             $username = trim((string)($_POST['username'] ?? ''));
             $roleId = (int)($_POST['role_id'] ?? 0);
@@ -903,7 +1012,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 if ($id === (int)$authUser['id']) $_SESSION['user_name'] = $name;
                 $messages[] = "User account '{$username}' updated successfully.";
             } else {
-                auth_require_permission($pdo, 'User Accounts', 'manage_permissions');
                 $roleGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
                 $roleGrants->execute([$roleId]);
                 foreach ($roleGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
@@ -921,7 +1029,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 }
                 $newHash = password_hash($password, PASSWORD_DEFAULT);
                 $pdo->beginTransaction();
-                $pdo->prepare('INSERT INTO app_users(full_name,username,password_hash,role_id,status,must_change_password,failed_login_attempts) VALUES(?,?,?,?,?,1,0)')->execute([$name,$username,$newHash,$roleId,$status]);
+                $pdo->prepare('INSERT INTO app_users(full_name,username,password_hash,password_changed_at,role_id,status,must_change_password,failed_login_attempts) VALUES(?,?,?,NOW(),?,?,1,0)')->execute([$name,$username,$newHash,$roleId,$status]);
                 $newUserId = (int)$pdo->lastInsertId();
 
                 pi_audit($pdo, "User Created: {$username}", 'app_users', $newUserId, [
@@ -932,7 +1040,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
                 $pdo->commit();
-                $messages[] = "New user account '{$username}' created successfully. The user will be required to change their temporary password upon first login.";
+                $_SESSION['user_account_toast'] = "New user account '{$username}' created successfully. The user will be required to change their temporary password upon first login.";
+                header('Location: settings.php?tab=users', true, 303);
+                exit;
             }
         } elseif ($action === 'toggle_status') {
             $verifyAdminMutation();
@@ -961,6 +1071,28 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             $pdo->commit();
             $messages[] = "User '{$target['username']}' status changed to {$newStatus}.";
         } elseif ($action === 'reset_password') {
+            $id = (int)($_POST['id'] ?? 0);
+            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name, p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
+            $targetQ->execute([$id]);
+            $targetUser = $targetQ->fetch(PDO::FETCH_ASSOC);
+            if (!$targetUser) {
+                throw new RuntimeException('User account not found.');
+            }
+            $isAdminTarget = strcasecmp((string)$targetUser['role_name'], 'Admin') === 0
+                || (string)($targetUser['account_type'] ?? '') === 'business_admin';
+            if ($isManager && $isAdminTarget) {
+                try {
+                    pi_audit($pdo, 'Unauthorized Manager Admin Password Reset Attempt', 'app_users', $id, [
+                        'target_username' => $targetUser['username'],
+                        'target_role' => $targetUser['role_name'],
+                        'reset_by' => $authUser['username'],
+                        'reason' => 'Managers cannot reset Admin account passwords.',
+                    ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+                } catch (Throwable $auditError) {
+                    error_log('Unable to audit a blocked Manager Admin password reset: ' . $auditError->getMessage());
+                }
+                throw new RuntimeException('Managers cannot reset or change the Admin account password.');
+            }
             if ($isManager) {
                 user_security_verify_pin(
                     $pdo,
@@ -971,15 +1103,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
             } else {
                 $verifyAdminMutation();
             }
-            $id = (int)($_POST['id'] ?? 0);
-            $password = auth_default_temporary_password();
-
-            $targetQ = $pdo->prepare('SELECT u.id, u.username, r.name AS role_name, p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
-            $targetQ->execute([$id]);
-            $targetUser = $targetQ->fetch(PDO::FETCH_ASSOC);
-            if (!$targetUser) {
-                throw new RuntimeException('User account not found.');
-            }
             if ($isManager && $id === (int)$authUser['id']) {
                 throw new RuntimeException('Use the secure personal password-change workflow to update your own password.');
             }
@@ -987,8 +1110,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
                 throw new RuntimeException('The designated IT Super Admin cannot be reset from User Accounts.');
             }
 
+            $password = auth_default_temporary_password();
             $newHash = password_hash($password, PASSWORD_DEFAULT);
-            $pdo->prepare('UPDATE app_users SET password_hash=?, must_change_password=1, failed_login_attempts=0, locked_until=NULL WHERE id=?')->execute([$newHash, $id]);
+            $pdo->prepare('UPDATE app_users SET password_hash=?, password_changed_at=NOW(), must_change_password=1, failed_login_attempts=0, locked_until=NULL WHERE id=?')->execute([$newHash, $id]);
 
             // If Admin resets own password from here, update session token and flag
             if ($id === (int)$authUser['id']) {
@@ -1169,7 +1293,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isProfilePhotoAction) 
         }
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        $error = $e instanceof PDOException && (string)$e->getCode() === '23000' ? 'That username is already in use.' : $e->getMessage();
+        if ($action === 'save_general_settings') {
+            app_general_settings($pdo, true);
+            app_apply_time_zone($pdo);
+            if (!$generalSettingsAttemptLogged) {
+                settings_audit_general_settings($pdo, $authUser, 'General Settings Update Failed', [
+                    'username' => $authUser['username'],
+                    'role' => $authUser['role'],
+                    'reason' => $e instanceof PDOException ? 'database_error' : 'validation_or_confirmation_error',
+                ]);
+            }
+            foreach (['system_name', 'business_name', 'business_address', 'business_contact', 'business_email', 'currency_code', 'date_format', 'time_zone', 'default_landing_page'] as $key) {
+                if (array_key_exists($key, $_POST)) $generalFormValues[$key] = trim((string)$_POST[$key]);
+            }
+            $generalSettingsSaveError = $e instanceof PDOException
+                ? 'The settings could not be saved. Please review the values and try again.'
+                : $e->getMessage();
+            $error = '';
+        } else {
+            $error = $e instanceof PDOException && (string)$e->getCode() === '23000' ? 'That username is already in use.' : $e->getMessage();
+        }
     }
     $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
     $pinExists = is_string($pinRow) && $pinRow !== '';
@@ -1316,14 +1459,16 @@ if (!$isItSuperAdmin && in_array($requestedSectionParam, ['maintenance', 'sectio
 }
 
 $activeTab = 'profile';
-if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
+if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
     $activeTab = $_GET['tab'];
 } elseif (isset($_GET['role'])) {
     $activeTab = 'roles';
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $postTab = (string)($_POST['tab'] ?? '');
-    if (in_array($postTab, ['profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
+    if (in_array($postTab, ['general', 'profile', 'security', 'users', 'roles', 'backups', 'maintenance'], true)) {
         $activeTab = $postTab;
+    } elseif ($action === 'save_general_settings') {
+        $activeTab = 'general';
     } elseif ($action === 'set_pin') {
         $activeTab = 'security';
     } elseif (in_array($action, ['change_manager_pin', 'recover_manager_pin'], true)) {
@@ -1346,7 +1491,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Settings &amp; User Accounts | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Settings & User Accounts') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css">
@@ -1357,6 +1502,24 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         .settings-form { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
         .settings-form label { display: flex; flex-direction: column; gap: 6px; color: #64748b; font-size: 13px; font-weight: 500; }
         .settings-form input, .settings-form select { min-height: 38px; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font: inherit; color: inherit; }
+        #generalSettingsForm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+        .general-settings-group { min-width: 0; padding: 18px; border: 1px solid #e8edf4; border-radius: 10px; background: #fff; }
+        .general-settings-group h3 { margin: 0 0 14px; color: #1e293b; font-size: 14px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
+        .general-settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+        .general-settings-fields label { min-width: 0; }
+        #generalSettingsForm > .general-settings-group:first-of-type { grid-column: 1 / -1; }
+        #generalSettingsForm > .general-settings-group:first-of-type .general-settings-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        #generalSettingsForm > #openGeneralSettingsConfirmationBtn,
+        #generalSettingsForm > .general-settings-confirm-overlay { grid-column: 1 / -1; }
+        @media (max-width: 760px) {
+            #generalSettingsForm { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+            #generalSettingsForm > .general-settings-group:first-of-type { grid-column: auto; }
+        }
+        @media (max-width: 520px) {
+            .general-settings-fields,
+            #generalSettingsForm > .general-settings-group:first-of-type .general-settings-fields { grid-template-columns: minmax(0, 1fr); }
+            .general-settings-group { padding: 15px; }
+        }
         .settings-table-wrap { overflow-x: auto; }
         .settings-table { width: 100%; border-collapse: collapse; font-size: 13px; }
         .settings-table th, .settings-table td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; text-align: left; }
@@ -1376,10 +1539,36 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         .pin-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); backdrop-filter: blur(3px); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 1300; }
         .pin-overlay.open { display: flex; }
         .pin-dialog { background: #fff; border-radius: 14px; padding: 24px; width: min(100%, 420px); box-shadow: 0 25px 60px rgba(0,0,0,0.25); border: 1px solid #eaedf3; }
+        .pin-verification-dialog { width: min(100%, 500px); box-sizing: border-box; text-align: center; }
+        .pin-verification-dialog .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
+        .pin-verification-dialog .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
+        .pin-verification-dialog .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
+        .pin-verification-dialog .pin-dialog-actions { justify-content: center; }
         .pin-dialog h2 { margin: 0 0 6px; color: #1e293b; font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
         .pin-dialog p { color: #64748b; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
         .pin-dialog input { width: 100%; box-sizing: border-box; min-height: 42px; font-size: 18px; letter-spacing: 0.25em; text-align: center; font-weight: bold; padding: 8px; border: 1.5px solid #e2e8f0; border-radius: 8px; }
         .pin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+        .general-settings-confirm-overlay { position: fixed; inset: 0; z-index: 1400; display: none; align-items: center; justify-content: center; padding: 18px; background: rgba(15, 23, 42, .48); }
+        .general-settings-confirm-overlay.open { display: flex; }
+        .general-settings-confirm-dialog { width: min(100%, 540px); max-height: min(90vh, 720px); overflow-y: auto; padding: 24px; border: 1px solid #dbe3ef; border-radius: 14px; background: #fff; box-shadow: 0 24px 64px rgba(15, 23, 42, .24); }
+        .general-settings-confirm-dialog h2 { margin: 0 0 6px; color: #08306B; font-size: 20px; }
+        .general-settings-confirm-dialog > p { margin: 0 0 16px; color: #64748b; font-size: 13px; line-height: 1.5; }
+        .general-settings-change-list { display: grid; gap: 10px; max-height: 240px; overflow-y: auto; margin: 0 0 18px; }
+        .general-settings-change { padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; font-size: 12.5px; }
+        .general-settings-change strong { display: block; margin-bottom: 4px; color: #0f172a; }
+        .general-settings-change-values { display: grid; gap: 3px; color: #475569; overflow-wrap: anywhere; }
+        .general-settings-password-label { display: block; margin-bottom: 6px; color: #334155; font-size: 13px; font-weight: 600; }
+        #generalSettingsCurrentPassword { width: 100%; min-height: 42px; box-sizing: border-box; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
+        #generalSettingsCurrentPassword:focus { outline: 2px solid rgba(8, 48, 107, .2); border-color: #08306B; }
+        .general-settings-confirm-error { margin-top: 10px; padding: 9px 11px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; color: #991b1b; font-size: 12.5px; }
+        .general-settings-saving-note { margin: 12px 0 0 !important; color: #08306B !important; }
+        .general-settings-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+        .general-settings-confirm-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
+        .general-settings-save-spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: general-settings-spin .7s linear infinite; }
+        @keyframes general-settings-spin { to { transform: rotate(360deg); } }
+        .general-settings-toast { position: fixed; z-index: 1500; top: 20px; right: 20px; max-width: min(420px, calc(100vw - 40px)); padding: 13px 18px; border: 1px solid #cbd8eb; border-left: 4px solid #08306B; border-radius: 9px; background: #fff; color: #08306B; box-shadow: 0 8px 24px rgba(15, 23, 42, .14); font-size: 13px; font-weight: 600; pointer-events: none; animation: general-settings-toast-in .16s ease-out; }
+        @keyframes general-settings-toast-in { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+        @media (max-width: 560px) { .general-settings-toast { top: 12px; right: 12px; } .general-settings-confirm-dialog { padding: 19px; } .general-settings-confirm-actions { flex-direction: column-reverse; } .general-settings-confirm-actions button { width: 100%; } }
         .settings-extra-permissions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 9px; padding: 9px 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; }
         .settings-extra-permissions > span { width: 100%; color: #64748b; font-size: 11px; font-weight: 600; }
         .settings-extra-permissions label { display: inline-flex; align-items: center; gap: 5px; color: #334155; font-size: 11px; font-weight: 400; cursor: pointer; }
@@ -1400,29 +1589,34 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     <h2 class="settings-nav-title">Account Settings</h2>
                     <div class="settings-nav-accent-line"></div>
                     <nav class="settings-nav-list" aria-label="Settings navigation">
-                        <a href="#section-profile" class="settings-nav-link active" data-nav-target="section-profile">
-                            My Profile
+                        <a href="#section-profile" class="settings-nav-link <?= $activeTab === 'profile' ? 'active' : '' ?>" data-nav-target="section-profile" <?= $activeTab === 'profile' ? 'aria-current="page"' : '' ?>>
+                        Account
                         </a>
-                        <a href="#section-security" class="settings-nav-link" data-nav-target="section-security">
+                        <?php if (auth_user_can($pdo, 'Settings', 'view')): ?>
+                            <a href="#section-general" class="settings-nav-link <?= $activeTab === 'general' ? 'active' : '' ?>" data-nav-target="section-general" <?= $activeTab === 'general' ? 'aria-current="page"' : '' ?>>
+                                General Settings
+                            </a>
+                        <?php endif; ?>
+                        <a href="#section-security" class="settings-nav-link <?= $activeTab === 'security' ? 'active' : '' ?>" data-nav-target="section-security" <?= $activeTab === 'security' ? 'aria-current="page"' : '' ?>>
                             Security &amp; PIN
                         </a>
                         <?php if ($canViewUserAccounts): ?>
-                            <a href="#section-users" class="settings-nav-link" data-nav-target="section-users">
+                            <a href="#section-users" class="settings-nav-link <?= $activeTab === 'users' ? 'active' : '' ?>" data-nav-target="section-users" <?= $activeTab === 'users' ? 'aria-current="page"' : '' ?>>
                                 User Accounts
                             </a>
                         <?php endif; ?>
                         <?php if ($canManagePermissions): ?>
-                            <a href="#section-roles" class="settings-nav-link" data-nav-target="section-roles">
+                            <a href="#section-roles" class="settings-nav-link <?= $activeTab === 'roles' ? 'active' : '' ?>" data-nav-target="section-roles" <?= $activeTab === 'roles' ? 'aria-current="page"' : '' ?>>
                                 Roles &amp; Permissions
                             </a>
                         <?php endif; ?>
                         <?php if ($canAccessBackups): ?>
-                            <a href="#section-backups" class="settings-nav-link" data-nav-target="section-backups">
+                            <a href="#section-backups" class="settings-nav-link <?= $activeTab === 'backups' ? 'active' : '' ?>" data-nav-target="section-backups" <?= $activeTab === 'backups' ? 'aria-current="page"' : '' ?>>
                                 Database Backup
                             </a>
                         <?php endif; ?>
                         <?php if ($isItSuperAdmin): ?>
-                            <a href="#section-maintenance" class="settings-nav-link" data-nav-target="section-maintenance">
+                            <a href="#section-maintenance" class="settings-nav-link <?= $activeTab === 'maintenance' ? 'active' : '' ?>" data-nav-target="section-maintenance" <?= $activeTab === 'maintenance' ? 'aria-current="page"' : '' ?>>
                                 IT Maintenance
                             </a>
                         <?php endif; ?>
@@ -1431,6 +1625,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                 <!-- Right Content Area -->
                 <div class="settings-content-area">
+                    <?php if ($generalSettingsToast !== ''): ?>
+                        <div class="general-settings-toast" id="generalSettingsToast" role="status" aria-live="polite"><?= settings_h($generalSettingsToast) ?></div>
+                    <?php endif; ?>
+                    <?php if ($userAccountToast !== ''): ?>
+                        <div class="general-settings-toast" id="userAccountToast" role="status" aria-live="polite"><?= settings_h($userAccountToast) ?></div>
+                    <?php endif; ?>
                     <?php foreach ($messages as $msg): ?>
                         <div class="settings-notice" role="status"><?= settings_h($msg) ?></div>
                     <?php endforeach; ?>
@@ -1463,13 +1663,108 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         </div>
                     <?php endif; ?>
 
-                    <!-- Section 1: My Profile -->
-                    <section class="settings-page-section" id="section-profile">
-                        <?php require __DIR__ . '/../app/profile_photo_section.php'; ?>
+                    <!-- Section 1: Account -->
+                    <section class="settings-page-section" id="section-profile" <?= $activeTab !== 'profile' ? 'hidden' : '' ?>>
+                        <?php require __DIR__ . '/../app/account_section.php'; ?>
                     </section>
 
+                    <?php if (auth_user_can($pdo, 'Settings', 'view')): ?>
+                    <section class="settings-page-section" id="section-general" <?= $activeTab !== 'general' ? 'hidden' : '' ?>>
+                        <h2 class="settings-tab-title">General Settings</h2>
+                        <p class="settings-small">These saved values are the shared source for application identity, business details, display formats, time zone, and the preferred landing page.</p>
+                        <?php
+                            $generalSettingsReady = count(array_intersect(app_general_setting_keys(), array_keys($generalSettings))) === count(app_general_setting_keys());
+                            $generalValue = static fn(string $key): string => (string)($generalFormValues[$key] ?? '');
+                            $generalOriginalValue = static fn(string $key): string => (string)($generalSettings[$key] ?? '');
+                        ?>
+                        <?php if (!$generalSettingsReady): ?>
+                            <div class="settings-notice settings-error" role="alert">General Settings are not initialized in the database. Apply <code>database/migrations/20261231_general_application_settings.sql</code> to load the initial values.</div>
+                        <?php endif; ?>
+                        <div class="settings-section">
+                            <?php if ($generalSettingsSaveError !== ''): ?>
+                                <div class="settings-notice settings-error general-settings-save-error" role="alert"><?= settings_h($generalSettingsSaveError) ?></div>
+                            <?php endif; ?>
+                            <form method="post" id="generalSettingsForm" class="settings-form" style="align-items: stretch;" data-reopen-confirmation="<?= $generalSettingsSaveError !== '' ? '1' : '0' ?>">
+                                <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                <input type="hidden" name="action" value="save_general_settings">
+                                <input type="hidden" name="tab" value="general">
+                                <input type="hidden" name="confirm_general_settings" id="confirmGeneralSettingsInput" value="0">
+                                <div class="general-settings-group">
+                                    <h3>Business Information</h3>
+                                    <div class="general-settings-fields">
+                                <label>System Name<input name="system_name" maxlength="120" required value="<?= settings_h($generalValue('system_name')) ?>" data-original="<?= settings_h($generalOriginalValue('system_name')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>></label>
+                                <label>Business / Resort Name<input name="business_name" maxlength="150" required value="<?= settings_h($generalValue('business_name')) ?>" data-original="<?= settings_h($generalOriginalValue('business_name')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>></label>
+                                <label>Business Address<input name="business_address" maxlength="200" value="<?= settings_h($generalValue('business_address')) ?>" data-original="<?= settings_h($generalOriginalValue('business_address')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>></label>
+                                <label>Contact Number<input name="business_contact" maxlength="80" value="<?= settings_h($generalValue('business_contact')) ?>" data-original="<?= settings_h($generalOriginalValue('business_contact')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>></label>
+                                <label>Email Address<input name="business_email" type="email" maxlength="150" value="<?= settings_h($generalValue('business_email')) ?>" data-original="<?= settings_h($generalOriginalValue('business_email')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>></label>
+                                    </div>
+                                </div>
+                                <div class="general-settings-group">
+                                    <h3>Regional Formats</h3>
+                                    <div class="general-settings-fields">
+                                <label>Currency
+                                    <select name="currency_code" data-original="<?= settings_h($generalOriginalValue('currency_code')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>>
+                                        <?php foreach (app_currency_symbols() as $code => $symbol): ?>
+                                            <option value="<?= settings_h($code) ?>" <?= $generalValue('currency_code') === $code ? 'selected' : '' ?>><?= settings_h($code . ' (' . $symbol . ')') ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </label>
+                                <label>Date Format
+                                    <select name="date_format" data-original="<?= settings_h($generalOriginalValue('date_format')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>>
+                                        <?php foreach (['m-d-Y' => 'MM-DD-YYYY', 'd-m-Y' => 'DD-MM-YYYY', 'Y-m-d' => 'YYYY-MM-DD', 'm/d/Y' => 'MM/DD/YYYY', 'd/m/Y' => 'DD/MM/YYYY'] as $format => $label): ?>
+                                            <option value="<?= settings_h($format) ?>" <?= $generalValue('date_format') === $format ? 'selected' : '' ?>><?= settings_h($label) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </label>
+                                <label>Time Zone
+                                    <select name="time_zone" data-original="<?= settings_h($generalOriginalValue('time_zone')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>>
+                                        <?php foreach (DateTimeZone::listIdentifiers() as $zone): ?>
+                                            <option value="<?= settings_h($zone) ?>" <?= $generalValue('time_zone') === $zone ? 'selected' : '' ?>><?= settings_h($zone) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </label>
+                                    </div>
+                                </div>
+                                <div class="general-settings-group">
+                                    <h3>Application Navigation</h3>
+                                    <div class="general-settings-fields">
+                                <label>Default Landing Page
+                                    <select name="default_landing_page" data-original="<?= settings_h($generalOriginalValue('default_landing_page')) ?>" <?= !$canEditGeneralSettings ? 'disabled' : '' ?>>
+                                        <?php foreach (app_landing_destinations() as $path => [$module, $permission]): ?>
+                                            <option value="<?= settings_h($path) ?>" <?= $generalValue('default_landing_page') === $path ? 'selected' : '' ?>><?= settings_h($module) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </label>
+                                    </div>
+                                </div>
+                                <?php if ($canEditGeneralSettings): ?>
+                                    <button class="btn btn-primary" type="submit" id="openGeneralSettingsConfirmationBtn">Save General Settings</button>
+                                    <div class="general-settings-confirm-overlay" id="generalSettingsConfirmModal" role="dialog" aria-modal="true" aria-labelledby="generalSettingsConfirmTitle" hidden>
+                                        <div class="general-settings-confirm-dialog">
+                                            <h2 id="generalSettingsConfirmTitle">Confirm Changes</h2>
+                                            <p>Review and authorize these system-wide configuration changes.</p>
+                                            <div class="general-settings-change-list" id="generalSettingsChangeList"></div>
+                                            <label class="general-settings-password-label" for="generalSettingsCurrentPassword">Current Password</label>
+                                            <input type="password" name="current_password" id="generalSettingsCurrentPassword" autocomplete="current-password">
+                                            <div class="general-settings-confirm-error" id="generalSettingsConfirmError" role="alert" <?= $generalSettingsSaveError === '' ? 'hidden' : '' ?>><?= settings_h($generalSettingsSaveError) ?></div>
+                                            <p class="general-settings-saving-note" id="generalSettingsSavingNote" hidden></p>
+                                            <div class="general-settings-confirm-actions">
+                                                <button type="button" class="btn btn-secondary" id="cancelGeneralSettingsConfirmationBtn">Cancel</button>
+                                                <button type="submit" class="btn btn-primary" id="confirmGeneralSettingsSaveBtn">
+                                                    <span class="general-settings-save-spinner" aria-hidden="true" hidden></span>
+                                                    <span id="confirmGeneralSettingsSaveLabel">Confirm and Save Changes</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                <?php endif; ?>
+                            </form>
+                        </div>
+                    </section>
+                    <?php endif; ?>
+
                     <!-- Section 2: Security (Admin Security PIN) -->
-                    <section class="settings-page-section" id="section-security">
+                    <section class="settings-page-section" id="section-security" <?= $activeTab !== 'security' ? 'hidden' : '' ?>>
                         <h2 class="settings-tab-title">Security &amp; PIN</h2>
 
                         <!-- Card 1: Admin Security PIN -->
@@ -1477,16 +1772,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <div class="settings-section" id="admin-pin-section">
                             <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN</h3>
                             <p class="settings-small">
-                                A secure 6 to 12-digit PIN is strictly required before any user accounts can be added, edited, deactivated, or deleted.
+                                A secure 8-digit PIN is strictly required before any user accounts can be added, edited, deactivated, or deleted.
                             </p>
 
                             <?php if (!$pinExists): ?>
                                 <div class="settings-notice settings-error" style="margin-bottom: 14px;">
                                     <strong>Action Required:</strong> No Admin Security PIN is currently set. Please create your Admin PIN below to enable user management operations.
                                 </div>
+                            <?php elseif ($adminPinMustChange): ?>
+                                <div class="settings-notice settings-error" style="margin-bottom: 14px;">
+                                    The Admin Security PIN was recovered. Enter the one-time PIN as the current PIN below and set a new personal PIN before continuing protected account actions.
+                                </div>
                             <?php else: ?>
                                 <div class="settings-notice" style="margin-bottom: 14px;">
-                                    ✓ Admin Security PIN is active and protecting account modifications.
+                                    ✓ Admin Security PIN is active and protecting account modifications. If you forget it, contact the designated IT Super Admin for a one-time recovery PIN.
                                 </div>
                             <?php endif; ?>
 
@@ -1496,9 +1795,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                                 <?php if ($pinExists): ?>
                                     <label style="min-width: 200px; flex: 1 1 200px;">
-                                        Current Admin PIN <span style="color: var(--danger);">*</span>
+                                        Current 8-digit Admin PIN <span style="color: var(--danger);">*</span>
                                         <div class="password-field-wrapper">
-                                            <input name="current_pin" id="currentPinInput" type="password" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required autocomplete="current-password" placeholder="Enter current PIN">
+                                            <input name="current_pin" id="currentPinInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="current-password" placeholder="Enter current 8-digit PIN">
                                             <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                                 <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -1510,13 +1809,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                 </svg>
                                             </button>
                                         </div>
+                                        <small style="display: block; margin-top: 5px; color: #64748b; font-size: 11.5px;">Your current 8-digit PIN is verified before the new PIN is saved.</small>
                                     </label>
                                 <?php endif; ?>
 
                                 <label style="min-width: 200px; flex: 1 1 200px;">
-                                    <?= $pinExists ? 'New Admin PIN (6–12 digits)' : 'Set Admin PIN (6–12 digits)' ?> <span style="color: var(--danger);">*</span>
+                                    <?= $pinExists ? 'New Admin PIN (8 digits)' : 'Set Admin PIN (8 digits)' ?> <span style="color: var(--danger);">*</span>
                                     <div class="password-field-wrapper">
-                                        <input name="pin" id="setPinInput" type="password" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required autocomplete="new-password" placeholder="e.g. 123456">
+                                        <input name="pin" id="setPinInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="new-password" placeholder="Enter 8-digit PIN">
                                         <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -1532,7 +1832,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <label style="min-width: 200px; flex: 1 1 200px;">
                                     Confirm <?= $pinExists ? 'New ' : '' ?>PIN <span style="color: var(--danger);">*</span>
                                     <div class="password-field-wrapper">
-                                        <input name="pin_confirm" id="setPinConfirmInput" type="password" inputmode="numeric" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required autocomplete="new-password" placeholder="Confirm PIN">
+                                        <input name="pin_confirm" id="setPinConfirmInput" type="password" inputmode="numeric" minlength="8" maxlength="8" pattern="[0-9]{8}" required autocomplete="new-password" placeholder="Confirm 8-digit PIN">
                                         <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -1587,6 +1887,15 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         <?php endif; ?>
 
                         <?php if ($isItSuperAdmin): ?>
+                            <div class="settings-section" id="admin-pin-recovery">
+                                <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN Recovery</h3>
+                                <p class="settings-small">Issue a random one-time PIN for the shared Admin Security PIN. The Business Administrator must change it before protected account actions can continue.</p>
+                                <form method="post" onsubmit="return confirm('Invalidate the current shared Admin Security PIN and issue a one-time recovery PIN?');">
+                                    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                                    <input type="hidden" name="action" value="recover_admin_pin">
+                                    <button class="btn btn-secondary" type="submit">Issue One-Time Admin PIN</button>
+                                </form>
+                            </div>
                             <div class="settings-section" id="manager-pin-recovery">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">Manager Security PIN Recovery</h3>
                                 <p class="settings-small">Provision or recover an active Manager’s PIN. The one-time PIN is shown only in this IT-only session and must be changed on first use.</p>
@@ -1609,7 +1918,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
                     <?php if ($canViewUserAccounts): ?>
                     <!-- Section 3: User Accounts -->
-                    <section class="settings-page-section" id="section-users">
+                    <section class="settings-page-section" id="section-users" <?= $activeTab !== 'users' ? 'hidden' : '' ?>>
                         <div class="settings-tab-header-row">
                             <div>
                                 <h2 class="settings-tab-title">User Accounts</h2>
@@ -1638,7 +1947,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                             $isTargetProtected = !empty($u['account_type']) || $u['role_name'] === 'IT Super Admin';
                             $canResetTarget = $u['role_name'] !== 'IT Super Admin'
                                 && auth_user_can($pdo, 'User Accounts', 'reset_password')
-                                && (!$isManager || (int)$u['id'] !== (int)$authUser['id']);
+                                && (!$isManager || (!$isTargetAdmin
+                                    && (string)($u['account_type'] ?? '') !== 'business_admin'
+                                    && (int)$u['id'] !== (int)$authUser['id']));
                             $canManageTarget = auth_user_can($pdo, 'User Accounts', 'edit')
                                 && !$isTargetProtected
                                 && (!$isManager || ($u['role_name'] !== 'Admin' && (int)$u['id'] !== (int)$authUser['id']));
@@ -1778,7 +2089,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
         <!-- Section 4: Roles & Permissions Matrix -->
         <?php if ($canManagePermissions): ?>
-        <section class="settings-page-section" id="section-roles">
+        <section class="settings-page-section" id="section-roles" <?= $activeTab !== 'roles' ? 'hidden' : '' ?>>
             <div class="settings-tab-header-row">
                 <div>
                     <h2 class="settings-tab-title">Roles &amp; Module Permissions</h2>
@@ -1877,7 +2188,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
         <?php if ($canAccessBackups): ?>
         <!-- Section 5: Database Backup & Automatic Backup Section -->
-        <section class="settings-page-section" id="section-backups">
+        <section class="settings-page-section" id="section-backups" <?= $activeTab !== 'backups' ? 'hidden' : '' ?>>
             <h2 class="settings-tab-title">Database Backup &amp; Restore</h2>
             <p class="settings-small">Automatic daily backup schedule, manual database downloads, and disaster recovery restoration.</p>
             <div class="settings-section" id="database-backup-section">
@@ -1902,7 +2213,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                 <?= pi_date($lastSuccessfulBackup['created_at']) ?>
                             </div>
                             <div style="font-size: 12px; color: var(--muted);">
-                                <?= date('h:i:s A', strtotime($lastSuccessfulBackup['created_at'])) ?> (Asia/Manila)
+                                <?= htmlspecialchars(pi_datetime($lastSuccessfulBackup['created_at']), ENT_QUOTES, 'UTF-8') ?>
                             </div>
                         <?php else: ?>
                             <div style="padding: 10px 0; color: var(--muted); font-size: 13px;">
@@ -1926,7 +2237,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                             </span>
                         </div>
                         <div style="font-size: 12.5px; color: #1e293b; line-height: 1.6;">
-                            <div><strong>Schedule:</strong> Every day at <?= date('h:i A', strtotime($backupSettings['schedule_time'] ?? '22:00')) ?> (Asia/Manila)</div>
+                            <div><strong>Schedule:</strong> Every day at <?= date('h:i A', strtotime($backupSettings['schedule_time'] ?? '22:00')) ?> (<?= htmlspecialchars(date_default_timezone_get(), ENT_QUOTES, 'UTF-8') ?>)</div>
                             <div><strong>Backup Retention:</strong> Latest <?= (int)($backupSettings['retention_days'] ?? 30) ?> daily backups</div>
                             <div style="font-size: 11.5px; color: var(--muted); margin-top: 3px;">
                                 <?php if ($lastAutoBackup): ?>
@@ -2019,7 +2330,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                             ?>
                                 <tr>
                                     <td class="col-date">
-                                        <div style="font-weight: 600; color: #0f172a; line-height: 1.25;"><?= date('m-d-Y', $ts) ?></div>
+                                        <div style="font-weight: 600; color: #0f172a; line-height: 1.25;"><?= htmlspecialchars(pi_date(date('Y-m-d', $ts)), ENT_QUOTES, 'UTF-8') ?></div>
                                         <div style="font-size: 11px; color: #64748b; line-height: 1.25;"><?= date('h:i:s A', $ts) ?></div>
                                     </td>
                                     <td class="col-type">
@@ -2042,7 +2353,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                                                     data-id="<?= (int)$b['id'] ?>"
                                                     data-filename="<?= settings_h($b['file_name']) ?>"
                                                     data-type="<?= settings_h($b['backup_type']) ?>"
-                                                    data-date="<?= date('m-d-Y h:i:s A', $ts) ?>"
+                                                    data-date="<?= htmlspecialchars(app_format_date(date('Y-m-d H:i:s', $ts), $pdo, true), ENT_QUOTES, 'UTF-8') ?>"
                                                     data-size="<?= backup_format_size((int)$b['file_size']) ?>"
                                                     data-status="<?= settings_h($b['status']) ?>"
                                                     data-tables="<?= (int)$b['tables_count'] ?>"
@@ -2066,7 +2377,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         <?php endif; ?>
 
         <?php if ($isItSuperAdmin): ?>
-        <section class="settings-page-section" id="section-maintenance">
+        <section class="settings-page-section" id="section-maintenance" <?= $activeTab !== 'maintenance' ? 'hidden' : '' ?>>
             <h2 class="settings-tab-title">IT Maintenance &amp; Recovery Center</h2>
             <p class="settings-small">Technical controls and bounded diagnostics are restricted to the designated IT Super Admin.</p>
             <div class="settings-section">
@@ -2130,6 +2441,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         <form method="post" id="addUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?>" data-action-desc="creating a new user account">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
+            <input type="hidden" name="confirm_user_creation" id="confirmUserCreationInput" value="0">
 
             <div class="modal-body">
                 <div class="form-grid">
@@ -2205,6 +2517,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
         </form>
     </div>
 </div>
+
+<?php if (auth_user_can($pdo, 'User Accounts', 'add')): ?>
+<div class="general-settings-confirm-overlay" id="confirmAddUserModal" role="dialog" aria-modal="true" aria-labelledby="confirmAddUserTitle" aria-describedby="confirmAddUserDescription">
+    <div class="general-settings-confirm-dialog">
+        <h2 id="confirmAddUserTitle">Confirm New User Account</h2>
+        <p id="confirmAddUserDescription">Review these details before creating the account. The temporary password will not be shown.</p>
+        <div class="general-settings-change-list" id="confirmAddUserDetails"></div>
+        <div class="general-settings-confirm-actions">
+            <button type="button" class="btn btn-secondary" id="cancelAddUserConfirmationBtn">Back to Details</button>
+            <button type="button" class="btn btn-primary" id="confirmAddUserCreationBtn">Confirm and Create User</button>
+        </div>
+    </div>
+</div>
+<?php endif; ?>
 
 <!-- Modal: Edit User -->
 <div class="modal" id="editUserModal" role="dialog" aria-modal="true" aria-labelledby="editUserTitle">
@@ -2396,7 +2722,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 
 <!-- Modal: Admin Security PIN Prompt Overlay -->
 <div class="pin-overlay" id="pin-overlay" aria-hidden="true">
-    <div class="pin-dialog" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+    <div class="pin-dialog pin-verification-dialog" role="dialog" aria-modal="true" aria-labelledby="pin-title" aria-describedby="pin-desc">
         <h2 id="pin-title">Admin Security Verification</h2>
         <p id="pin-desc">Please enter your Admin PIN to authorize this account action.</p>
 
@@ -2409,21 +2735,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                 <a href="#admin-pin-section" class="btn btn-primary" onclick="document.getElementById('pin-cancel').click();">Go to Set PIN</a>
             </div>
         <?php else: ?>
-            <label style="display: block; margin-bottom: 8px; font-weight: 500; font-size: 13px; color: var(--text);">
-                Enter 6–12 Digit Admin PIN
-                <div class="password-field-wrapper" style="margin-top: 6px;">
-                    <input id="verification-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12" placeholder="••••••">
-                    <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
-                        <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                            <circle cx="12" cy="12" r="3"></circle>
-                        </svg>
-                        <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
-                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                            <line x1="1" y1="1" x2="23" y2="23"></line>
-                        </svg>
-                    </button>
+            <label style="display: block; margin-bottom: 8px; font-weight: 600; font-size: 13px; color: var(--text);">
+                Enter your 8-digit Admin PIN
+                <div class="pin-digit-row" id="verificationPinDigits" role="group" aria-label="Admin PIN, exactly 8 digits">
+                    <?php for ($pinDigit = 1; $pinDigit <= 8; $pinDigit++): ?>
+                        <input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" minlength="1" maxlength="1" autocomplete="one-time-code" aria-label="Admin PIN digit <?= $pinDigit ?> of 8">
+                    <?php endfor; ?>
                 </div>
+                <input id="verification-pin" type="hidden" value="">
             </label>
             <div class="pin-dialog-actions">
                 <button type="button" class="btn btn-secondary" id="pin-cancel">Cancel</button>
@@ -2460,7 +2779,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                     </div>
 
                     <div class="form-field">
-                        <label for="scheduleTimeInput">Scheduled Backup Time (Asia/Manila) <span style="color: var(--danger);">*</span></label>
+                        <label for="scheduleTimeInput">Scheduled Backup Time (<?= htmlspecialchars(date_default_timezone_get(), ENT_QUOTES, 'UTF-8') ?>) <span style="color: var(--danger);">*</span></label>
                         <input type="time" name="schedule_time" id="scheduleTimeInput" value="<?= settings_h($backupSettings['schedule_time'] ?? '22:00') ?>" required>
                         <small style="color: var(--muted); font-size: 11.5px; margin-top: 3px;">Default: 22:00 (10:00 PM).</small>
                     </div>
@@ -2629,8 +2948,104 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     const pinExists = <?= $pinExists ? 'true' : 'false' ?>;
     const overlay = document.getElementById('pin-overlay');
     const pinInput = document.getElementById('verification-pin');
+    const pinDigitInputs = Array.from(document.querySelectorAll('#verificationPinDigits .pin-digit'));
     const pinDesc = document.getElementById('pin-desc');
     let pendingForm = null;
+
+    const syncAdminPinEntry = () => {
+        if (pinInput) pinInput.value = pinDigitInputs.map((input) => input.value).join('');
+    };
+    const resetAdminPinEntry = () => {
+        pinDigitInputs.forEach((input) => { input.value = ''; });
+        if (pinInput) pinInput.value = '';
+    };
+    const focusAdminPinEntry = () => {
+        const nextInput = pinDigitInputs.find((input) => !input.value) || pinDigitInputs[0];
+        if (nextInput) nextInput.focus();
+    };
+
+    pinDigitInputs.forEach((input, index) => {
+        input.addEventListener('focus', () => input.select());
+        input.addEventListener('input', () => {
+            const digit = input.value.replace(/\D/g, '').slice(-1);
+            input.value = digit;
+            syncAdminPinEntry();
+            if (digit && pinDigitInputs[index + 1]) pinDigitInputs[index + 1].focus();
+        });
+        input.addEventListener('paste', (event) => {
+            const pastedText = event.clipboardData?.getData('text') || '';
+            if (!/^[0-9]{1,8}$/.test(pastedText)) return;
+            const pastedDigits = pastedText;
+            event.preventDefault();
+            resetAdminPinEntry();
+            pastedDigits.split('').forEach((digit, digitIndex) => {
+                if (pinDigitInputs[digitIndex]) pinDigitInputs[digitIndex].value = digit;
+            });
+            syncAdminPinEntry();
+            const nextInput = pinDigitInputs[Math.min(pastedDigits.length, pinDigitInputs.length - 1)];
+            if (nextInput) nextInput.focus();
+        });
+    });
+
+    const userAccountToast = document.getElementById('userAccountToast');
+    if (userAccountToast) window.setTimeout(() => userAccountToast.remove(), 4000);
+
+    const addUserForm = document.getElementById('addUserForm');
+    const confirmAddUserModal = document.getElementById('confirmAddUserModal');
+    const confirmAddUserDetails = document.getElementById('confirmAddUserDetails');
+    const confirmUserCreationInput = document.getElementById('confirmUserCreationInput');
+    const cancelAddUserConfirmationBtn = document.getElementById('cancelAddUserConfirmationBtn');
+    const confirmAddUserCreationBtn = document.getElementById('confirmAddUserCreationBtn');
+
+    if (addUserForm && confirmAddUserModal && confirmUserCreationInput) {
+        const closeAddUserConfirmation = () => {
+            confirmAddUserModal.classList.remove('open');
+            addUserForm.querySelector('[type="submit"]')?.focus();
+        };
+
+        addUserForm.addEventListener('submit', (event) => {
+            if (confirmUserCreationInput.value === '1') return;
+            event.preventDefault();
+
+            if (confirmAddUserDetails) {
+                confirmAddUserDetails.replaceChildren();
+                [
+                    ['Full Name', document.getElementById('addFullName')?.value.trim() || ''],
+                    ['Username', document.getElementById('addUsername')?.value.trim() || ''],
+                    ['Role', document.getElementById('addRoleId')?.selectedOptions[0]?.textContent.trim() || ''],
+                    ['Status', document.getElementById('addStatus')?.value || ''],
+                    ['Temporary Password', 'Set (not displayed)'],
+                ].forEach(([label, value]) => {
+                    const item = document.createElement('div');
+                    item.className = 'general-settings-change';
+                    const heading = document.createElement('strong');
+                    heading.textContent = label;
+                    const detail = document.createElement('div');
+                    detail.textContent = value;
+                    item.append(heading, detail);
+                    confirmAddUserDetails.appendChild(item);
+                });
+            }
+
+            confirmAddUserModal.classList.add('open');
+            confirmAddUserCreationBtn?.focus();
+        });
+
+        cancelAddUserConfirmationBtn?.addEventListener('click', closeAddUserConfirmation);
+        confirmAddUserModal.addEventListener('click', (event) => {
+            if (event.target === confirmAddUserModal) closeAddUserConfirmation();
+        });
+        confirmAddUserCreationBtn?.addEventListener('click', () => {
+            confirmUserCreationInput.value = '1';
+            confirmAddUserModal.classList.remove('open');
+            addUserForm.requestSubmit();
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && confirmAddUserModal.classList.contains('open')) {
+                closeAddUserConfirmation();
+            }
+        });
+    }
 
     const openModal = (modal) => {
         if (!modal) return;
@@ -2756,10 +3171,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             const desc = form.dataset.actionDesc ? `Confirm ${form.dataset.actionDesc} with Admin PIN.` : 'Please enter your Admin PIN to authorize this action.';
             if (pinDesc) pinDesc.textContent = desc;
 
-            if (pinInput) pinInput.value = '';
+            resetAdminPinEntry();
             overlay.classList.add('open');
             overlay.setAttribute('aria-hidden', 'false');
-            if (pinInput) setTimeout(() => pinInput.focus(), 50);
+            if (pinDigitInputs.length > 0) setTimeout(focusAdminPinEntry, 50);
         });
     });
 
@@ -2789,15 +3204,15 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             }
 
             // 2. Validate current PIN presence if PIN already exists
-            if (currentPinInput && !currentPinInput.value.trim()) {
-                alert('Please enter your Current Admin PIN.');
+            if (currentPinInput && !/^[0-9]{8}$/.test(currentPinInput.value)) {
+                alert('Enter your current 8-digit Admin PIN.');
                 currentPinInput.focus();
                 return;
             }
 
-            // 3. Validate new PIN format (6 to 12 numeric digits)
-            if (pinInput && !/^[0-9]{6,12}$/.test(pinInput.value)) {
-                alert('PIN must contain 6 to 12 numeric digits.');
+            // 3. Validate new Admin PIN format (exactly 8 numeric digits)
+            if (pinInput && !/^[0-9]{8}$/.test(pinInput.value)) {
+                alert('Admin PIN must contain exactly 8 numeric digits.');
                 pinInput.focus();
                 return;
             }
@@ -2846,6 +3261,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     if (cancelBtn) {
         cancelBtn.addEventListener('click', () => {
             pendingForm = null;
+            resetAdminPinEntry();
             overlay.classList.remove('open');
             overlay.setAttribute('aria-hidden', 'true');
         });
@@ -2854,8 +3270,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
     const verifyBtn = document.getElementById('pin-verify');
     if (verifyBtn && pinInput) {
         verifyBtn.addEventListener('click', () => {
-            if (!pendingForm || !pinInput.value) {
-                if (pinInput) pinInput.focus();
+            if (!pendingForm || !/^[0-9]{8}$/.test(pinInput.value)) {
+                focusAdminPinEntry();
                 return;
             }
             let hidden = pendingForm.querySelector('[name="admin_pin"]');
@@ -2871,11 +3287,30 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
             pendingForm.submit();
         });
 
-        pinInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                verifyBtn.click();
-            }
+        pinDigitInputs.forEach((input, index) => {
+            input.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    verifyBtn.click();
+                } else if (event.key === 'Backspace') {
+                    event.preventDefault();
+                    if (input.value) {
+                        input.value = '';
+                    } else if (pinDigitInputs[index - 1]) {
+                        pinDigitInputs[index - 1].value = '';
+                        pinDigitInputs[index - 1].focus();
+                    }
+                    syncAdminPinEntry();
+                } else if (event.key === 'ArrowLeft' && pinDigitInputs[index - 1]) {
+                    event.preventDefault();
+                    pinDigitInputs[index - 1].focus();
+                } else if (event.key === 'ArrowRight' && pinDigitInputs[index + 1]) {
+                    event.preventDefault();
+                    pinDigitInputs[index + 1].focus();
+                } else if (/^[0-9]$/.test(event.key) && input.value) {
+                    input.value = '';
+                }
+            });
         });
     }
 
@@ -2928,11 +3363,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
                         overlay.classList.add('open');
                         overlay.setAttribute('aria-hidden', 'false');
                         if (pinInput) {
-                            pinInput.value = '';
-                            setTimeout(() => pinInput.focus(), 80);
+                            resetAdminPinEntry();
+                            setTimeout(focusAdminPinEntry, 80);
                         }
                     }
-                } else if (errorMsg.includes('Enter matching PINs') || errorMsg.includes('Admin Security PIN') || errorMsg.includes('new Admin PIN')) {
+                } else if (errorMsg.includes('Enter matching Admin PINs') || errorMsg.includes('Enter matching PINs') || errorMsg.includes('Admin Security PIN') || errorMsg.includes('new Admin PIN')) {
                     const pinSection = document.getElementById('admin-pin-section');
                     if (pinSection) pinSection.scrollIntoView({ behavior: 'smooth' });
                     const setPinEl = document.getElementById('setPinInput');
@@ -3022,5 +3457,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['profile', 'security', 'users
 })();
 </script>
 <script src="js/settings-tabs.js?v=20261224_05" defer></script>
+<script src="js/general-settings.js?v=<?= filemtime(__DIR__ . '/js/general-settings.js') ?>" defer></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ function gl_h(mixed $value): string
 
 function gl_money(float|string|int $value): string
 {
-    return '₱' . number_format((float)$value, 2);
+    return app_money($value);
 }
 
 function gl_tables_ready(PDO $pdo): bool

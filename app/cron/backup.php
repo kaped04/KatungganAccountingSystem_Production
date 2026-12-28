@@ -19,7 +19,7 @@ if (php_sapi_name() !== 'cli') {
 require_once __DIR__ . '/../database.php';
 require_once __DIR__ . '/../backup.php';
 
-echo "[" . date('Y-m-d H:i:s') . "] Starting Katunggan Accounting automatic database backup...\n";
+echo "[" . date('Y-m-d H:i:s') . "] Starting " . app_general_setting($pdo, 'system_name') . " automatic database backup...\n";
 
 try {
     $result = backup_run_scheduled_cron($pdo);

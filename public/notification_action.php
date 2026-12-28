@@ -20,6 +20,34 @@ if ($redirect === '' || str_starts_with($redirect, '//') || preg_match('/^[a-z]+
 $action = (string)($_POST['action'] ?? $_GET['action'] ?? '');
 $isAjax = isset($_REQUEST['ajax']) || (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest') || (isset($_SERVER['HTTP_ACCEPT']) && str_contains($_SERVER['HTTP_ACCEPT'], 'application/json'));
 
+if ($action === 'refresh') {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+        http_response_code(405);
+        header('Allow: GET');
+        header('Content-Type: application/json; charset=UTF-8');
+        echo json_encode(['success' => false, 'error' => 'Use GET to refresh notifications.']);
+        exit;
+    }
+    $notifications = array_map(static function (array $notification): array {
+        return [
+            'id' => (int)$notification['id'],
+            'title' => (string)$notification['title'],
+            'message' => (string)$notification['message'],
+            'link_url' => (string)($notification['link_url'] ?? 'index.php'),
+            'is_read' => (int)$notification['is_read'],
+            'created_at' => (string)$notification['created_at'],
+        ];
+    }, notifications_get_for_user($pdo, $userRole, $userId, 15));
+    header('Content-Type: application/json; charset=UTF-8');
+    header('Cache-Control: no-store, private');
+    echo json_encode([
+        'success' => true,
+        'unread_count' => notifications_count_unread($pdo, $userRole, $userId),
+        'notifications' => $notifications,
+    ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
 if ($action === 'mark_all_read') {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && !$isAjax) {
         auth_verify_csrf();

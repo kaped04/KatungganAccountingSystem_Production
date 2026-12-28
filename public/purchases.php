@@ -133,7 +133,7 @@ if (isset($_GET['api'])) {
             $lastDate = null;
             foreach ($orders as $order) {
                 $dateTs = strtotime($order['order_date']);
-                $dateLabel = $dateTs ? date('M. j, Y', $dateTs) : (string)$order['order_date'];
+                $dateLabel = $dateTs ? pi_date(date('Y-m-d', $dateTs)) : (string)$order['order_date'];
                 $showDate = ($order['order_date'] !== $lastDate);
                 $lastDate = $order['order_date'];
                 foreach ($order['items'] as $index => $item) {
@@ -143,13 +143,14 @@ if (isset($_GET['api'])) {
                         'po_number' => $order['po_number'],
                         'item_name' => $item['item_name'],
                         'qty_to_buy' => $item['qty_to_buy'],
+                        'unit' => $item['unit'] ?? '',
                     ];
                 }
             }
             echo json_encode([
                 'rows' => $rows,
                 'total_items' => count($rows),
-                'generated_at' => date('M. j, Y g:i A'),
+                'generated_at' => pi_datetime(date('Y-m-d H:i:s')),
                 'period' => $reportFrom === $reportTo ? pi_date($reportFrom) : pi_date($reportFrom) . ' to ' . pi_date($reportTo),
             ], JSON_UNESCAPED_UNICODE);
             exit;
@@ -586,6 +587,33 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $pdo->commit();
             $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lockName]);
             $poNumberLockAcquired = false;
+            $notificationSupplier = trim((string)($supplierName ?? ''));
+            if ($notificationSupplier === '') $notificationSupplier = 'Not specified';
+            $notificationTotal = $hasUnpriced
+                ? pi_money($pricedGrandTotal) . ' priced; some items are unpriced'
+                : pi_money($pricedGrandTotal);
+            try {
+                notifications_create_workflow_event(
+                    $pdo,
+                    'Purchase & Payables',
+                    'view',
+                    ['Admin', 'Manager'],
+                    [],
+                    [(int)$currentUser['id']],
+                    'Purchase Order',
+                    $poNumber,
+                    (string)$currentUser['name'] . ' (' . (string)$currentUser['username'] . ')',
+                    date('Y-m-d H:i:s'),
+                    'Review the new purchase order.',
+                    'purchases.php?view_po=' . $poId,
+                    true,
+                    false,
+                    'Purchase Order Created',
+                    'Supplier: ' . $notificationSupplier . '. Order date: ' . pi_date($orderDate) . '. Total: ' . $notificationTotal . '.'
+                );
+            } catch (Throwable $notificationError) {
+                error_log('Unable to create Purchase Order notifications for ' . $poNumber . ': ' . $notificationError->getMessage());
+            }
             pi_set_flash('success', "Purchase Order {$poNumber} created successfully. It is now Pending and ready for receiving goods.");
             header('Location: purchases.php');
             exit;
@@ -1197,7 +1225,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Purchase &amp; Payables | Katunggan Cove Resort</title>
+    <title><?= app_page_title($pdo, 'Purchase & Payables') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1215,13 +1243,14 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         <?php require __DIR__ . '/../app/header.php'; ?>
         <div class="print-header" style="display: none;">
             <div class="print-brand">
-                <h2>KATUNGGAN COVE RESORT</h2>
+                <h2><?= htmlspecialchars(mb_strtoupper('Katunggan Cove resort', 'UTF-8'), ENT_QUOTES, 'UTF-8') ?></h2>
+                <p><?php $poPrintAddress = trim(app_general_setting($pdo, 'business_address')); ?><?= htmlspecialchars($poPrintAddress !== '' ? $poPrintAddress . ' · ' : '', ENT_QUOTES, 'UTF-8') ?>katunggancoveresort@gmail.com</p>
                 <h1>Purchase Orders Report</h1>
                 <p>Procurement Orders and Fulfillment Status</p>
             </div>
             <div class="print-meta">
-                <div>Date: <strong><?= date('m-d-Y') ?></strong></div>
-                <div>System: <strong>Accounting Management System</strong></div>
+                <div>Date: <strong><?= pi_date(date('Y-m-d')) ?></strong></div>
+                <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
             </div>
         </div>
         <header class="page-header">
@@ -1618,7 +1647,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         </div>
                         <div class="rcv-header-item">
                             <span class="rcv-header-label">Receiving Transaction Date:</span>
-                            <span id="rcvDateDisplay"><?= date('M j, Y g:i A') ?></span>
+                            <span id="rcvDateDisplay"><?= pi_datetime(date('Y-m-d H:i:s')) ?></span>
                         </div>
                         <div class="rcv-header-item rcv-header-receiver">
                             <span class="rcv-header-label">Receiver:</span>
@@ -1636,7 +1665,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                     <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn">+ Add Another Supplier / Receipt</button>
                 </div>
                 <div id="receiptGroupsContainer" class="rcv-groups-container"></div>
-                <div class="rcv-overall-total">Total <strong id="rcvOverallTotal">₱0.00</strong></div>
+                <div class="rcv-overall-total">Total <strong id="rcvOverallTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong></div>
             </div>
 
             <div class="modal-footer">
@@ -1703,7 +1732,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         </div>
 
         <div class="modal-footer">
-            <button type="button" class="btn btn-primary open-receive-modal-btn" id="poDetailsReceiveBtn" hidden>Receive</button>
             <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
         </div>
     </div>

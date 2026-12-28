@@ -20,6 +20,7 @@ $canViewCOA = auth_user_can($pdo, 'Chart of Accounts', 'view');
 $canAddCOA = auth_user_can($pdo, 'Chart of Accounts', 'add');
 $canEditCOA = auth_user_can($pdo, 'Chart of Accounts', 'edit');
 $canExportCOA = auth_user_can($pdo, 'Chart of Accounts', 'export');
+$currencySymbol = app_currency_symbol($pdo);
 
 $canViewReports = auth_user_can($pdo, 'Financial Reports', 'view');
 $canExportReports = auth_user_can($pdo, 'Financial Reports', 'export');
@@ -449,13 +450,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'gl_csv') {
     header('Content-Disposition: attachment; filename="Katunggan_General_Ledger_' . $datePart . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
-    fputcsv($out, ['Entry Number','Date','Description','Source','Source Reference','Status','Account Code','Account Name','Line Description','Debit','Credit']);
+    fputcsv($out, ['Business', app_general_setting($pdo, 'business_name')]);
+    fputcsv($out, ['Currency', app_general_setting($pdo, 'currency_code') . ' (' . app_currency_symbol($pdo) . ')']);
+    fputcsv($out, ['Entry Number','Date','Description','Source','Source Reference','Status','Account Code','Account Name','Line Description','Debit (' . app_currency_symbol($pdo) . ')','Credit (' . app_currency_symbol($pdo) . ')']);
     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
         $debit = (float)$row['debit_amount'];
         $credit = (float)$row['credit_amount'];
         fputcsv($out, [
             $row['entry_number'],
-            $row['entry_date'],
+            pi_date($row['entry_date']),
             $row['description'],
             $row['source_module'],
             $row['source_reference'],
@@ -608,6 +611,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'coa_csv') {
     header('Content-Disposition: attachment; filename="Katunggan_Chart_of_Accounts_' . $today . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
+    fputcsv($out, ['Business', app_general_setting($pdo, 'business_name')]);
+    fputcsv($out, ['Currency', app_general_setting($pdo, 'currency_code') . ' (' . app_currency_symbol($pdo) . ')']);
     fputcsv($out, ['Code', 'Account', 'Type', 'Report Group', 'Normal Balance', 'Parent Account', 'Status']);
     while ($row = $q->fetch(PDO::FETCH_ASSOC)) fputcsv($out, [$row['account_code'],$row['account_name'],$row['account_type'],$row['report_group'],$row['normal_balance'],$row['parent_name'],$row['is_active']?'Active':'Inactive']);
     fclose($out);
@@ -708,36 +713,38 @@ if ($financialReportRangeError !== '') {
     $reportPeriodLabel = 'All Dates';
 }
 
+$reportDateRangeSql = static function (string $column) use ($fromFR, $toFR): string {
+    if ($fromFR !== '' && $toFR !== '') {
+        return "{$column} >= ? AND {$column} < DATE_ADD(?, INTERVAL 1 DAY)";
+    }
+    return "{$column} IS NOT NULL";
+};
+$reportDateRangeParams = $fromFR !== '' && $toFR !== '' ? [$fromFR, $toFR] : [];
+
 $activity = $pdo->prepare("SELECT COUNT(DISTINCT je.id) entry_count,COALESCE(SUM(l.debit_amount),0) debit_total,COALESCE(SUM(l.credit_amount),0) credit_total
     FROM journal_entries je JOIN journal_entry_lines l ON l.journal_entry_id=je.id
-    WHERE je.status='Posted' AND je.entry_date BETWEEN ? AND ?");
-$activity->execute([$fromFR, $toFR]);
+    WHERE je.status='Posted' AND {$reportDateRangeSql('je.entry_date')}");
+$activity->execute($reportDateRangeParams);
 $activityStats = $activity->fetch(PDO::FETCH_ASSOC) ?: ['entry_count' => 0, 'debit_total' => 0, 'credit_total' => 0];
 
 $balancesQuery = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance,
     COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.debit_amount ELSE 0 END),0) debit,
     COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN l.credit_amount ELSE 0 END),0) credit
     FROM chart_of_accounts c LEFT JOIN journal_entry_lines l ON l.account_id=c.id
-    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND je.entry_date BETWEEN ? AND ?
+    LEFT JOIN journal_entries je ON je.id=l.journal_entry_id AND je.status='Posted' AND {$reportDateRangeSql('je.entry_date')}
     WHERE c.report_group IN ('Revenue','COS','OPEX')
     GROUP BY c.id ORDER BY c.account_code");
-$balancesQuery->execute([$fromFR, $toFR]);
+$balancesQuery->execute($reportDateRangeParams);
 $balances = $balancesQuery->fetchAll(PDO::FETCH_ASSOC);
 
 // Supplement posted P&L balances from saved operational sources without invoking posting logic.
 $provisionalSourceTotalsByCode = [];
 $provisionalSourceCount = 0;
 $sourceReportIssueCount = 0;
-$collectionCategorySql = "CASE COALESCE(cri.category, c.revenue_category)
-    WHEN 'Pool Towel' THEN 'Pool F&B'
-    WHEN 'Corkage' THEN 'Beverage'
-    WHEN 'Rental Pool Bar' THEN 'Pool F&B'
-    WHEN 'Pool + Lunch Package' THEN 'Entrance'
-    ELSE COALESCE(cri.category, c.revenue_category)
-END";
+$collectionCategorySql = "TRIM(COALESCE(NULLIF(cri.category, ''), c.revenue_category))";
 $collectionSourcesQuery = $pdo->prepare("SELECT
         c.id,c.amount AS source_amount,c.room_transaction_type,
-        cri.id AS revenue_item_id,COALESCE(cri.category,c.revenue_category) AS source_category,
+        cri.id AS revenue_item_id,TRIM(COALESCE(NULLIF(cri.category, ''),c.revenue_category)) AS source_category,
         COALESCE(cri.amount,c.amount) AS line_amount,
         m.id AS mapping_id,coa.account_code,coa.account_type,coa.report_group
     FROM collections c
@@ -749,7 +756,7 @@ $collectionSourcesQuery = $pdo->prepare("SELECT
         AND m.is_active=1
     LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
     WHERE c.status='Posted'
-        AND c.transaction_date BETWEEN ? AND ?
+        AND {$reportDateRangeSql('c.transaction_date')}
         AND NOT EXISTS (
             SELECT 1 FROM journal_entries je
             WHERE je.source_table='collections'
@@ -757,7 +764,7 @@ $collectionSourcesQuery = $pdo->prepare("SELECT
                 AND je.status='Posted'
         )
     ORDER BY c.id,cri.id");
-$collectionSourcesQuery->execute([$fromFR, $toFR]);
+$collectionSourcesQuery->execute($reportDateRangeParams);
 $processCollectionSource = static function (array $source) use (&$provisionalSourceTotalsByCode, &$provisionalSourceCount, &$sourceReportIssueCount): void {
     $sourceAmount = round((float)$source['amount'], 2);
     $detailAmount = 0.0;
@@ -850,7 +857,7 @@ $expenseSourcesQuery = $pdo->prepare("SELECT
         AND m.is_active=1
     LEFT JOIN chart_of_accounts coa ON coa.id=m.account_id AND coa.is_active=1
     WHERE e.status='Recorded'
-        AND e.expense_date BETWEEN ? AND ?
+        AND {$reportDateRangeSql('e.expense_date')}
         AND NOT EXISTS (
             SELECT 1 FROM journal_entries je
             WHERE je.source_table='expenses'
@@ -858,7 +865,7 @@ $expenseSourcesQuery = $pdo->prepare("SELECT
                 AND je.status='Posted'
         )
     ORDER BY e.id");
-$expenseSourcesQuery->execute([$fromFR, $toFR]);
+$expenseSourcesQuery->execute($reportDateRangeParams);
 while ($source = $expenseSourcesQuery->fetch(PDO::FETCH_ASSOC)) {
     $amount = round((float)$source['amount'], 2);
     if ($amount <= 0
@@ -895,75 +902,80 @@ unset($sum);
 // 1. REVENUE
 // Show operational collection categories from the same saved source rows used by
 // the dashboard, then reconcile the category rows to posted/provisional GL totals.
-$revenueCategoryBaseSql = "CASE WHEN cri.id IS NULL THEN TRIM(c.revenue_category) ELSE TRIM(cri.category) END";
-$revenueCategoryDisplaySql = "CASE
-    WHEN {$revenueCategoryBaseSql} = 'Others'
-         AND COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')) IS NOT NULL
-    THEN CONCAT('Others: ', COALESCE(NULLIF(TRIM(cri.other_description), ''), NULLIF(TRIM(c.other_revenue_description), '')))
-    ELSE {$revenueCategoryBaseSql}
-END";
+$revenueCategoryBaseSql = "TRIM(COALESCE(NULLIF(cri.category, ''), c.revenue_category))";
 $revenueCategoryAmountSql = 'CASE WHEN cri.id IS NULL THEN c.amount ELSE cri.amount END';
 $revenueCategoryRowsQuery = $pdo->prepare("SELECT
-        {$revenueCategoryDisplaySql} AS category,
+        {$revenueCategoryBaseSql} AS category,
         COALESCE(SUM({$revenueCategoryAmountSql}), 0) AS value
     FROM collections c
     LEFT JOIN collection_revenue_items cri ON cri.collection_id = c.id
     WHERE c.status = 'Posted'
-        AND c.transaction_date BETWEEN ? AND ?
+        AND {$reportDateRangeSql('c.transaction_date')}
         AND LOWER(TRIM({$revenueCategoryBaseSql})) <> 'guest deposit'
         AND NOT (LOWER(TRIM({$revenueCategoryBaseSql})) = 'room' AND LOWER(TRIM(COALESCE(c.room_transaction_type, ''))) = 'guest deposit')
-    GROUP BY {$revenueCategoryDisplaySql}
+    GROUP BY {$revenueCategoryBaseSql}
     ORDER BY category");
-$revenueCategoryRowsQuery->execute([$fromFR, $toFR]);
+$revenueCategoryRowsQuery->execute($reportDateRangeParams);
 $revenueSourceTotals = [];
 $revenueSourceTotal = 0.0;
-foreach ($revenueCategoryRowsQuery->fetchAll(PDO::FETCH_ASSOC) as $sourceCategoryRow) {
-    $category = trim((string)$sourceCategoryRow['category']);
-    if ($category === '') continue;
-    $value = round((float)$sourceCategoryRow['value'], 2);
-    $revenueSourceTotals[$category] = $value;
-    $revenueSourceTotal += $value;
-}
-$revenueSourceTotal = round($revenueSourceTotal, 2);
-
 $revenueAccountByCategory = [];
+$revenueCategoryLabels = [];
+$normalizeRevenueCategoryKey = static function (string $category): string {
+    $category = trim($category);
+    if (class_exists('Normalizer')) {
+        $decomposedCategory = Normalizer::normalize($category, Normalizer::FORM_D);
+        if (is_string($decomposedCategory)) {
+            $withoutDiacritics = preg_replace('/\p{Mn}+/u', '', $decomposedCategory);
+            if (is_string($withoutDiacritics)) $category = $withoutDiacritics;
+        }
+    } elseif (function_exists('iconv')) {
+        $asciiCategory = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $category);
+        if ($asciiCategory !== false) $category = str_replace(["'", '`', '^', '~', '"'], '', $asciiCategory);
+    }
+    return function_exists('mb_strtolower') ? mb_strtolower($category, 'UTF-8') : strtolower($category);
+};
 $revenueMappings = $pdo->query("SELECT m.transaction_category, coa.account_code
     FROM accounting_category_mappings m
     JOIN chart_of_accounts coa ON coa.id = m.account_id AND coa.is_active = 1
-    WHERE m.module_name = 'Collections' AND m.account_role = 'REVENUE' AND m.is_active = 1")->fetchAll(PDO::FETCH_ASSOC);
+    WHERE m.module_name = 'Collections' AND m.account_role = 'REVENUE' AND m.is_active = 1
+    ORDER BY m.transaction_category")->fetchAll(PDO::FETCH_ASSOC);
 foreach ($revenueMappings as $mapping) {
-    $revenueAccountByCategory[trim((string)$mapping['transaction_category'])] = (string)$mapping['account_code'];
+    $category = trim((string)$mapping['transaction_category']);
+    if ($category === '') continue;
+    $categoryKey = $normalizeRevenueCategoryKey($category);
+    $revenueCategoryLabels[$categoryKey] ??= $category;
+    $revenueAccountByCategory[$categoryKey] = (string)$mapping['account_code'];
 }
-$specialRevenueMappingCategories = [
-    'Pool Towel' => 'Pool F&B',
-    'Corkage' => 'Beverage',
-    'Rental Pool Bar' => 'Pool F&B',
-    'Pool + Lunch Package' => 'Entrance',
-];
-$standardRevenueCategories = ['Food', 'Beverage', 'Room Service', 'Pool F&B', 'Souvenir', 'Room', 'Cafe', 'Entrance', 'Transpo', 'Tour', 'Event', 'Others'];
-$revenueRows = [];
-$includedRevenueCategories = [];
-foreach ($standardRevenueCategories as $category) {
-    $mappingCategory = $specialRevenueMappingCategories[$category] ?? $category;
-    $revenueRows[] = [
-        'code' => $revenueAccountByCategory[$mappingCategory] ?? '',
+foreach ($revenueCategoryRowsQuery->fetchAll(PDO::FETCH_ASSOC) as $sourceCategoryRow) {
+    $sourceCategory = trim((string)$sourceCategoryRow['category']);
+    if ($sourceCategory === '') continue;
+    $categoryKey = $normalizeRevenueCategoryKey($sourceCategory);
+    $category = $revenueCategoryLabels[$categoryKey] ?? $sourceCategory;
+    $revenueCategoryLabels[$categoryKey] = $category;
+    $revenueSourceTotals[$category] = round(($revenueSourceTotals[$category] ?? 0.0) + (float)$sourceCategoryRow['value'], 2);
+}
+$revenueSourceTotal = round(array_sum($revenueSourceTotals), 2);
+
+$revenueRowsByKey = [];
+foreach ($revenueCategoryLabels as $categoryKey => $category) {
+    $revenueRowsByKey[$categoryKey] = [
+        'code' => $revenueAccountByCategory[$categoryKey] ?? '',
         'name' => $category,
         'remark' => '',
-        'value' => (float)($revenueSourceTotals[$category] ?? 0.0),
+        'value' => 0.0,
     ];
-    $includedRevenueCategories[$category] = true;
 }
 foreach ($revenueSourceTotals as $category => $value) {
-    if (isset($includedRevenueCategories[$category])) continue;
-    $mappingCategory = $specialRevenueMappingCategories[$category] ?? $category;
-    $baseCategory = str_starts_with($category, 'Others: ') ? 'Others' : $mappingCategory;
-    $revenueRows[] = [
-        'code' => $revenueAccountByCategory[$baseCategory] ?? ($revenueAccountByCategory[$mappingCategory] ?? ''),
+    $categoryKey = $normalizeRevenueCategoryKey($category);
+    $revenueRowsByKey[$categoryKey] ??= [
+        'code' => $revenueAccountByCategory[$categoryKey] ?? '',
         'name' => $category,
         'remark' => '',
-        'value' => (float)$value,
+        'value' => 0.0,
     ];
+    $revenueRowsByKey[$categoryKey]['value'] = (float)$value;
 }
+$revenueRows = array_values($revenueRowsByKey);
 $totalRevenue = (float)$rawTotals['Revenue'];
 $unallocatedRevenue = round($totalRevenue - $revenueSourceTotal, 2);
 if (abs($unallocatedRevenue) >= 0.005) {
@@ -1053,11 +1065,14 @@ foreach ($sections['OPEX'] as $account) {
 $totalOtherOpex = round($totalOtherOpex, 2);
 
 $totalOPEX = round($totalPayroll + $totalUtilities + $totalOtherOpex, 2);
+$totalExpenses = round($totalCOS + $totalOPEX, 2);
+$grossProfit = round($totalRevenue - $totalCOS, 2);
+$netIncome = round($grossProfit - $totalOPEX, 2);
 
 $draftsQuery = $pdo->prepare("SELECT
-    (SELECT COUNT(*) FROM collections c WHERE c.status='Posted' AND c.transaction_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='collections' AND je.source_id=c.id AND je.status='Posted'))+
-    (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND e.expense_date BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
-$draftsQuery->execute([$fromFR, $toFR, $fromFR, $toFR]);
+    (SELECT COUNT(*) FROM collections c WHERE c.status='Posted' AND {$reportDateRangeSql('c.transaction_date')} AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='collections' AND je.source_id=c.id AND je.status='Posted'))+
+    (SELECT COUNT(*) FROM expenses e WHERE e.status='Recorded' AND {$reportDateRangeSql('e.expense_date')} AND NOT EXISTS(SELECT 1 FROM journal_entries je WHERE je.source_table='expenses' AND je.source_id=e.id AND je.status='Posted'))");
+$draftsQuery->execute(array_merge($reportDateRangeParams, $reportDateRangeParams));
 $unpostedCount = (int)$draftsQuery->fetchColumn();
 $trialBalanceQuery = $pdo->prepare("
     SELECT c.id,c.account_code,c.account_name,c.account_type,c.normal_balance,
@@ -1213,16 +1228,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         header('Content-Disposition: attachment; filename="Katunggan_' . $reportTitles[$reportType] . '_' . $reportFilePeriod . '.csv"');
         $out = fopen('php://output', 'w');
         fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
+        fputcsv($out, ['Business', app_general_setting($pdo, 'business_name')]);
+        fputcsv($out, ['Currency', app_general_setting($pdo, 'currency_code') . ' (' . app_currency_symbol($pdo) . ')']);
         if ($reportType === 'trial_balance') {
-            fputcsv($out, ['Trial Balance as of ' . $toFR]);
-            fputcsv($out, ['Account Code', 'Account Name', 'Account Type', 'Debit Balance', 'Credit Balance']);
+            fputcsv($out, ['Trial Balance as of ' . pi_date($toFR)]);
+            fputcsv($out, ['Account Code', 'Account Name', 'Account Type', 'Debit Balance (' . app_currency_symbol($pdo) . ')', 'Credit Balance (' . app_currency_symbol($pdo) . ')']);
             foreach ($trialBalanceRows as $row) {
                 fputcsv($out, [$row['account_code'], $row['account_name'], $row['account_type'], number_format($row['debit_balance'], 2, '.', ''), number_format($row['credit_balance'], 2, '.', '')]);
             }
             fputcsv($out, ['TOTAL', '', '', number_format($trialBalanceDebit, 2, '.', ''), number_format($trialBalanceCredit, 2, '.', '')]);
         } elseif ($reportType === 'balance_sheet') {
-            fputcsv($out, ['Balance Sheet as of ' . $toFR]);
-            fputcsv($out, ['Section', 'Account Code', 'Account Name', 'Balance']);
+            fputcsv($out, ['Balance Sheet as of ' . pi_date($toFR)]);
+            fputcsv($out, ['Section', 'Account Code', 'Account Name', 'Balance (' . app_currency_symbol($pdo) . ')']);
             foreach (['Asset' => 'Assets', 'Liability' => 'Liabilities', 'Equity' => 'Equity'] as $type => $label) {
                 fputcsv($out, [$label]);
                 foreach ($balanceSheetRows[$type] as $row) {
@@ -1235,8 +1252,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             }
             fputcsv($out, ['Balance check (Assets - Liabilities - Equity)', '', '', number_format($balanceSheetDifference, 2, '.', '')]);
         } else {
-            fputcsv($out, ['Cash Flow Statement', $fromFR . ' to ' . $toFR]);
-            fputcsv($out, ['Line Item', 'Amount']);
+            fputcsv($out, ['Cash Flow Statement', pi_date($fromFR) . ' to ' . pi_date($toFR)]);
+            fputcsv($out, ['Line Item', 'Amount (' . app_currency_symbol($pdo) . ')']);
             fputcsv($out, ['Operating cash inflows', number_format($cashflowOperatingIn, 2, '.', '')]);
             fputcsv($out, ['Operating cash outflows', number_format($cashflowOperatingOut, 2, '.', '')]);
             fputcsv($out, ['Net operating cash flow', number_format($cashflowOperatingIn - $cashflowOperatingOut, 2, '.', '')]);
@@ -1245,8 +1262,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             fputcsv($out, ['Opening cash and cash equivalents', number_format($cashflowOpening, 2, '.', '')]);
             fputcsv($out, ['Closing cash and cash equivalents', number_format($cashflowClosing, 2, '.', '')]);
             fputcsv($out, []);
-            fputcsv($out, ['Cash and cash equivalents by account as of ' . $toFR]);
-            fputcsv($out, ['Account Code', 'Account Name', 'Balance']);
+            fputcsv($out, ['Cash and cash equivalents by account as of ' . pi_date($toFR)]);
+            fputcsv($out, ['Account Code', 'Account Name', 'Balance (' . app_currency_symbol($pdo) . ')']);
             foreach ($cashAccountBalances as $cashAccount) {
                 fputcsv($out, [$cashAccount['account_code'], $cashAccount['account_name'], number_format((float)$cashAccount['balance'], 2, '.', '')]);
             }
@@ -1259,7 +1276,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     header('Content-Disposition: attachment; filename="Katunggan_Profit_and_Loss_' . $reportFilePeriod . '.csv"');
     $out = fopen('php://output', 'w');
     fprintf($out, chr(0xEF).chr(0xBB).chr(0xBF));
-    fputcsv($out, ['Katunggan Cove Resort - Statement of Profit & Loss']);
+    fputcsv($out, [app_general_setting($pdo, 'business_name') . ' - Statement of Profit & Loss']);
+    fputcsv($out, ['Currency', app_general_setting($pdo, 'currency_code') . ' (' . app_currency_symbol($pdo) . ')']);
     fputcsv($out, ['Reporting Period', $reportPeriodLabel]);
     fputcsv($out, ['Generated', $generatedAt]);
     fputcsv($out, []);
@@ -1305,6 +1323,9 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     }
     fputcsv($out, ['TOTAL OTHER OPERATING EXPENSES', number_format($totalOtherOpex, 2, '.', '')]);
     fputcsv($out, ['TOTAL OPERATING EXPENSES', number_format($totalOPEX, 2, '.', '')]);
+    fputcsv($out, ['TOTAL EXPENSES', number_format($totalExpenses, 2, '.', '')]);
+    fputcsv($out, ['GROSS PROFIT', number_format($grossProfit, 2, '.', '')]);
+    fputcsv($out, ['NET INCOME', number_format($netIncome, 2, '.', '')]);
     fputcsv($out, []);
 
     fclose($out);
@@ -1316,7 +1337,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Accounting &amp; Financial Ledger | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Accounting & Financial Ledger') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css?v=20261223_01">
@@ -1330,10 +1351,11 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <?php require __DIR__ . '/../app/header.php'; ?>
 
         <div class="accounting-print-header">
-            <h2>KATUNGGAN COVE RESORT</h2>
+            <h2><?= gl_h(mb_strtoupper(app_general_setting($pdo, 'business_name'), 'UTF-8')) ?></h2>
+            <?php if (($businessContactLine = app_business_contact_line($pdo)) !== ''): ?><div class="print-contact"><?= $businessContactLine ?></div><?php endif; ?>
             <h3><?= $currentTab === 'chart-of-accounts' ? 'CHART OF ACCOUNTS CATALOG' : ($currentTab === 'financial-reports' ? gl_h(strtoupper($reportTitle)) : 'GENERAL LEDGER AUDIT REPORT') ?></h3>
             <div class="print-meta">
-                <span>Date: <strong><?= date('m-d-Y') ?></strong></span>
+                <span>Date: <strong><?= gl_h(app_format_date(date('Y-m-d'), $pdo)) ?></strong></span>
                 <?php if ($currentTab === 'financial-reports'): ?>
                     <span>Reporting Period: <strong><?= gl_h($reportPeriodLabel) ?></strong></span>
                 <?php else: ?>
@@ -1752,9 +1774,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <h2 class="panel-title">Accounts List</h2>
                         <p class="panel-subtitle">Accounts referenced in posted entries or active mappings have their core attributes locked for audit safety.</p>
                     </div>
-                    <?php if ($canAddCOA): ?>
-                        <button type="button" class="btn btn-primary" onclick="document.getElementById('openAddAccountBtn').click();">+ Add Account</button>
-                    <?php endif; ?>
                 </div>
 
                 <section class="accounting-filter">
@@ -1792,7 +1811,6 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             </select>
                         </label>
                         <div class="accounting-filter-actions">
-                            <button class="btn btn-primary" type="submit">Apply filters</button>
                             <a href="general_ledger.php?tab=chart-of-accounts" class="btn btn-clear-filters">Clear filters</a>
                             <div class="accounting-export-slot" id="accountingExportSlot-chart-of-accounts"></div>
                         </div>
@@ -1808,7 +1826,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         foreach ($coaTabs as $coaTabValue => $coaTabLabel):
                             $tabParams = $coaTabParams;
                             $tabParams['coa_type'] = $coaTabValue;
-                            $tabUrl = 'general_ledger.php?' . http_build_query($tabParams) . '#coa-table-section';
+                            $tabUrl = 'general_ledger.php?' . http_build_query($tabParams);
                             $tabCount = $coaTabCounts[$coaTabValue] ?? 0;
                     ?>
                         <a href="<?= gl_h($tabUrl) ?>" class="coa-account-type-tab <?= $typeCOA === $coaTabValue ? 'active' : '' ?>" role="tab" aria-selected="<?= $typeCOA === $coaTabValue ? 'true' : 'false' ?>">
@@ -2103,6 +2121,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <span>TOTAL OPERATING EXPENSES</span>
                             <span class="numeric"><?= gl_money($totalOPEX) ?></span>
                         </div>
+                        <div class="report-line total">
+                            <span>TOTAL EXPENSES</span>
+                            <span class="numeric"><?= gl_money($totalExpenses) ?></span>
+                        </div>
+                        <div class="report-line total">
+                            <span>GROSS PROFIT</span>
+                            <span class="numeric"><?= gl_money($grossProfit) ?></span>
+                        </div>
+                        <div class="report-line total">
+                            <span>NET INCOME</span>
+                            <span class="numeric"><?= gl_money($netIncome) ?></span>
+                        </div>
                     </div>
                 </div>
 
@@ -2112,7 +2142,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <thead>
                             <tr>
                                 <th>Line Item</th>
-                                <th style="width: 150px;">Amount (₱)</th>
+                                <th style="width: 150px;">Amount (<?= gl_h($currencySymbol) ?>)</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -2192,6 +2222,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <tr class="excel-total-row">
                                 <td><strong>TOTAL OPERATING EXPENSES</strong></td>
                                 <td class="numeric"><strong><?= gl_money($totalOPEX) ?></strong></td>
+                            </tr>
+                            <tr class="excel-total-row">
+                                <td><strong>TOTAL EXPENSES</strong></td>
+                                <td class="numeric"><strong><?= gl_money($totalExpenses) ?></strong></td>
+                            </tr>
+                            <tr class="excel-total-row">
+                                <td><strong>GROSS PROFIT</strong></td>
+                                <td class="numeric"><strong><?= gl_money($grossProfit) ?></strong></td>
+                            </tr>
+                            <tr class="excel-total-row">
+                                <td><strong>NET INCOME</strong></td>
+                                <td class="numeric"><strong><?= gl_money($netIncome) ?></strong></td>
                             </tr>
                         </tbody>
                     </table>
@@ -2365,8 +2407,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <tfoot>
                         <tr class="journal-totals-row">
                             <th colspan="2">Total:</th>
-                            <th class="numeric journal-col-debit" id="modalTotalDebit">₱0.00</th>
-                            <th class="numeric journal-col-credit" id="modalTotalCredit">₱0.00</th>
+                            <th class="numeric journal-col-debit" id="modalTotalDebit"><?= gl_h($currencySymbol) ?>0.00</th>
+                            <th class="numeric journal-col-credit" id="modalTotalCredit"><?= gl_h($currencySymbol) ?>0.00</th>
                         </tr>
                     </tfoot>
                 </table>
@@ -2413,7 +2455,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <label>Reference Number
                         <input type="text" value="Generated automatically" readonly>
                     </label>
-                    <label><span class="manual-amount-label">Amount Returned (₱)</span>
+                    <label><span class="manual-amount-label">Amount Returned (<?= gl_h($currencySymbol) ?>)</span>
                         <input type="number" name="amount" min="0.01" step="0.01" required>
                     </label>
                     <label class="manual-account-field">Corresponding Debit Account
@@ -2702,7 +2744,7 @@ window.accountingReportConfig = {
         periodText: <?= json_encode($from !== '' ? pi_date($from) . ' — ' . pi_date($to) : 'All dates') ?>
     },
     coa: {
-        asOf: <?= json_encode(date('m-d-Y')) ?>
+        asOf: <?= json_encode(app_format_date(date('Y-m-d'), $pdo)) ?>
     },
     permissions: {
         exportGl: <?= json_encode((bool)$canExportGL) ?>,
@@ -2735,7 +2777,56 @@ window.accountingReportConfig = {
     const printActiveTab = document.getElementById('printActiveTab');
     const reportFilterForm = document.getElementById('frReportFilters');
     const glFilterForm = document.getElementById('glFilters');
+    const coaFilterForm = document.querySelector('.coa-filter-form');
     let selectedTab = <?= json_encode($currentTab) ?>;
+
+    // Switch account types with the existing server-side filters and replace only
+    // the COA results. Keeping the request in the background prevents anchor jumps.
+    const coaPanel = document.getElementById('pane-chart-of-accounts');
+    async function loadCoaType(url, addHistory = true) {
+        if (!coaPanel) return;
+        const currentTabs = coaPanel.querySelector('.coa-account-type-tabs');
+        const currentTable = coaPanel.querySelector('.table-wrap');
+        const currentPagination = coaPanel.querySelector('[data-pagination-bar]');
+        try {
+            const response = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+            if (!response.ok) throw new Error('Could not load accounts.');
+            const html = await response.text();
+            const nextDocument = new DOMParser().parseFromString(html, 'text/html');
+            const nextPanel = nextDocument.getElementById('pane-chart-of-accounts');
+            const nextTabs = nextPanel?.querySelector('.coa-account-type-tabs');
+            const nextTable = nextPanel?.querySelector('.table-wrap');
+            const nextPagination = nextPanel?.querySelector('[data-pagination-bar]');
+            if (!nextTabs || !nextTable) throw new Error('Account list was not found.');
+            currentTabs?.replaceWith(nextTabs);
+            currentTable?.replaceWith(nextTable);
+            if (currentPagination && nextPagination) currentPagination.replaceWith(nextPagination);
+            else if (nextPagination && currentTable) currentTable.insertAdjacentElement('afterend', nextPagination);
+            else currentPagination?.remove();
+            const params = new URL(url, window.location.href).searchParams;
+            const typeSelect = coaFilterForm?.querySelector('[name="coa_type"]');
+            if (typeSelect) typeSelect.value = params.get('coa_type') || '';
+            if (addHistory) history.pushState({ coaType: params.get('coa_type') || '' }, '', url);
+        } catch (error) {
+            window.location.assign(url);
+        }
+    }
+    coaPanel?.addEventListener('click', (event) => {
+        const link = event.target.closest('.coa-account-type-tab');
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        loadCoaType(link.href);
+    });
+    window.addEventListener('popstate', () => {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('tab') === 'chart-of-accounts') loadCoaType(url.href, false);
+    });
+
+    if (coaFilterForm) {
+        coaFilterForm.querySelectorAll('select').forEach((select) => {
+            select.addEventListener('change', () => coaFilterForm.requestSubmit());
+        });
+    }
 
     function placeAccountingExportMenu(targetTab) {
         const slot = document.getElementById('accountingExportSlot-' + targetTab);
@@ -2957,8 +3048,8 @@ window.accountingReportConfig = {
         document.getElementById('modalEntryStatus').innerHTML = '<span class="status-pill ' + (btn.dataset.entryStatus === 'Posted' ? 'status-posted' : 'status-draft') + '">' + escapeHtml(btn.dataset.entryStatus || '—') + '</span>';
         document.getElementById('modalEntryDesc').textContent = btn.dataset.entryDesc || '—';
         document.getElementById('modalEntrySource').textContent = btn.dataset.entrySource || '—';
-        document.getElementById('modalTotalDebit').textContent = btn.dataset.entryDebit || '₱0.00';
-        document.getElementById('modalTotalCredit').textContent = btn.dataset.entryCredit || '₱0.00';
+        document.getElementById('modalTotalDebit').textContent = btn.dataset.entryDebit || window.KatungganSettings.formatCurrency(0);
+        document.getElementById('modalTotalCredit').textContent = btn.dataset.entryCredit || window.KatungganSettings.formatCurrency(0);
 
         const tbody = document.getElementById('modalLinesBody');
         tbody.innerHTML = '';
@@ -2970,8 +3061,8 @@ window.accountingReportConfig = {
                 const tr = document.createElement('tr');
                 const debitNum = Number(l.debit || 0);
                 const creditNum = Number(l.credit || 0);
-                const dFmt = debitNum > 0 ? ('₱' + debitNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : '<span class="text-muted" style="color: #94a3b8;">—</span>';
-                const cFmt = creditNum > 0 ? ('₱' + creditNum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) : '<span class="text-muted" style="color: #94a3b8;">—</span>';
+                const dFmt = debitNum > 0 ? window.KatungganSettings.formatCurrency(debitNum) : '<span class="text-muted" style="color: #94a3b8;">—</span>';
+                const cFmt = creditNum > 0 ? window.KatungganSettings.formatCurrency(creditNum) : '<span class="text-muted" style="color: #94a3b8;">—</span>';
                 const dClass = debitNum > 0 ? 'journal-amount-debit' : '';
                 const cClass = creditNum > 0 ? 'journal-amount-credit' : '';
 
@@ -3035,7 +3126,7 @@ window.accountingReportConfig = {
         document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', bankTransfer);
         document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !bankTransfer);
         const amountLabel = document.querySelector('.manual-amount-label');
-        if (amountLabel) amountLabel.textContent = bankTransfer ? 'Amount (₱)' : 'Amount Returned (₱)';
+        if (amountLabel) amountLabel.textContent = bankTransfer ? `Amount (${window.KatungganSettings.currencySymbol})` : `Amount Returned (${window.KatungganSettings.currencySymbol})`;
         if (manualEntrySubmit) {
             manualEntrySubmit.textContent = bankTransfer
                 ? (<?= $canPostGL ? 'true' : 'false' ?> ? 'Save & Post' : 'Save as Draft')
@@ -3262,7 +3353,7 @@ window.accountingReportConfig = {
             return {
                 title: 'CHART OF ACCOUNTS CATALOG',
                 subtitle: 'Resort Account Code Classifications & Normal Balances',
-                period: 'As of ' + (coaCfg.asOf || new Date().toLocaleDateString('en-US', { year: 'numeric', month: '2-digit', day: '2-digit' }).replaceAll('/', '-')),
+                period: 'As of ' + (coaCfg.asOf || window.KatungganSettings.formatDate(new Date().toISOString())),
                 filename: `Katunggan_Chart_of_Accounts_${new Date().toISOString().slice(0,10)}.pdf`,
                 orientation: 'landscape',
                 summaryItems: [
@@ -3299,8 +3390,8 @@ window.accountingReportConfig = {
                 tfoot.innerHTML = `
                     <tr class="excel-total-row">
                         <td colspan="5"><strong>TOTAL GENERAL LEDGER JOURNAL BALANCES (${rows.length} entries)</strong></td>
-                        <td class="numeric"><strong>₱${totalDebit.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
-                        <td class="numeric"><strong>₱${totalCredit.toLocaleString('en-PH', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</strong></td>
+                        <td class="numeric"><strong>${window.KatungganSettings.formatCurrency(totalDebit)}</strong></td>
+                        <td class="numeric"><strong>${window.KatungganSettings.formatCurrency(totalCredit)}</strong></td>
                     </tr>
                 `;
                 glClone.appendChild(tfoot);

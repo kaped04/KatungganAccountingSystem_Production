@@ -100,8 +100,8 @@ try {
     $pdo->beginTransaction();
     $insertUser = $pdo->prepare("
         INSERT INTO app_users
-            (full_name, username, password_hash, role_id, status, must_change_password, failed_login_attempts)
-        VALUES (?, ?, ?, ?, 'Active', 1, 0)
+            (full_name, username, password_hash, password_changed_at, role_id, status, must_change_password, failed_login_attempts)
+        VALUES (?, ?, ?, NOW(), ?, 'Active', 1, 0)
     ");
     $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
     $userId = (int)$pdo->lastInsertId();

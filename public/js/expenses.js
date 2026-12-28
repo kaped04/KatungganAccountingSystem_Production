@@ -312,10 +312,7 @@ document.addEventListener('DOMContentLoaded',function(){
   const date=new Date(year,month-1,day);
   return date.getFullYear()===year&&date.getMonth()===month-1&&date.getDate()===day;
  }
- function expenseReportDateLabel(value){
-  const [year,month,day]=value.split('-').map(Number);
-  return new Date(year,month-1,day).toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
- }
+ function expenseReportDateLabel(value){return window.KatungganSettings.formatDate(value);}
  function expenseReportRange(){
   const mode=reportMode?.value||'all';
   if(mode==='all')return {start:'',end:'',label:'All Dates'};
@@ -382,7 +379,7 @@ document.addEventListener('DOMContentLoaded',function(){
   if(!expenseReportGenerated)return [];
   return Array.from(reportTable?.querySelectorAll('tbody tr[data-expense-report-row]')||[]).filter(row=>!row.hidden);
  }
- function formatExpenseReportMoney(value){return '\u20B1'+Number(value||0).toLocaleString('en-PH',{minimumFractionDigits:2,maximumFractionDigits:2});}
+ function formatExpenseReportMoney(value){return window.KatungganSettings.formatCurrency(value);}
  function expenseReportTableClone(){
   const clone=reportTable?.cloneNode(true);
   if(!clone)return null;
@@ -403,7 +400,8 @@ document.addEventListener('DOMContentLoaded',function(){
   if(!expenseReportGenerated||!expenseReportTotals.count)return;
   const periodText=reportPeriod?.textContent||'All Dates';
   const escapeCsv=value=>'"'+String(value??'').replace(/"/g,'""')+'"';
-  const rows=[['Katunggan Cove Resort - Expenses & Cost of Services Report'],['Reporting Period',periodText],['Transactions',String(expenseReportTotals.count)],[],['Date','Control Number(s)','Description','Cash','Card','Online','Total','Remarks']];
+  const currencyLabel=window.KatungganSettings.currencySymbol||'';
+  const rows=[[window.KatungganSettings.businessName+' - Expenses & Cost of Services Report'],['Currency',window.KatungganSettings.currencyCode],['Reporting Period',periodText],['Transactions',String(expenseReportTotals.count)],[],['Date','Control Number(s)','Description',`Cash (${currencyLabel})`,`Card (${currencyLabel})`,`Online (${currencyLabel})`,`Total (${currencyLabel})`,'Remarks']];
   visibleExpenseReportRows().forEach(row=>rows.push(Array.from(row.cells).map((cell,index)=>index>=3&&index<=6?Number(cell.textContent.replace(/[^0-9.-]/g,'' )||0).toFixed(2):cell.textContent.trim())));
   rows.push(['TOTAL','','',expenseReportTotals.cash.toFixed(2),expenseReportTotals.card.toFixed(2),expenseReportTotals.online.toFixed(2),expenseReportTotals.total.toFixed(2),'']);
   const content='\uFEFF'+rows.map(row=>row.map(escapeCsv).join(',')).join('\r\n');

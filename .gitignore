@@ -4,9 +4,6 @@ tmp/
 *.tmp
 
 # User uploads in storage (keep .htaccess and structure)
-storage/profile_photos/*
-!storage/profile_photos/.htaccess
-!storage/profile_photos/.gitkeep
 storage/backups/*
 !storage/backups/.htaccess
 !storage/backups/index.html

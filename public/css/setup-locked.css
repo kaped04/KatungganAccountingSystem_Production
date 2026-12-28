@@ -1,0 +1,109 @@
+body.setup-locked-page,
+body.setup-locked-page * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body.setup-locked-page {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background-color: #f8fafc;
+    color: #1e293b;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}
+
+body.setup-locked-page .locked-card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 44px 38px 36px;
+    max-width: 500px;
+    width: 100%;
+    box-shadow: 0 10px 25px -5px rgba(8, 48, 107, 0.05), 0 4px 10px -2px rgba(0, 0, 0, 0.03);
+}
+
+body.setup-locked-page .lock-icon-container {
+    width: 54px;
+    height: 54px;
+    border-radius: 12px;
+    background-color: #eef4fc;
+    border: 1px solid rgba(8, 48, 107, 0.12);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 20px;
+}
+
+body.setup-locked-page .lock-icon {
+    width: 26px;
+    height: 26px;
+}
+
+body.setup-locked-page .locked-title {
+    color: #08306B;
+    font-size: 26px;
+    font-weight: 700;
+    margin-bottom: 14px;
+    letter-spacing: -0.3px;
+    line-height: 1.25;
+}
+
+body.setup-locked-page .locked-desc {
+    color: #334155;
+    font-size: 15px;
+    line-height: 1.65;
+    margin-bottom: 28px;
+}
+
+body.setup-locked-page .btn-signin {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background-color: #08306B;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: none;
+    padding: 12px 24px;
+    border-radius: 8px;
+    box-shadow: 0 4px 12px rgba(8, 48, 107, 0.18);
+    transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+body.setup-locked-page .btn-signin:hover {
+    background-color: #0d3f8a;
+    color: #ffffff;
+    box-shadow: 0 6px 16px rgba(8, 48, 107, 0.25);
+    transform: translateY(-1px);
+}
+
+body.setup-locked-page .btn-signin:active {
+    transform: translateY(0);
+}
+
+body.setup-locked-page .btn-signin:focus-visible {
+    outline: 2px solid #08306B;
+    outline-offset: 3px;
+}
+
+body.setup-locked-page .btn-arrow {
+    transition: transform 0.15s ease;
+}
+
+body.setup-locked-page .btn-signin:hover .btn-arrow {
+    transform: translateX(3px);
+}
+
+body.setup-locked-page .locked-footer {
+    margin-top: 36px;
+    padding-top: 18px;
+    border-top: 1px solid #e2e8f0;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.4;
+}

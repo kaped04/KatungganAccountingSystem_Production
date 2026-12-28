@@ -1,97 +1,143 @@
 <?php
-$profilePhotoName = (string)($authUser['name'] ?? $_SESSION['user_name'] ?? '');
-$profilePhotoRole = (string)($authUser['role'] ?? $_SESSION['user_role'] ?? 'User');
-$profilePhotoUsername = (string)($authUser['username'] ?? $_SESSION['auth_username'] ?? '');
-$profilePhotoInitials = profile_photo_initials($profilePhotoName);
-$profilePhotoFilename = $authUser['profile_photo_path'] ?? $_SESSION['user_profile_photo'] ?? null;
-$profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !== '' ? profile_photo_url($profilePhotoFilename) : null;
+$accountName = (string)($authUser['name'] ?? $_SESSION['user_name'] ?? '');
+$accountRole = (string)($authUser['role'] ?? $_SESSION['user_role'] ?? 'User');
+$accountUsername = (string)($authUser['username'] ?? $_SESSION['auth_username'] ?? '');
+$accountFirstName = preg_split('/\s+/u', trim($accountName), -1, PREG_SPLIT_NO_EMPTY)[0] ?? '';
+$accountInitial = $accountFirstName !== '' ? mb_strtoupper(mb_substr($accountFirstName, 0, 1, 'UTF-8'), 'UTF-8') : 'U';
+$accountId = (int)($authUser['id'] ?? 0);
+$accountRecord = null;
+$accountActivity = [];
+if ($accountId > 0) {
+    $accountRecordStmt = $pdo->prepare("SELECT status, last_login, password_changed_at, locked_until,
+        CASE WHEN locked_until IS NOT NULL AND locked_until > NOW() THEN 1 ELSE 0 END AS locked_now
+        FROM app_users WHERE id = ? LIMIT 1");
+    $accountRecordStmt->execute([$accountId]);
+    $accountRecord = $accountRecordStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+
+    if ($accountRecord && empty($accountRecord['password_changed_at'])) {
+        $passwordAuditStmt = $pdo->prepare("SELECT MAX(created_at) FROM audit_log
+            WHERE entity = 'app_users' AND record_id = ?
+              AND (action IN ('User Changed Personal Password', 'Temporary Password Updated', 'Admin Password Recovered via CLI')
+                   OR action LIKE 'Password Reset by Admin%')");
+        $passwordAuditStmt->execute([$accountId]);
+        $accountRecord['password_changed_at'] = $passwordAuditStmt->fetchColumn() ?: null;
+    }
+
+    $activityStmt = $pdo->prepare("SELECT action, details, created_at FROM audit_log
+        WHERE record_id = ? AND entity IN ('app_users', 'app_user_security_pins')
+        ORDER BY created_at DESC, id DESC LIMIT 12");
+    $activityStmt->execute([$accountId]);
+    foreach ($activityStmt->fetchAll(PDO::FETCH_ASSOC) as $activityRow) {
+        $action = (string)$activityRow['action'];
+        $details = json_decode((string)($activityRow['details'] ?? ''), true);
+        $descriptions = [];
+        if (in_array($action, ['User Changed Personal Password', 'Temporary Password Updated'], true)) {
+            $descriptions[] = 'Password changed';
+        } elseif (str_starts_with($action, 'Password Reset by Admin')) {
+            $descriptions[] = 'Password reset by an administrator';
+        } elseif ($action === 'Admin Password Recovered via CLI') {
+            $descriptions[] = 'Password recovered by an administrator';
+        } elseif (in_array($action, ['User Updated Account Information', 'User Account Updated'], true)) {
+            if (is_array($details)) {
+                if (isset($details['old_username'], $details['new_username']) && $details['old_username'] !== $details['new_username']) {
+                    $descriptions[] = 'Username changed';
+                }
+                if (isset($details['old_full_name'], $details['new_full_name']) && $details['old_full_name'] !== $details['new_full_name']) {
+                    $descriptions[] = 'Full name updated';
+                }
+                if (!$descriptions && isset($details['old_role_id'], $details['new_role_id']) && $details['old_role_id'] !== $details['new_role_id']) {
+                    $descriptions[] = 'Account role updated';
+                }
+            }
+        } elseif ($action === 'User Account Status Changed') {
+            $descriptions[] = 'Account status changed';
+        } elseif (str_starts_with($action, 'User Account Unlocked')) {
+            $descriptions[] = 'Account unlocked';
+        } elseif (str_contains(strtolower($action), 'pin')) {
+            $descriptions[] = 'Account security PIN updated';
+        } elseif (str_starts_with($action, 'User Created:') || str_starts_with($action, 'Admin Account Created')) {
+            $descriptions[] = 'Account created';
+        }
+
+        foreach ($descriptions as $description) {
+            $accountActivity[] = [
+                'description' => $description,
+                'created_at' => (string)$activityRow['created_at'],
+            ];
+        }
+    }
+    $accountActivity = array_slice($accountActivity, 0, 8);
+}
+$accountStatus = !$accountRecord
+    ? 'Unavailable'
+    : (!empty($accountRecord['locked_now']) ? 'Locked' : (string)$accountRecord['status']);
+$accountLastLogin = $accountRecord['last_login'] ?? null;
+$accountPasswordChanged = $accountRecord['password_changed_at'] ?? null;
+$accountCurrentSessionAt = $_SESSION['auth_login_at'] ?? null;
 ?>
-<section class="profile-page-section" id="profile-photo">
-    <h2 class="profile-page-title">My Profile</h2>
-    <?php if (!empty($profilePhotoError)): ?><div class="settings-notice settings-error" role="alert"><?= settings_h($profilePhotoError) ?></div><?php endif; ?>
-    <?php if (!empty($profilePhotoNotice)): ?><div class="settings-notice" role="status"><?= settings_h($profilePhotoNotice) ?></div><?php endif; ?>
+<section class="profile-page-section" id="account-section">
+    <h2 class="profile-page-title">Account</h2>
 
-    <!-- 1. Profile Photo Section -->
-    <div class="profile-card profile-summary-card" id="profile-photo-card">
-        <div class="profile-section-header">
-            <div>
-                <h3 class="profile-card-title">Profile Photo</h3>
-                <p class="profile-card-desc">Update your account's profile picture.</p>
-            </div>
-        </div>
-
-        <div class="profile-photo-client-error settings-notice settings-error" id="profilePhotoClientError" role="alert" hidden></div>
-
+    <div class="profile-card profile-summary-card" id="account-summary">
         <div class="profile-summary-main">
             <div class="profile-summary-left">
-                <div class="profile-avatar-wrapper" id="profilePhotoPreview" aria-label="Profile photo">
-                    <?php if ($profilePhotoUrl !== null): ?>
-                        <img src="<?= settings_h($profilePhotoUrl) ?>" alt="Profile photo" id="profilePhotoPreviewImage" class="profile-avatar-img">
-                        <span class="profile-avatar-initials" id="profilePhotoPreviewInitials" hidden><?= settings_h($profilePhotoInitials) ?></span>
-                    <?php else: ?>
-                        <span class="profile-avatar-initials" id="profilePhotoPreviewInitials"><?= settings_h($profilePhotoInitials) ?></span>
-                        <img src="" alt="" id="profilePhotoPreviewImage" class="profile-avatar-img" hidden>
-                    <?php endif; ?>
+                <div class="account-avatar" role="img" aria-label="Account avatar for <?= settings_h($accountName) ?>">
+                    <span class="account-avatar-initial" id="accountAvatarInitial"><?= settings_h($accountInitial) ?></span>
                 </div>
-
                 <div class="profile-summary-info">
-                    <h2 class="profile-summary-name" id="profileSummaryName"><?= settings_h($profilePhotoName) ?></h2>
-                    <div class="profile-summary-role"><?= settings_h($profilePhotoRole) ?></div>
-                    <?php if ($profilePhotoUrl !== null): ?>
-                        <form method="post" action="settings.php#profile-photo" class="photo-remove-form" onsubmit="return confirm('Remove your profile photo and restore the default profile icon?')">
-                            <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-                            <input type="hidden" name="action" value="remove_profile_photo">
-                            <button type="submit" class="btn-remove-photo">Remove current photo</button>
-                        </form>
-                    <?php endif; ?>
+                    <h2 class="profile-summary-name" id="accountSummaryName"><?= settings_h($accountName) ?></h2>
+                    <div class="profile-summary-role"><?= settings_h($accountRole) ?></div>
                 </div>
             </div>
+        </div>
+    </div>
 
-            <div class="profile-summary-actions">
-                <button type="button" class="btn profile-primary-btn profile-choose-photo-btn" id="browsePhotoBtn">
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
-                        <circle cx="12" cy="13" r="4"/>
-                    </svg>
-                    <span>Choose New Photo</span>
-                </button>
+    <div class="profile-card account-security-card" id="account-security">
+        <div class="profile-section-header">
+            <div>
+                <h3 class="profile-card-title">Account Security</h3>
+                <p class="profile-card-desc">Recent sign-in, password, and account security information.</p>
+            </div>
+        </div>
+        <div class="profile-details-grid account-security-grid">
+            <div class="profile-field-item">
+                <span class="profile-field-label">Last Login</span>
+                <span class="profile-field-val"><?= $accountLastLogin ? settings_h(app_format_date((string)$accountLastLogin, $pdo, true)) : 'No successful login recorded' ?></span>
+            </div>
+            <div class="profile-field-item">
+                <span class="profile-field-label">Password Last Changed</span>
+                <span class="profile-field-val"><?= $accountPasswordChanged ? settings_h(app_format_date((string)$accountPasswordChanged, $pdo, true)) : 'No password change recorded' ?></span>
+            </div>
+            <div class="profile-field-item">
+                <span class="profile-field-label">Account Status</span>
+                <span class="profile-field-val"><?= settings_h($accountStatus) ?></span>
+            </div>
+            <div class="profile-field-item">
+                <span class="profile-field-label">Current Session Started</span>
+                <span class="profile-field-val"><?= $accountCurrentSessionAt ? settings_h(app_format_date((string)$accountCurrentSessionAt, $pdo, true)) : 'Sign in again to record this session start' ?></span>
             </div>
         </div>
 
-        <form method="post" action="settings.php#profile-photo" enctype="multipart/form-data" id="profilePhotoForm" class="profile-photo-upload-area">
-            <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-            <input type="hidden" name="action" value="upload_profile_photo">
-            <input type="file" name="profile_photo" id="profilePhotoFile" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" required hidden>
-
-            <div class="profile-photo-selection-bar" id="profilePhotoSelectionBar" hidden>
-                <div class="photo-file-info">
-                    <span class="photo-file-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                            <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                            <polyline points="21 15 16 10 5 21"></polyline>
-                        </svg>
-                    </span>
-                    <div class="photo-file-meta">
-                        <span id="chosenFileName" class="photo-drawer-filename"></span>
-                        <span id="chosenFileSize" class="photo-drawer-filesize"></span>
+        <div class="account-activity-list">
+            <h4 class="profile-card-title">Recent Account Activity</h4>
+            <?php if (!$accountActivity): ?>
+                <p class="profile-card-desc account-activity-empty">No account activity has been recorded.</p>
+            <?php else: ?>
+                <?php foreach ($accountActivity as $activity): ?>
+                    <div class="account-activity-row">
+                        <span><?= settings_h($activity['description']) ?></span>
+                        <time><?= settings_h(app_format_date($activity['created_at'], $pdo, true)) ?></time>
                     </div>
-                </div>
-                <div class="photo-selection-actions">
-                    <button type="button" class="btn btn-secondary profile-action-btn" id="cancelPhotoEditBtn">Cancel</button>
-                    <button type="submit" class="btn profile-primary-btn profile-action-btn" id="profilePhotoSubmit">Save Photo</button>
-                </div>
-            </div>
-
-            <div class="photo-drawer-hint">Accepted formats: JPG, JPEG, PNG, WebP &middot; Maximum file size: 10 MB</div>
-        </form>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </div>
     </div>
 
-    <!-- 2. Profile Information Section -->
-    <div class="profile-card profile-info-card" id="profile-information">
+    <!-- Account Information -->
+    <div class="profile-card profile-info-card" id="account-information">
         <div class="profile-section-header">
             <div>
-                <h3 class="profile-card-title">Profile Information</h3>
+                <h3 class="profile-card-title">Account Information</h3>
                 <p class="profile-card-desc">Manage your account name and username.</p>
             </div>
             <button type="button" class="btn btn-secondary profile-edit-info-btn" id="editProfileInfoBtn">
@@ -99,7 +145,7 @@ $profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !==
                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
                     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
                 </svg>
-                <span>Edit Profile</span>
+                <span>Edit Account</span>
             </button>
         </div>
 
@@ -109,11 +155,11 @@ $profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !==
         <div class="profile-details-grid" id="profileInfoReadView">
             <div class="profile-field-item">
                 <span class="profile-field-label">Full Name</span>
-                <span class="profile-field-val" id="profileInfoNameDisplay"><?= settings_h($profilePhotoName) ?></span>
+                <span class="profile-field-val" id="profileInfoNameDisplay"><?= settings_h($accountName) ?></span>
             </div>
             <div class="profile-field-item">
                 <span class="profile-field-label">Username</span>
-                <span class="profile-field-val" id="profileInfoUsernameDisplay"><?= settings_h($profilePhotoUsername) ?></span>
+                <span class="profile-field-val" id="profileInfoUsernameDisplay"><?= settings_h($accountUsername) ?></span>
             </div>
         </div>
 
@@ -122,11 +168,11 @@ $profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !==
             <div class="profile-details-grid">
                 <div class="profile-edit-field">
                     <label for="editProfileFullName">Full Name <span class="pwd-required">*</span></label>
-                    <input type="text" id="editProfileFullName" name="full_name" required maxlength="160" value="<?= settings_h($profilePhotoName) ?>" placeholder="Enter your full name">
+                    <input type="text" id="editProfileFullName" name="full_name" required maxlength="160" value="<?= settings_h($accountName) ?>" placeholder="Enter your full name">
                 </div>
                 <div class="profile-edit-field">
                     <label for="editProfileUsername">Username <span class="pwd-required">*</span></label>
-                    <input type="text" id="editProfileUsername" name="username" required minlength="3" maxlength="80" pattern="[A-Za-z0-9_.-]{3,80}" value="<?= settings_h($profilePhotoUsername) ?>" placeholder="3–80 letters, digits, ., -, _">
+                    <input type="text" id="editProfileUsername" name="username" required minlength="3" maxlength="80" pattern="[A-Za-z0-9_.-]{3,80}" value="<?= settings_h($accountUsername) ?>" placeholder="3–80 letters, digits, ., -, _">
                     <span class="profile-field-hint">Letters, digits, dots, dashes, or underscores (3–80 characters).</span>
                 </div>
             </div>
@@ -140,7 +186,7 @@ $profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !==
         </form>
     </div>
 
-    <!-- 3. Personal Change Password Card -->
+    <!-- Personal Change Password Card -->
     <div class="profile-card profile-password-card" id="profile-password">
         <div class="profile-password-card-row">
             <div>
@@ -255,4 +301,4 @@ $profilePhotoUrl = is_string($profilePhotoFilename) && $profilePhotoFilename !==
         </div>
     </div>
 </section>
-<script src="js/profile-photo.js?v=<?= filemtime(__DIR__ . '/../public/js/profile-photo.js') ?>" defer></script>
+<script src="js/account.js?v=<?= filemtime(__DIR__ . '/../public/js/account.js') ?>" defer></script>

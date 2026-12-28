@@ -102,13 +102,6 @@ document.addEventListener('DOMContentLoaded', function () {
     const toggle = document.getElementById('sharedNotificationsToggle');
     const panel = document.getElementById('sharedNotificationsPanel');
     const wrapper = toggle?.closest('.shared-notifications');
-    document.querySelectorAll('[data-shared-profile-photo]').forEach(function (image) {
-        image.addEventListener('error', function () {
-            image.hidden = true;
-            const initials = image.parentElement?.querySelector('[data-shared-profile-initials]');
-            if (initials) initials.hidden = false;
-        }, { once: true });
-    });
     if (!toggle || !panel || !wrapper) return;
 
     function setOpen(open) {
@@ -181,31 +174,131 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Handle "Mark read" button via AJAX
-    const markAllForm = panel.querySelector('#sharedMarkAllReadForm');
-    if (markAllForm) {
-        markAllForm.addEventListener('submit', function (e) {
-            e.preventDefault();
-            const formData = new FormData(markAllForm);
-            formData.append('ajax', '1');
+    const notificationsList = panel.querySelector('.shared-notifications-list');
+    const notificationsHeader = panel.querySelector('.shared-notifications-header');
+    const notificationsTitle = notificationsHeader?.querySelector('h3');
 
-            fetch('notification_action.php', {
-                method: 'POST',
-                body: formData,
-                headers: { 'X-Requested-With': 'XMLHttpRequest' }
-            }).catch(function () {});
-
-            panel.querySelectorAll('.notification-item.unread').forEach(function (item) {
-                item.classList.remove('unread');
-            });
-            const badge = wrapper.querySelector('.shared-notifications-badge');
-            if (badge) badge.remove();
-
-            const headerTitle = panel.querySelector('.shared-notifications-header h3');
-            if (headerTitle) {
-                headerTitle.textContent = headerTitle.textContent.replace(/\(\d+\)/, '(0)');
+    function updateNotificationCount(count) {
+        const unreadCount = Math.max(0, Number(count) || 0);
+        let badge = wrapper.querySelector('.shared-notifications-badge');
+        if (unreadCount === 0) {
+            badge?.remove();
+        } else {
+            if (!badge) {
+                badge = document.createElement('span');
+                badge.className = 'shared-notifications-badge';
+                toggle.appendChild(badge);
             }
-            markAllForm.remove();
+            badge.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
+        }
+        if (notificationsTitle) notificationsTitle.textContent = 'Notifications (' + unreadCount + ')';
+
+        let markAllForm = panel.querySelector('#sharedMarkAllReadForm');
+        if (unreadCount === 0) {
+            markAllForm?.remove();
+            return;
+        }
+        if (!markAllForm && notificationsHeader) {
+            markAllForm = document.createElement('form');
+            markAllForm.method = 'post';
+            markAllForm.action = 'notification_action.php';
+            markAllForm.id = 'sharedMarkAllReadForm';
+            markAllForm.style.margin = '0';
+            const csrf = document.createElement('input');
+            csrf.type = 'hidden';
+            csrf.name = '_auth_csrf';
+            csrf.value = wrapper.dataset.csrf || '';
+            const action = document.createElement('input');
+            action.type = 'hidden';
+            action.name = 'action';
+            action.value = 'mark_all_read';
+            const redirect = document.createElement('input');
+            redirect.type = 'hidden';
+            redirect.name = 'redirect';
+            redirect.value = window.location.pathname + window.location.search + window.location.hash;
+            const button = document.createElement('button');
+            button.type = 'submit';
+            button.className = 'btn btn-secondary btn-sm';
+            button.style.cssText = 'font-size:11.5px;padding:3px 10px;min-height:26px';
+            button.textContent = 'Mark read';
+            markAllForm.append(csrf, action, redirect, button);
+            notificationsHeader.appendChild(markAllForm);
+        }
+    }
+
+    function renderNotificationItems(items) {
+        if (!notificationsList) return;
+        notificationsList.replaceChildren();
+        if (!Array.isArray(items) || items.length === 0) {
+            const empty = document.createElement('p');
+            empty.style.cssText = 'padding:16px;margin:0;color:#64748b;font-size:13px;text-align:center';
+            empty.textContent = 'No new notifications';
+            notificationsList.appendChild(empty);
+            return;
+        }
+        items.forEach(function (notification) {
+            const item = document.createElement('a');
+            const destination = String(notification.link_url || 'index.php');
+            item.href = 'notification_action.php?read_id=' + encodeURIComponent(notification.id)
+                + '&redirect=' + encodeURIComponent(destination);
+            item.className = 'notification-item' + (Number(notification.is_read) ? '' : ' unread');
+            item.dataset.notifId = String(notification.id);
+            item.dataset.redirectUrl = destination;
+            const title = document.createElement('div');
+            title.className = 'notification-title';
+            title.textContent = String(notification.title || 'Notification');
+            const message = document.createElement('div');
+            message.className = 'notification-msg';
+            message.textContent = String(notification.message || '');
+            const time = document.createElement('div');
+            time.className = 'notification-time';
+            time.textContent = String(notification.created_at || '');
+            item.append(title, message, time);
+            item.addEventListener('click', function () { markNotificationItemAsRead(item); });
+            item.addEventListener('auxclick', function () { markNotificationItemAsRead(item); });
+            notificationsList.appendChild(item);
         });
     }
+
+    // Handle the existing and newly-rendered "Mark read" action via the same endpoint.
+    panel.addEventListener('submit', function (event) {
+        const markAllForm = event.target.closest('#sharedMarkAllReadForm');
+        if (!markAllForm) return;
+        event.preventDefault();
+        const formData = new FormData(markAllForm);
+        formData.append('ajax', '1');
+        fetch('notification_action.php', {
+            method: 'POST',
+            body: formData,
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }).catch(function () {});
+        panel.querySelectorAll('.notification-item.unread').forEach(function (item) {
+            item.classList.remove('unread');
+        });
+        updateNotificationCount(0);
+    });
+
+    let notificationRefreshPending = false;
+    function refreshNotifications() {
+        if (notificationRefreshPending || document.hidden) return;
+        notificationRefreshPending = true;
+        fetch('notification_action.php?action=refresh&ajax=1', {
+            method: 'GET',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+        }).then(function (response) {
+            if (!response.ok) throw new Error('Notification refresh failed.');
+            return response.json();
+        }).then(function (data) {
+            if (!data || data.success !== true) return;
+            updateNotificationCount(data.unread_count);
+            renderNotificationItems(data.notifications);
+        }).catch(function () {}).finally(function () {
+            notificationRefreshPending = false;
+        });
+    }
+    window.setInterval(refreshNotifications, 20000);
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) refreshNotifications();
+    });
 });

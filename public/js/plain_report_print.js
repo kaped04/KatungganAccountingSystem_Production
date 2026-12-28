@@ -58,10 +58,11 @@
                     && /cash|card|online|revenue|amount|debit|credit|balance|cost|price|total/i.test(label);
                 if (!isCurrencyColumn) return;
                 currencyColumns.add(columnIndex);
+                const currencySymbol = window.KatungganSettings?.currencySymbol || '';
                 if (/PHP/i.test(label)) {
-                    header.textContent = label.replace(/PHP/ig, '\u20b1');
-                } else if (!label.includes('\u20b1')) {
-                    header.textContent = label + ' (\u20b1)';
+                    header.textContent = label.replace(/PHP/ig, currencySymbol);
+                } else if (currencySymbol && !label.includes(currencySymbol)) {
+                    header.textContent = label + ` (${currencySymbol})`;
                 }
                 header.classList.add('numeric');
             });
@@ -87,7 +88,7 @@
                         cell.textContent = '\u2014';
                         cell.classList.add('print-zero-value');
                     } else {
-                        cell.textContent = '\u20b1' + cleaned;
+                        cell.textContent = (window.KatungganSettings?.currencySymbol || '') + cleaned;
                     }
                 });
             });
@@ -118,11 +119,7 @@
         const subtitle = opts.subtitle || '';
         const period = opts.period || 'All dates';
         const generatedDate = new Date();
-        const padDatePart = function (value) { return String(value).padStart(2, '0'); };
-        const generatedAt = opts.generatedAt || (
-            padDatePart(generatedDate.getMonth() + 1) + '-' + padDatePart(generatedDate.getDate()) + '-' + generatedDate.getFullYear() + ', ' +
-            generatedDate.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-        );
+        const generatedAt = opts.generatedAt || window.KatungganSettings.formatDate(generatedDate.toISOString(), true);
         const orientation = opts.orientation === 'portrait' ? 'portrait' : 'landscape';
         const notice = opts.notice || '';
         const metaItems = opts.meta || opts.summaryItems || [];
@@ -134,11 +131,12 @@
         const centerHeadings = opts.centerHeadings === true;
         const centerHeader = opts.centerHeader === true;
         const reportClass = opts.reportClass === 'daily-collection-register' ? ' daily-collection-register' : '';
+        const businessDetails = [window.KatungganSettings?.businessAddress, window.KatungganSettings?.businessContact, window.KatungganSettings?.businessEmail].filter(Boolean).map(escapeHtml).join(' · ');
 
         let metaHtml = `<div>Reporting Period: <strong>${escapeHtml(period)}</strong></div>`;
         if (showGenerated) metaHtml += `<div>Generated: <strong>${escapeHtml(generatedAt)}</strong></div>`;
         if (showSystem) {
-            metaHtml += '<div>System: <strong>Katunggan Accounting Management System</strong></div>';
+            metaHtml += `<div>System: <strong>${escapeHtml(window.KatungganSettings?.systemName || '')}</strong></div>`;
         }
 
         if (Array.isArray(metaItems)) {
@@ -977,7 +975,8 @@
 <body id="plainPrintTheme" class="accounting-report ${orientation}${centerHeadings ? ' center-headings' : ''}${centerHeader ? ' center-header' : ''}${reportClass}">
     <div class="print-header">
         <div class="print-header-left">
-            <div class="print-resort">KATUNGGAN COVE RESORT</div>
+            <div class="print-resort">${escapeHtml(window.KatungganSettings?.businessName || '')}</div>
+            ${businessDetails ? `<div class="print-business-details">${businessDetails}</div>` : ''}
             <div class="print-title">${escapeHtml(title)}</div>
             ${subtitle ? `<div class="print-subtitle">${escapeHtml(subtitle)}</div>` : ''}
         </div>

@@ -24,10 +24,6 @@ function auth_is_staff_or_manager_role_name(string $roleName): bool
     return auth_is_staff_role_name($roleName) || strcasecmp(trim($roleName), 'Manager') === 0;
 }
 
-if (date_default_timezone_get() !== 'Asia/Manila') {
-    date_default_timezone_set('Asia/Manila');
-}
-
 /**
  * Retrieve the security configuration array.
  */
@@ -348,9 +344,9 @@ function auth_send_no_store_headers(): void
 function auth_clear_identity(): void
 {
     foreach ([
-        'auth_user_id', 'auth_username', 'user_id', 'user_name', 'user_role', 'user_profile_photo', 'role_id',
+        'auth_user_id', 'auth_username', 'user_id', 'user_name', 'user_role', 'role_id',
         'pi_user_name', 'pi_user_role', 'expenses_previous_identity', 'auth_pwd_token', 'must_change_password',
-        'auth_last_activity_at',
+        'auth_last_activity_at', 'auth_login_at',
     ] as $key) {
         unset($_SESSION[$key]);
     }
@@ -373,7 +369,7 @@ function auth_current_user(PDO $pdo): ?array
     }
 
     $stmt = $pdo->prepare(
-        "SELECT u.id, u.username, u.full_name, u.password_hash, u.profile_photo_path, u.role_id, u.status, u.must_change_password, r.name AS role_name
+        "SELECT u.id, u.username, u.full_name, u.password_hash, u.role_id, u.status, u.must_change_password, r.name AS role_name
          FROM app_users u
          JOIN app_roles r ON r.id = u.role_id
          WHERE u.id = ? AND u.status = 'Active'
@@ -400,7 +396,6 @@ function auth_current_user(PDO $pdo): ?array
     $_SESSION['user_id'] = (int)$user['id'];
     $_SESSION['user_name'] = (string)$user['full_name'];
     $_SESSION['user_role'] = (string)$user['role_name'];
-    $_SESSION['user_profile_photo'] = $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null;
     $_SESSION['role_id'] = (int)$user['role_id'];
     $_SESSION['must_change_password'] = !empty($user['must_change_password']);
     $_SESSION['auth_last_activity_at'] = $requestStartedAt;
@@ -412,7 +407,6 @@ function auth_current_user(PDO $pdo): ?array
         'name' => (string)$user['full_name'],
         'role' => (string)$user['role_name'],
         'role_id' => (int)$user['role_id'],
-        'profile_photo_path' => $user['profile_photo_path'] !== null ? (string)$user['profile_photo_path'] : null,
         'must_change_password' => !empty($user['must_change_password']),
     ];
 }

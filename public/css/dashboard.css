@@ -7,14 +7,14 @@
 
 .dashboard-period-filter {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: flex-end;
   gap: 10px;
   margin: 0 0 16px;
   color: var(--muted, #64748b);
   font-size: 13px;
   white-space: nowrap;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .dashboard-period-filter label {
@@ -26,9 +26,9 @@
 }
 
 .dashboard-period-filter input[type="month"] {
-  height: 36px;
-  min-height: 36px;
-  padding: 4px 10px;
+  height: 40px;
+  min-height: 40px;
+  padding: 9px 11px;
   border: 1px solid var(--border, #cbd5e1);
   border-radius: 8px;
   background: #fff;
@@ -41,9 +41,9 @@
 
 .dashboard-period-filter button,
 .dashboard-period-filter .btn {
-  height: 36px;
-  min-height: 36px;
-  padding: 0 16px;
+  height: 40px;
+  min-height: 40px;
+  padding: 9px 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -645,10 +645,10 @@ html {
 
 .dashboard-daily-sales-filter {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: flex-end;
-  gap: 7px;
-  flex-wrap: nowrap;
+  gap: 10px;
+  flex-wrap: wrap;
   max-width: 100%;
   color: #475569;
   font-size: 12px;
@@ -659,10 +659,10 @@ html {
 .dashboard-daily-sales-filter input[type="month"],
 .dashboard-daily-sales-filter select {
   max-width: 100%;
-  min-height: 36px;
-  padding: 5px 8px;
+  min-height: 40px;
+  padding: 9px 11px;
   border: 1px solid var(--border, #cbd5e1);
-  border-radius: 7px;
+  border-radius: 8px;
   color: var(--text, #172554);
   background: #fff;
   font: inherit;
@@ -681,8 +681,8 @@ html {
 }
 
 .dashboard-daily-sales-filter .btn {
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 40px;
+  padding: 9px 12px;
   white-space: nowrap;
 }
 
@@ -883,8 +883,8 @@ html {
   .dashboard-daily-sales-filter {
     width: 100%;
     justify-content: flex-start;
-    overflow-x: auto;
-    padding-bottom: 2px;
+    flex-wrap: wrap;
+    overflow: visible;
   }
 
   .dashboard-daily-sales-summary {
@@ -903,11 +903,9 @@ html {
 
   .dashboard-period-filter {
     justify-content: flex-start;
-    flex-wrap: nowrap;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    overflow: visible;
     white-space: nowrap;
-    -webkit-overflow-scrolling: touch;
-    padding-bottom: 4px;
   }
 
   .dashboard-doughnut-layout {

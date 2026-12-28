@@ -7,7 +7,7 @@ require_once __DIR__ . '/../app/general_ledger.php';
 require_once __DIR__ . '/../app/notifications.php';
 require_once __DIR__ . '/../app/revenue_categories.php';
 
-$philippineTimezone = new DateTimeZone('Asia/Manila');
+$philippineTimezone = app_time_zone($pdo);
 $philippineNow = new DateTimeImmutable('now', $philippineTimezone);
 $philippineToday = $philippineNow->format('Y-m-d');
 
@@ -271,7 +271,7 @@ function displayCollectionDepartment(string $department): string
 
 function formatAmount($value)
 {
-    return "\u{20B1}" . number_format((float) $value, 2);
+    return app_money($value);
 }
 
 function registerChartScale(array $rows): array
@@ -300,22 +300,7 @@ function registerChartScale(array $rows): array
 
 function formatRegisterChartValue(float $value): string
 {
-    $absoluteValue = abs($value);
-    if ($absoluteValue >= 1000000000) {
-        $scaledValue = $value / 1000000000;
-        $suffix = 'b';
-    } elseif ($absoluteValue >= 1000000) {
-        $scaledValue = $value / 1000000;
-        $suffix = 'm';
-    } elseif ($absoluteValue >= 1000) {
-        $scaledValue = $value / 1000;
-        $suffix = 'k';
-    } else {
-        return "\u{20B1}" . number_format($value, $value === round($value) ? 0 : 2);
-    }
-
-    $decimals = abs($scaledValue - round($scaledValue)) < 0.00001 ? 0 : 1;
-    return "\u{20B1}" . number_format($scaledValue, $decimals) . $suffix;
+    return app_compact_money($value, $GLOBALS['pdo'] ?? null);
 }
 
 function renderRegisterRevenueChart(array $rows, string $labelKey, string $title, string $accessibleLabel): string
@@ -1018,19 +1003,32 @@ if (
             );
 
             $submissionActorRole = (string)($authUser['role'] ?? 'Staff');
-            notifications_create_for_authorized_users(
-                $pdo,
-                'Daily Sales / Shift Summary',
-                'view',
-                ['Admin', 'Manager'],
-                [],
-                [(int)$authUser['id']],
-                $isManagerSubmission
-                    ? 'Manager Shift Summary Submitted for Finalization'
-                    : ($wasReturned ? 'Shift Summary Resubmitted for Review' : 'New Shift Summary Submitted'),
-                "{$submissionActorRole} {$authUser['name']} submitted the {$report['shift']} Shift Summary for {$report['business_date']} (Cash: ₱" . number_format($shiftCashAmount, 2) . "). Please review and accept the report.",
-                "collections.php?report_id={$reportIdForAction}"
-            );
+            try {
+                notifications_create_workflow_event(
+                    $pdo,
+                    'Daily Sales / Shift Summary',
+                    'view',
+                    $isManagerSubmission ? ['Manager'] : ['Admin', 'Manager'],
+                    [],
+                    [(int)$authUser['id']],
+                    'Shift Summary',
+                    (string)$report['shift'] . ' ' . (string)$report['business_date'] . ' (#' . $reportIdForAction . ')',
+                    $submissionActorRole . ' ' . (string)$authUser['name'] . ' (' . (string)$authUser['username'] . ')',
+                    date('Y-m-d H:i:s'),
+                    $isManagerSubmission
+                        ? 'Review and finalize this Manager shift summary.'
+                        : 'Review and accept this submitted shift summary.',
+                    "collections.php?report_id={$reportIdForAction}",
+                    true,
+                    false,
+                    $isManagerSubmission
+                        ? 'Manager Shift Summary Submitted for Finalization'
+                        : ($wasReturned ? 'Shift Summary Resubmitted for Review' : 'New Shift Summary Submitted'),
+                    'Cash: ' . app_money($shiftCashAmount, $pdo) . '.'
+                );
+            } catch (Throwable $notificationError) {
+                error_log('Unable to create Shift Summary review notifications for report ' . $reportIdForAction . ': ' . $notificationError->getMessage());
+            }
         } elseif ($action === 'check_shift') {
             if (!in_array($report['status'], ['Open', 'Submitted for Review', 'Submitted'], true)) {
                 throw new RuntimeException('Only an Open or submitted shift report can be checked.');
@@ -1193,7 +1191,7 @@ if (
             gl_try_auto_post_source($pdo, $jeDraft, $authUser);
             $pdo->commit();
 
-            $_SESSION['collections_success_notice'] = 'Accommodation service delivered. ₱' . number_format($earnedAmount, 2) . ' of deposit ' . $dep['deposit_number'] . ' recognized as earned Room Revenue.';
+            $_SESSION['collections_success_notice'] = 'Accommodation service delivered. ' . app_money($earnedAmount, $pdo) . ' of deposit ' . $dep['deposit_number'] . ' recognized as earned Room Revenue.';
         } elseif ($gdAction === 'gd_cancel') {
             auth_require_permission($pdo, 'Collections & Revenue', 'edit');
             $reason = trim((string)($_POST['cancellation_reason'] ?? ''));
@@ -1209,7 +1207,7 @@ if (
             $upd->execute([$authUser['name'], $reason, $depId]);
             $pdo->commit();
 
-            $_SESSION['collections_success_notice'] = 'Reservation cancelled. Retained ₱' . number_format((float)$dep['amount_received'], 2) . ' under default non-refundable policy.';
+            $_SESSION['collections_success_notice'] = 'Reservation cancelled. Retained ' . app_money((float)$dep['amount_received'], $pdo) . ' under default non-refundable policy.';
 
         }
 
@@ -1422,7 +1420,7 @@ if (
             }
 
             if (abs($itemPaymentTotal - $itemAmt) > 0.009) {
-                $errorMessage = "Receipt {$controlNumber}: payment allocations for {$cat} (₱" . number_format($itemPaymentTotal, 2) . ") must equal the category amount (₱" . number_format($itemAmt, 2) . ').';
+                $errorMessage = "Receipt {$controlNumber}: payment allocations for {$cat} (" . app_money($itemPaymentTotal, $pdo) . ") must equal the category amount (" . app_money($itemAmt, $pdo) . ').';
                 break 2;
             }
 
@@ -1461,7 +1459,7 @@ if (
         $paymentTotal = round($cash + $card + $online, 2);
 
         if (abs($paymentTotal - $receiptTotal) > 0.009) {
-            $errorMessage = "Receipt {$controlNumber}: total payment allocations (₱" . number_format($paymentTotal, 2) . ") must equal the transaction total (₱" . number_format($receiptTotal, 2) . ').';
+            $errorMessage = "Receipt {$controlNumber}: total payment allocations (" . app_money($paymentTotal, $pdo) . ") must equal the transaction total (" . app_money($receiptTotal, $pdo) . ').';
             break;
         }
 
@@ -1921,7 +1919,7 @@ if (
     }
 
     if ($errorMessage === '' && ($totalAmount <= 0 || $totalAmount > 9999999999.99)) {
-        $errorMessage = 'The total must be greater than zero and cannot exceed ₱9,999,999,999.99.';
+        $errorMessage = 'The total must be greater than zero and cannot exceed ' . app_currency_symbol($pdo) . '9,999,999,999.99.';
     }
 
     if (
@@ -2164,7 +2162,7 @@ if (
         }
 
         if ((float) $value > 9999999999.99) {
-            $errorMessage = 'Each payment amount cannot exceed ₱9,999,999,999.99.';
+            $errorMessage = 'Each payment amount cannot exceed ' . app_currency_symbol($pdo) . '9,999,999,999.99.';
             break;
         }
 
@@ -2175,7 +2173,7 @@ if (
     if ($errorMessage === '' && $totalAmount <= 0) {
         $errorMessage = 'Enter an amount in at least one payment method.';
     } elseif ($errorMessage === '' && $totalAmount > 9999999999.99) {
-        $errorMessage = 'The transaction total cannot exceed ₱9,999,999,999.99.';
+            $errorMessage = 'The transaction total cannot exceed ' . app_currency_symbol($pdo) . '9,999,999,999.99.';
     }
 
     if ($errorMessage === '' && $revenueCategory === 'Others') {
@@ -3084,7 +3082,7 @@ if ($isRevenueChartsPartial) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Collections &amp; Revenue | Katunggan Accounting Management System</title>
+    <title><?= app_page_title($pdo, 'Collections & Revenue') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -3336,13 +3334,13 @@ if ($isRevenueChartsPartial) {
                             <div class="shift-detail-meta" aria-label="Shift report activity" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 16px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #334155; font-size: 12px; line-height: 1.45;">
                                 <span><strong style="color: #64748b;">Prepared by</strong> <?= escapeHtml((string)($report['prepared_by_name'] ?? $report['prepared_by'] ?? 'Unknown')) ?></span>
                                 <?php if (!$samePreparedAndSubmittedUser && ($submittedByName !== '' || !empty($report['submitted_at']))): ?>
-                                    <span><strong style="color: #64748b;">Submitted by</strong> <?= escapeHtml($submittedByName !== '' ? $submittedByName : 'Unknown') ?><?php if (!empty($report['submitted_at'])): ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['submitted_at'])) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime((string)$report['submitted_at']))) ?></time><?php endif; ?></span>
+                                    <span><strong style="color: #64748b;">Submitted by</strong> <?= escapeHtml($submittedByName !== '' ? $submittedByName : 'Unknown') ?><?php if (!empty($report['submitted_at'])): ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['submitted_at'])) ?>"><?= escapeHtml(pi_datetime($report['submitted_at'])) ?></time><?php endif; ?></span>
                                 <?php endif; ?>
                                 <?php if ($displayReportStatus === 'Checked' && !empty($report['verified_at'])): ?>
-                                    <span><strong style="color: #64748b;">Verified by</strong> <?= escapeHtml((string)($report['verified_by_name'] ?? $report['checked_by'] ?? 'Manager')) ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['verified_at'])) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime((string)$report['verified_at']))) ?></time></span>
+                                    <span><strong style="color: #64748b;">Verified by</strong> <?= escapeHtml((string)($report['verified_by_name'] ?? $report['checked_by'] ?? 'Manager')) ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['verified_at'])) ?>"><?= escapeHtml(pi_datetime($report['verified_at'])) ?></time></span>
                                 <?php endif; ?>
                                 <?php if ($report['status'] === 'Returned for Correction' && !empty($report['returned_at'])): ?>
-                                    <span><strong style="color: #64748b;">Returned by</strong> <?= escapeHtml((string)($report['returned_by_name'] ?? 'Unknown')) ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['returned_at'])) ?>"><?= escapeHtml(date('M j, Y, g:i A', strtotime((string)$report['returned_at']))) ?></time></span>
+                                    <span><strong style="color: #64748b;">Returned by</strong> <?= escapeHtml((string)($report['returned_by_name'] ?? 'Unknown')) ?> · <time datetime="<?= escapeHtml(str_replace(' ', 'T', (string)$report['returned_at'])) ?>"><?= escapeHtml(pi_datetime($report['returned_at'])) ?></time></span>
                                 <?php endif; ?>
                             </div>
 
@@ -3925,7 +3923,7 @@ if ($isRevenueChartsPartial) {
                                     </div>
                                     <div class="receipt-items-header">
                                         <span>Revenue Category</span>
-                                        <span>Amount (₱)</span>
+                                        <span>Amount (<?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>)</span>
                                         <span>Control Number</span>
                                         <span class="payment-method-heading">Payment Method</span>
                                         <span></span>
@@ -3957,7 +3955,7 @@ if ($isRevenueChartsPartial) {
                                                 </div>
                                                 <div class="category-amount-wrap">
                                                     <div class="currency-input-prefix">
-                                                        <span aria-hidden="true">₱</span>
+                                                        <span aria-hidden="true"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?></span>
                                                         <input type="text" inputmode="decimal" data-money-input
                                                                class="category-amount-input"
                                                                name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][amount]"
@@ -4016,19 +4014,19 @@ if ($isRevenueChartsPartial) {
                 <div class="batch-summary-bar" id="batchSummaryBar" hidden>
                     <div class="batch-summary-stat">
                         <span class="stat-label">Receipt Cash</span>
-                        <strong class="stat-value" id="summaryCashTotal">₱0.00</strong>
+                        <strong class="stat-value" id="summaryCashTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong>
                     </div>
                     <div class="batch-summary-stat">
                         <span class="stat-label">Receipt Card</span>
-                        <strong class="stat-value" id="summaryCardTotal">₱0.00</strong>
+                        <strong class="stat-value" id="summaryCardTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong>
                     </div>
                     <div class="batch-summary-stat">
                         <span class="stat-label">Receipt Online</span>
-                        <strong class="stat-value" id="summaryOnlineTotal">₱0.00</strong>
+                        <strong class="stat-value" id="summaryOnlineTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong>
                     </div>
                     <div class="batch-summary-stat highlight-total">
                         <span class="stat-label">Receipt Revenue Total</span>
-                        <strong class="stat-value" id="summaryGrandTotal">₱0.00</strong>
+                        <strong class="stat-value" id="summaryGrandTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong>
                     </div>
                 </div>
 
@@ -4056,7 +4054,7 @@ if ($isRevenueChartsPartial) {
                         </div>
                         <div class="category-amount-wrap">
                             <div class="currency-input-prefix">
-                                <span aria-hidden="true">₱</span>
+                                <span aria-hidden="true"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?></span>
                                 <input type="text" inputmode="decimal" data-money-input
                                        class="category-amount-input"
                                        name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][amount]"
@@ -4104,7 +4102,7 @@ if ($isRevenueChartsPartial) {
                                 </div>
                                 <div class="receipt-items-header">
                                     <span>Revenue Category</span>
-                                    <span>Amount (₱)</span>
+                                    <span>Amount (<?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>)</span>
                                     <span>Control Number</span>
                                     <span class="payment-method-heading">Payment Method</span>
                                     <span></span>

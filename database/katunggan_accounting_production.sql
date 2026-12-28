@@ -124,9 +124,9 @@ CREATE TABLE `app_users` (
   `failed_login_attempts` int(10) unsigned NOT NULL DEFAULT 0,
   `locked_until` datetime DEFAULT NULL,
   `must_change_password` tinyint(1) NOT NULL DEFAULT 0,
-  `profile_photo_path` varchar(64) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `last_login` datetime DEFAULT NULL,
+  `password_changed_at` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `username` (`username`),
   KEY `fk_app_users_role` (`role_id`),
@@ -1309,11 +1309,19 @@ ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(
 -- SECTION 5: SECURITY SETTINGS & SYSTEM CONFIGURATION
 -- -----------------------------------------------------------------------------
 INSERT INTO `app_security_settings` (`setting_key`, `setting_value`) VALUES
-('organization_name', 'Katunggan Beach Resort'),
-('currency_symbol', 'PHP'),
+('currency_symbol', '₱'),
+('system_name', 'Katunggan Accounting Management System'),
+('business_name', 'Katunggan Beach Resort'),
+('business_address', ''),
+('business_contact', ''),
+('business_email', ''),
+('currency_code', 'PHP'),
+('date_format', 'm-d-Y'),
+('time_zone', 'Asia/Manila'),
+('default_landing_page', 'index.php'),
 ('default_accounting_period', 'Calendar'),
 ('inventory_costing_method', 'Weighted Average')
-ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`);
+ON DUPLICATE KEY UPDATE `setting_value` = `setting_value`;
 
 
 INSERT INTO `accounting_category_mappings`

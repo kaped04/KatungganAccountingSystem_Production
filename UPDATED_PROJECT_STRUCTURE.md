@@ -31,8 +31,7 @@ KatungganAccountingSystem_Production/
 │   ├── notifications.php
 │   ├── pagination.php
 │   ├── permissions.php
-│   ├── profile_photo_section.php
-│   ├── profile_photos.php
+│   ├── account_section.php
 │   ├── purchase_inventory.php
 │   ├── revenue_categories.php
 │   ├── sidebar.php
@@ -62,7 +61,6 @@ KatungganAccountingSystem_Production/
 │   ├── login.php
 │   ├── logout.php
 │   ├── notification_action.php
-│   ├── profile_photo.php
 │   ├── purchases.php
 │   ├── reports.php
 │   ├── settings.php
@@ -94,7 +92,7 @@ KatungganAccountingSystem_Production/
 │       ├── header.js
 │       ├── inventory.js
 │       ├── plain_report_print.js
-│       ├── profile-photo.js
+│       ├── account.js
 │       ├── purchases.js
 │       └── settings-tabs.js
 └── storage/
@@ -103,8 +101,6 @@ KatungganAccountingSystem_Production/
 │   │   └── .gitkeep
 │   ├── invoices/
 │   │   └── .gitkeep
-│   └── profile_photos/
-│       └── .gitkeep
 ```
 
 Historical audits, implementation reports, and dated design specifications

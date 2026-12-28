@@ -4,6 +4,9 @@ require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 
 $user = auth_current_user($pdo);
+$loginBusinessName = app_general_setting($pdo, 'business_name');
+$loginSystemName = app_general_setting($pdo, 'system_name');
+$loginCurrencySymbol = app_currency_symbol($pdo);
 if ($user !== null) {
     $target = auth_safe_redirect_target((string)($_GET['next'] ?? 'index.php'));
     header('Location: ' . auth_resolve_login_redirect($pdo, $target));
@@ -62,7 +65,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $error = 'Too many sign-in attempts. Please try again later.';
             } else {
                 $stmt = $pdo->prepare(
-                    "SELECT u.id, u.username, u.full_name, u.profile_photo_path, u.password_hash, u.role_id, u.status,
+                    "SELECT u.id, u.username, u.full_name, u.password_hash, u.role_id, u.status,
                             u.failed_login_attempts, u.locked_until,
                             (u.locked_until IS NOT NULL AND u.locked_until > NOW()) AS is_locked,
                             TIMESTAMPDIFF(SECOND, NOW(), u.locked_until) AS seconds_remaining,
@@ -104,8 +107,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         : password_verify($password, '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345');
 
                     if ($account && $account['status'] === 'Active' && $isPasswordValid) {
-                        $pdo->prepare('UPDATE app_users SET last_login = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
-                            ->execute([(int)$account['id']]);
                         $pdo->prepare('UPDATE app_login_rate_limits SET failed_attempts = 0, locked_until = NULL, window_started_at = NOW() WHERE scope = ? AND identifier_hash = ?')
                             ->execute(['username', $usernameRateState['hash']]);
                         $pdo->commit();
@@ -160,16 +161,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 auth_clear_identity();
                 $error = 'Sign in is temporarily unavailable. Please try again.';
             } else {
+                try {
+                    $pdo->prepare('UPDATE app_users SET last_login = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?')
+                        ->execute([(int)$authenticatedAccount['id']]);
+                } catch (Throwable $loginStampError) {
+                    error_log('Unable to update successful login timestamp: ' . $loginStampError->getMessage());
+                }
                 $_SESSION['auth_user_id'] = (int)$authenticatedAccount['id'];
                 $_SESSION['auth_username'] = (string)$authenticatedAccount['username'];
                 $_SESSION['user_id'] = (int)$authenticatedAccount['id'];
                 $_SESSION['user_name'] = (string)$authenticatedAccount['full_name'];
                 $_SESSION['user_role'] = (string)$authenticatedAccount['role_name'];
-                $_SESSION['user_profile_photo'] = $authenticatedAccount['profile_photo_path'] !== null ? (string)$authenticatedAccount['profile_photo_path'] : null;
                 $_SESSION['role_id'] = (int)$authenticatedAccount['role_id'];
                 $_SESSION['must_change_password'] = !empty($authenticatedAccount['must_change_password']);
                 $_SESSION['auth_pwd_token'] = substr(hash('sha256', (string)$authenticatedAccount['password_hash']), 0, 16);
                 $_SESSION['auth_last_activity_at'] = time();
+                $_SESSION['auth_login_at'] = date('Y-m-d H:i:s');
                 unset($_SESSION['expenses_previous_identity'], $_SESSION['pi_user_name'], $_SESSION['pi_user_role']);
 
                 if (!empty($authenticatedAccount['must_change_password'])) {
@@ -188,7 +195,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Login | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Login') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -201,7 +208,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     <main class="auth-fullscreen-split">
         <!-- Left Section (50% Frame with Rounded Rectangle Gradient Illustration Panel) -->
         <div class="auth-brand-side">
-            <section class="auth-brand-panel" aria-label="Katunggan Cove Resort Accounting System">
+            <section class="auth-brand-panel" aria-label="<?= htmlspecialchars(trim($loginBusinessName . ' ' . $loginSystemName), ENT_QUOTES, 'UTF-8') ?>">
             <div class="auth-brand-bg-pattern" aria-hidden="true"></div>
             <div class="auth-brand-glow-1" aria-hidden="true"></div>
             <div class="auth-brand-glow-2" aria-hidden="true"></div>
@@ -209,7 +216,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             <div class="auth-brand-content">
                 <!-- Large Modern Accounting & Technology Dashboard Illustration -->
                 <div class="auth-illustration-container">
-                    <svg class="auth-accounting-illustration" viewBox="0 0 540 370" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Katunggan Accounting Technology Dashboard Illustration">
+                    <svg class="auth-accounting-illustration" viewBox="0 0 540 370" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="<?= htmlspecialchars($loginSystemName, ENT_QUOTES, 'UTF-8') ?> dashboard illustration">
                         <defs>
                             <!-- Ambient Background Gradients -->
                             <linearGradient id="illBgGlow" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -328,7 +335,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
                         <!-- Title Badge -->
                         <rect x="145" y="38" width="160" height="14" rx="4" fill="#1e293b"/>
-                        <text x="155" y="48.5" fill="#94a3b8" font-size="8.5" font-family="'Poppins', sans-serif" font-weight="600">KATUNGGAN LEDGER</text>
+                        <text x="155" y="48.5" fill="#94a3b8" font-size="8.5" font-family="'Poppins', sans-serif" font-weight="600"><?= htmlspecialchars($loginBusinessName, ENT_QUOTES, 'UTF-8') ?> LEDGER</text>
 
                         <!-- Live Status Pill -->
                         <rect x="400" y="39" width="46" height="13" rx="6.5" fill="#064e3b" stroke="#059669" stroke-width="0.7"/>
@@ -340,7 +347,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         <g transform="translate(95, 66)">
                             <rect x="0" y="0" width="108" height="46" rx="6" fill="#1e293b" fill-opacity="0.75" stroke="#334155" stroke-width="0.8"/>
                             <text x="10" y="14" fill="#94a3b8" font-size="7.5" font-family="'Poppins', sans-serif" font-weight="600">TOTAL REVENUE</text>
-                            <text x="10" y="29" fill="#f8fafc" font-size="12" font-family="'Poppins', sans-serif" font-weight="700">₱2,845,900</text>
+                            <text x="10" y="29" fill="#f8fafc" font-size="12" font-family="'Poppins', sans-serif" font-weight="700"><?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>2,845,900</text>
                             <rect x="10" y="34" width="34" height="8" rx="4" fill="#065f46"/>
                             <text x="14" y="40.5" fill="#34d399" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700">▲ +18.4%</text>
                         </g>
@@ -349,7 +356,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         <g transform="translate(216, 66)">
                             <rect x="0" y="0" width="108" height="46" rx="6" fill="#1e293b" fill-opacity="0.75" stroke="#334155" stroke-width="0.8"/>
                             <text x="10" y="14" fill="#94a3b8" font-size="7.5" font-family="'Poppins', sans-serif" font-weight="600">OPERATING EXPENSES</text>
-                            <text x="10" y="29" fill="#f8fafc" font-size="12" font-family="'Poppins', sans-serif" font-weight="700">₱1,120,450</text>
+                            <text x="10" y="29" fill="#f8fafc" font-size="12" font-family="'Poppins', sans-serif" font-weight="700"><?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>1,120,450</text>
                             <rect x="10" y="36" width="88" height="3.5" rx="1.75" fill="#0f172a"/>
                             <rect x="10" y="36" width="54" height="3.5" rx="1.75" fill="#818cf8"/>
                         </g>
@@ -358,7 +365,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         <g transform="translate(337, 66)">
                             <rect x="0" y="0" width="108" height="46" rx="6" fill="#1e293b" fill-opacity="0.75" stroke="#334155" stroke-width="0.8"/>
                             <text x="10" y="14" fill="#94a3b8" font-size="7.5" font-family="'Poppins', sans-serif" font-weight="600">NET ASSETS</text>
-                            <text x="10" y="29" fill="#38bdf8" font-size="12" font-family="'Poppins', sans-serif" font-weight="700">₱1,725,450</text>
+                            <text x="10" y="29" fill="#38bdf8" font-size="12" font-family="'Poppins', sans-serif" font-weight="700"><?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>1,725,450</text>
                             <rect x="10" y="34" width="46" height="8" rx="4" fill="#0369a1" fill-opacity="0.5"/>
                             <text x="14" y="40.5" fill="#7dd3fc" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700">BALANCED</text>
                         </g>
@@ -383,7 +390,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <!-- Peak Tooltip Badge -->
                             <g transform="translate(162, 1)">
                                 <rect x="0" y="0" width="56" height="11" rx="3" fill="#0f172a" stroke="#c084fc" stroke-width="0.7"/>
-                                <text x="28" y="8" fill="#f8fafc" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700" text-anchor="middle">₱428.5k PEAK</text>
+                                <text x="28" y="8" fill="#f8fafc" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700" text-anchor="middle"><?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>428.5k PEAK</text>
                             </g>
                         </g>
 
@@ -406,7 +413,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <!-- Row 1 -->
                             <text x="12" y="16" fill="#f1f5f9" font-size="7.5" font-family="'Poppins', sans-serif" font-weight="600">Room Villa #108 Settlement</text>
                             <text x="195" y="16" fill="#94a3b8" font-size="7" font-family="'Poppins', sans-serif">Direct Payment</text>
-                            <text x="260" y="16" fill="#34d399" font-size="8" font-family="'Poppins', sans-serif" font-weight="700">+₱24,500.00</text>
+                            <text x="260" y="16" fill="#34d399" font-size="8" font-family="'Poppins', sans-serif" font-weight="700">+<?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>24,500.00</text>
                             <rect x="310" y="8" width="30" height="11" rx="3" fill="#065f46"/>
                             <text x="325" y="16" fill="#34d399" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700" text-anchor="middle">POSTED</text>
 
@@ -415,7 +422,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <!-- Row 2 -->
                             <text x="12" y="41" fill="#f1f5f9" font-size="7.5" font-family="'Poppins', sans-serif" font-weight="600">PO-2026-081 Kitchen Produce</text>
                             <text x="195" y="41" fill="#94a3b8" font-size="7" font-family="'Poppins', sans-serif">Stock Received</text>
-                            <text x="260" y="41" fill="#93c5fd" font-size="8" font-family="'Poppins', sans-serif" font-weight="700">₱18,240.00</text>
+                            <text x="260" y="41" fill="#93c5fd" font-size="8" font-family="'Poppins', sans-serif" font-weight="700"><?= htmlspecialchars($loginCurrencySymbol, ENT_QUOTES, 'UTF-8') ?>18,240.00</text>
                             <rect x="310" y="33" width="30" height="11" rx="3" fill="#1e3a8a"/>
                             <text x="325" y="41" fill="#93c5fd" font-size="6.5" font-family="'Poppins', sans-serif" font-weight="700" text-anchor="middle">VERIFIED</text>
                         </g>
@@ -461,8 +468,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 </div>
 
                 <div class="auth-brand-text">
-                    <h1 class="auth-brand-title">Katunggan Cove Resort</h1>
-                    <p class="auth-brand-subtitle">Accounting Management System</p>
+                    <h1 class="auth-brand-title"><?= htmlspecialchars($loginBusinessName !== '' ? $loginBusinessName : 'General Settings Required', ENT_QUOTES, 'UTF-8') ?></h1>
+                    <p class="auth-brand-subtitle"><?= htmlspecialchars($loginSystemName !== '' ? $loginSystemName : 'System branding is not configured', ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>
         </section>
@@ -473,12 +480,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             <div class="auth-form-inner">
                 <!-- Resort Logo (Not too big) -->
                 <div class="auth-form-logo">
-                    <img src="asset/logo/logo.png" alt="Katunggan Cove Resort Logo">
+                    <img src="asset/logo/logo.png" alt="<?= htmlspecialchars($loginBusinessName, ENT_QUOTES, 'UTF-8') ?> Logo">
                 </div>
 
                 <div class="auth-heading">
                     <h1 class="page-title" id="login-title">Login to your account</h1>
-                    <p class="page-description">Use your assigned Katunggan account to continue.</p>
+                    <p class="page-description">Use your assigned account to continue.</p>
                 </div>
 
                 <?php if ($needsSetup): ?>
@@ -492,14 +499,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     </div>
                 <?php endif; ?>
 
-                <?php if ($error !== ''): ?>
-                    <div class="notice notice-error auth-error" role="alert">
-                        <svg class="notice-svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
-                        </svg>
-                        <span class="auth-error-text"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></span>
-                    </div>
-                <?php endif; ?>
+                <div class="notice notice-error auth-error auth-error-slot<?= $error === '' ? ' auth-error-empty' : '' ?>" role="alert">
+                    <svg class="notice-svg" viewBox="0 0 20 20" fill="currentColor" width="18" height="18" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
+                    </svg>
+                    <span class="auth-error-text"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></span>
+                </div>
 
                 <form class="auth-form" method="post" action="login.php" autocomplete="on">
                     <input type="hidden" name="_auth_csrf" value="<?= htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') ?>">
@@ -543,9 +548,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
                     <button class="btn btn-primary auth-submit" type="submit">
                         <span>Login</span>
-                        <svg class="submit-arrow" viewBox="0 0 20 20" fill="currentColor" width="18" height="18" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M10.293 3.293a1 1 0 011.414 0l6 6a1 1 0 010 1.414l-6 6a1 1 0 01-1.414-1.414L14.586 11H3a1 1 0 110-2h11.586l-4.293-4.293a1 1 0 010-1.414z" clip-rule="evenodd" />
-                        </svg>
                     </button>
 
                     <?php if ($showForgotPassword): ?>
@@ -579,6 +581,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     <script>
         document.addEventListener('DOMContentLoaded', function () {
+            const authError = document.querySelector('.auth-error-slot:not(.auth-error-empty)');
+            if (authError) {
+                window.setTimeout(function () {
+                    authError.classList.add('auth-error-dismissed');
+                    authError.setAttribute('aria-hidden', 'true');
+                }, 4000);
+            }
+
             const toggleBtn = document.getElementById('togglePassword');
             const passwordInput = document.getElementById('password');
             if (!toggleBtn || !passwordInput) return;

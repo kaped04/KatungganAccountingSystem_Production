@@ -12,7 +12,8 @@ document.addEventListener('DOMContentLoaded', function () {
         const usernameInput = document.getElementById('editProfileUsername');
         const nameDisplay = document.getElementById('profileInfoNameDisplay');
         const usernameDisplay = document.getElementById('profileInfoUsernameDisplay');
-        const summaryName = document.getElementById('profileSummaryName');
+        const summaryName = document.getElementById('accountSummaryName');
+        const summaryInitial = document.getElementById('accountAvatarInitial');
         const successNotice = document.getElementById('profileInfoSuccessNotice');
         const errorNotice = document.getElementById('profileInfoErrorNotice');
         const saveButton = document.getElementById('saveProfileInfoBtn');
@@ -91,7 +92,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
             }).then(function (result) {
                 if (!result.ok || !result.data || !result.data.success) {
-                    showNotice(errorNotice, (result.data && result.data.error) || 'We could not update your profile. Please try again.');
+                    showNotice(errorNotice, (result.data && result.data.error) || 'We could not update your account. Please try again.');
                     return;
                 }
 
@@ -100,10 +101,19 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (nameDisplay) nameDisplay.textContent = updatedName;
                 if (usernameDisplay) usernameDisplay.textContent = updatedUsername;
                 if (summaryName) summaryName.textContent = updatedName;
+                const headerName = document.querySelector('.shared-user-name');
+                const headerInitial = document.querySelector('.shared-profile-initial');
+                if (headerName) headerName.textContent = updatedName;
+                if (summaryInitial) {
+                    const firstName = updatedName.trim().split(/\s+/)[0] || '';
+                    const initial = firstName ? Array.from(firstName)[0].toLocaleUpperCase() : 'U';
+                    summaryInitial.textContent = initial;
+                    if (headerInitial) headerInitial.textContent = initial;
+                }
                 fullNameInput.value = updatedName;
                 usernameInput.value = updatedUsername;
                 setEditing(false);
-                showNotice(successNotice, result.data.message || 'Your profile information has been updated successfully.');
+                showNotice(successNotice, result.data.message || 'Your account information has been updated successfully.');
             }).catch(function () {
                 showNotice(errorNotice, 'Unable to reach the server. Please check your connection and try again.');
             }).finally(function () {
@@ -113,19 +123,6 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         });
     })();
-
-    const addProfilePhotoBtn = document.getElementById('addProfilePhotoBtn') || document.getElementById('togglePhotoEditBtn');
-    const photoEditDrawer = document.getElementById('photoEditDrawer');
-    const browsePhotoBtn = document.getElementById('browsePhotoBtn');
-    const fileInput = document.getElementById('profilePhotoFile');
-    const selectionBar = document.getElementById('profilePhotoSelectionBar');
-    const chosenFileName = document.getElementById('chosenFileName');
-    const submitButton = document.getElementById('profilePhotoSubmit');
-    const cancelPhotoEditBtn = document.getElementById('cancelPhotoEditBtn');
-
-    const previewImage = document.getElementById('profilePhotoPreviewImage');
-    const previewInitials = document.getElementById('profilePhotoPreviewInitials');
-    const form = document.getElementById('profilePhotoForm');
 
     // Two-step Change Password modal
     (function initChangePasswordModal() {
@@ -468,144 +465,4 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     })();
 
-    if (!form || !fileInput) return;
-
-    // Cache original preview state
-    const originalImageUrl = previewImage && !previewImage.hidden && previewImage.getAttribute('src')
-        ? previewImage.getAttribute('src')
-        : null;
-    const originalHasImage = Boolean(originalImageUrl && originalImageUrl.trim() !== '');
-
-    let currentObjectUrl = null;
-
-    if (previewImage) {
-        previewImage.addEventListener('error', function () {
-            previewImage.hidden = true;
-            if (previewInitials) previewInitials.hidden = false;
-        });
-    }
-
-    // "Add Profile Photo" button click directly opens drawer & triggers file selection
-    if (addProfilePhotoBtn && photoEditDrawer) {
-        addProfilePhotoBtn.addEventListener('click', function () {
-            photoEditDrawer.hidden = false;
-            addProfilePhotoBtn.setAttribute('aria-expanded', 'true');
-            if (fileInput) {
-                fileInput.click();
-            }
-        });
-    }
-
-    // Browse Photo button clicks hidden file input
-    if (browsePhotoBtn && fileInput) {
-        browsePhotoBtn.addEventListener('click', function () {
-            fileInput.click();
-        });
-    }
-
-    // Handle File Selection and Live Preview
-    fileInput.addEventListener('change', function () {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-
-        if (file.size > 10 * 1024 * 1024) {
-            alert('Profile photos must be no larger than 10 MB.');
-            resetFileInput();
-            return;
-        }
-
-        const extension = file.name.split('.').pop().toLowerCase();
-        const acceptedExtensions = ['jpg', 'jpeg', 'png', 'webp'];
-        const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-        if (!acceptedExtensions.includes(extension) || (file.type !== '' && !acceptedTypes.includes(file.type))) {
-            alert('Please select a JPG, PNG, or WebP image file.');
-            resetFileInput();
-            return;
-        }
-
-        // Live preview
-        if (currentObjectUrl) {
-            URL.revokeObjectURL(currentObjectUrl);
-        }
-        currentObjectUrl = URL.createObjectURL(file);
-
-        if (previewImage) {
-            previewImage.src = currentObjectUrl;
-            previewImage.hidden = false;
-        }
-        if (previewInitials) {
-            previewInitials.hidden = true;
-        }
-
-        // Show file name & save button
-        if (chosenFileName) {
-            chosenFileName.textContent = file.name;
-            chosenFileName.style.display = 'inline-block';
-        }
-        if (selectionBar) {
-            selectionBar.hidden = false;
-        }
-        if (submitButton) {
-            submitButton.style.display = 'inline-block';
-        }
-    });
-
-    // Helper: Reset file input and preview
-    function resetFileInput() {
-        fileInput.value = '';
-        if (currentObjectUrl) {
-            URL.revokeObjectURL(currentObjectUrl);
-            currentObjectUrl = null;
-        }
-        if (chosenFileName) {
-            chosenFileName.textContent = '';
-            chosenFileName.style.display = 'none';
-        }
-        if (selectionBar) {
-            selectionBar.hidden = true;
-        }
-        if (submitButton) {
-            submitButton.style.display = 'none';
-        }
-
-        if (originalHasImage && previewImage) {
-            previewImage.src = originalImageUrl;
-            previewImage.hidden = false;
-            if (previewInitials) previewInitials.hidden = true;
-        } else {
-            if (previewImage) {
-                previewImage.src = '';
-                previewImage.hidden = true;
-            }
-            if (previewInitials) {
-                previewInitials.hidden = false;
-            }
-        }
-    }
-
-    // Cancel Button
-    if (cancelPhotoEditBtn) {
-        cancelPhotoEditBtn.addEventListener('click', function () {
-            resetFileInput();
-            if (photoEditDrawer) {
-                photoEditDrawer.hidden = true;
-            }
-            if (addProfilePhotoBtn) {
-                addProfilePhotoBtn.setAttribute('aria-expanded', 'false');
-            }
-        });
-    }
-
-    // Form submission state
-    form.addEventListener('submit', function (event) {
-        if (form.dataset.submitting === 'true') {
-            event.preventDefault();
-            return;
-        }
-        form.dataset.submitting = 'true';
-        if (submitButton) {
-            submitButton.disabled = true;
-            submitButton.textContent = 'Saving…';
-        }
-    });
 });

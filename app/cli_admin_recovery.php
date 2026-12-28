@@ -16,6 +16,7 @@ declare(strict_types=1);
  *   CLI Flag Mode:
  *     php app/cli_admin_recovery.php --list
  *     KATUNGGAN_ADMIN_PIN=<pin> php app/cli_admin_recovery.php --create --user <username> --password <new_password> --name <full_name>
+ *     php app/cli_admin_recovery.php --it-super-admin --user <username> --password <new_password> --must-change
  */
 
 if (php_sapi_name() !== 'cli') {
@@ -113,6 +114,7 @@ function cli_execute_recovery(PDO $pdo, string $username, string $newPassword, b
     $update = $pdo->prepare("
         UPDATE app_users
         SET password_hash = ?,
+            password_changed_at = NOW(),
             failed_login_attempts = 0,
             locked_until = NULL,
             status = 'Active',
@@ -140,6 +142,37 @@ function cli_execute_recovery(PDO $pdo, string $username, string $newPassword, b
     return true;
 }
 
+/** Recover only the explicitly designated IT Super Admin through server CLI. */
+function cli_execute_it_super_admin_recovery(PDO $pdo, string $username, string $newPassword): bool
+{
+    if (strlen($newPassword) < 8) {
+        echo "[ERROR] Password must be at least 8 characters in length.\n";
+        return false;
+    }
+
+    $stmt = $pdo->prepare("\n        SELECT u.id, u.username\n        FROM app_users u\n        JOIN app_roles r ON r.id = u.role_id\n        JOIN app_protected_accounts p ON p.user_id = u.id AND p.account_type = 'it_super_admin'\n        WHERE u.username = ? AND r.name = 'IT Super Admin'\n        LIMIT 1\n    ");
+    $stmt->execute([$username]);
+    $itAdmin = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$itAdmin) {
+        echo "[ERROR] The designated IT Super Admin account was not found. No account was changed.\n";
+        return false;
+    }
+
+    $update = $pdo->prepare("\n        UPDATE app_users\n        SET password_hash = ?, password_changed_at = NOW(),\n            failed_login_attempts = 0, locked_until = NULL, must_change_password = 1\n        WHERE id = ?\n    ");
+    $update->execute([password_hash($newPassword, PASSWORD_DEFAULT), (int)$itAdmin['id']]);
+    pi_audit($pdo, 'IT Super Admin Password Recovered via CLI', 'app_users', (int)$itAdmin['id'], [
+        'username' => $itAdmin['username'],
+        'must_change_password' => true,
+        'recovered_via' => 'CLI Server Tool',
+    ], 'CLI System Administrator');
+
+    echo "[SUCCESS] Designated IT Super Admin password recovered.\n";
+    echo "  - Failed login attempts and temporary lockout cleared.\n";
+    echo "  - Password change is required at next login.\n";
+    echo "  - Account status and protected designation were not changed.\n\n";
+    return true;
+}
+
 /**
  * Helper to create a new Admin account via CLI
  */
@@ -157,8 +190,8 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
         echo "[ERROR] Password must be at least 8 characters long.\n";
         return false;
     }
-    if (!preg_match('/^[0-9]{6,12}$/', $pin)) {
-        echo "[ERROR] Security PIN must be 6 to 12 digits.\n";
+    if (!preg_match('/\A[0-9]{8}\z/', $pin)) {
+        echo "[ERROR] Admin Security PIN must contain exactly 8 digits.\n";
         return false;
     }
 
@@ -188,8 +221,8 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
         $pinHash = password_hash($pin, PASSWORD_DEFAULT);
 
         $insertUser = $pdo->prepare(
-            "INSERT INTO app_users (full_name, username, password_hash, role_id, status, failed_login_attempts, created_at)
-             VALUES (?, ?, ?, ?, 'Active', 0, NOW())"
+            "INSERT INTO app_users (full_name, username, password_hash, password_changed_at, role_id, status, failed_login_attempts, created_at)
+             VALUES (?, ?, ?, NOW(), ?, 'Active', 0, NOW())"
         );
         $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
         $newUserId = (int)$pdo->lastInsertId();
@@ -257,7 +290,7 @@ function cli_enable_web_setup(PDO $pdo): void
 }
 
 // Parse command line arguments
-$options = getopt('', ['list', 'user:', 'password:', 'must-change', 'create', 'name:', 'pin:', 'enable-web-setup']);
+$options = getopt('', ['list', 'user:', 'password:', 'must-change', 'create', 'name:', 'pin:', 'enable-web-setup', 'it-super-admin']);
 
 if (isset($options['list'])) {
     $admins = cli_get_admin_users($pdo);
@@ -279,11 +312,21 @@ if (isset($options['create'])) {
         : (string)(getenv('KATUNGGAN_ADMIN_PIN') ?: '');
 
     if ($user === '' || $pass === '' || $pin === '') {
-        echo "[ERROR] --create requires --user, --password, and a 6-12 digit PIN via KATUNGGAN_ADMIN_PIN or --pin. No default PIN is used.\n";
+        echo "[ERROR] --create requires --user, --password, and an 8-digit PIN via KATUNGGAN_ADMIN_PIN or --pin. No default PIN is used.\n";
         exit(1);
     }
     $ok = cli_create_admin($pdo, $user, $name, $pass, $pin);
     exit($ok ? 0 : 1);
+}
+
+if (isset($options['it-super-admin'])) {
+    $user = (string)($options['user'] ?? '');
+    $pass = (string)($options['password'] ?? '');
+    if ($user === '' || $pass === '') {
+        echo "[ERROR] --it-super-admin requires --user and --password. No account was changed.\n";
+        exit(1);
+    }
+    exit(cli_execute_it_super_admin_recovery($pdo, $user, $pass) ? 0 : 1);
 }
 
 if (!empty($options['user']) && !empty($options['password'])) {
@@ -353,10 +396,10 @@ while (true) {
             continue;
         }
 
-        echo "Enter Admin Security PIN (6-12 digits; no default): ";
-        $pin = trim((string)fgets(STDIN));
-        if (!preg_match('/^[0-9]{6,12}$/', $pin)) {
-            echo "[ERROR] Security PIN must be 6 to 12 digits.\n\n";
+        echo "Enter Admin Security PIN (exactly 8 digits; no default): ";
+        $pin = rtrim((string)fgets(STDIN), "\r\n");
+        if (!preg_match('/\A[0-9]{8}\z/', $pin)) {
+            echo "[ERROR] Admin Security PIN must contain exactly 8 digits.\n\n";
             continue;
         }
 

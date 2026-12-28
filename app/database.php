@@ -53,3 +53,6 @@ try {
     }
     exit('Database connection failed. Please check your configuration.');
 }
+
+require_once __DIR__ . '/application_settings.php';
+app_apply_time_zone($pdo);

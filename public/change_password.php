@@ -44,7 +44,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $error = 'New password cannot be the same as your temporary password. Please choose a different password.';
             } else {
                 $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-                $pdo->prepare('UPDATE app_users SET password_hash = ?, must_change_password = 0, failed_login_attempts = 0 WHERE id = ?')->execute([$newHash, $userId]);
+                $pdo->prepare('UPDATE app_users SET password_hash = ?, password_changed_at = NOW(), must_change_password = 0, failed_login_attempts = 0 WHERE id = ?')->execute([$newHash, $userId]);
 
                 $_SESSION['must_change_password'] = false;
                 $_SESSION['auth_pwd_token'] = substr(hash('sha256', $newHash), 0, 16);
@@ -53,7 +53,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     'username' => $row['username'],
                 ], $authUser['name'] . ' [' . $authUser['role'] . ']');
 
-                $_SESSION['flash_notice'] = 'Password updated successfully. Welcome to Katunggan Accounting System.';
+                $_SESSION['flash_notice'] = 'Password updated successfully. Welcome to ' . app_general_setting($pdo, 'system_name') . '.';
                 header('Location: ' . (auth_default_landing_page($pdo) ?? 'settings.php#section-profile'));
                 exit;
             }
@@ -69,7 +69,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Set New Password | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Set New Password') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -209,10 +209,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     <div class="change-pwd-container">
         <div class="change-pwd-card">
             <div class="change-pwd-brand">
-                <img src="asset/logo/logo.png" alt="Katunggan Logo" class="change-pwd-logo">
+                <img src="asset/logo/logo.png" alt="<?= htmlspecialchars(app_general_setting($pdo, 'business_name') !== '' ? app_general_setting($pdo, 'business_name') : 'Business logo', ENT_QUOTES, 'UTF-8') ?>" class="change-pwd-logo">
                 <div>
-                    <h1 class="change-pwd-brand-title">KATUNGGAN</h1>
-                    <p class="change-pwd-brand-sub">Accounting Management System</p>
+                    <h1 class="change-pwd-brand-title"><?= htmlspecialchars(app_general_setting($pdo, 'business_name') !== '' ? app_general_setting($pdo, 'business_name') : 'General Settings Required', ENT_QUOTES, 'UTF-8') ?></h1>
+                    <p class="change-pwd-brand-sub"><?= htmlspecialchars(app_general_setting($pdo, 'system_name') !== '' ? app_general_setting($pdo, 'system_name') : 'System branding is not configured', ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>
 

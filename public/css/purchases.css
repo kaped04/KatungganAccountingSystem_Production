@@ -697,6 +697,14 @@ body.purchases-page .filter-field select,
   box-sizing: border-box !important;
 }
 
+body.purchases-page .filter-field input,
+body.purchases-page .filter-field select {
+  min-height: 40px !important;
+  height: 40px !important;
+  padding: 9px 11px !important;
+  border-radius: 8px !important;
+}
+
 body.purchases-page .modal-body textarea,
 body.purchases-page .form-field textarea,
 body.purchases-page .filter-field textarea,
@@ -2920,6 +2928,62 @@ body.purchases-page .summary-card .summary-note {
 }
 @media (max-width: 520px) {
   #poDetailsModal .order-info-meta-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Purchase Order Details modal readability and receipt summary cleanup. */
+#poDetailsModal .modal-body {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 500;
+}
+#poDetailsModal .modal-body .muted-text,
+#poDetailsModal .modal-body .description-sub {
+  color: #475569 !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  line-height: 1.45;
+}
+#poDetailsModal .order-info-meta-row .label,
+#poDetailsModal .po-details-summary-label,
+#poDetailsModal .receipt-history-meta .label {
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+#poDetailsModal .order-info-meta-row strong,
+#poDetailsModal .receipt-history-meta > div > strong {
+  color: #0f172a;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+#poDetailsModal .po-details-number {
+  font-weight: 700;
+}
+#poDetailsModal .po-details-total-cost,
+#poDetailsModal .receipt-history-total strong {
+  font-weight: 700 !important;
+}
+#poDetailsModal .receipt-history-meta {
+  grid-template-columns: minmax(0, 1fr) minmax(150px, auto);
+}
+#poDetailsModal .receipt-history-total {
+  text-align: right;
+}
+#poDetailsModal .receipt-history-total .label {
+  display: block;
+}
+#poDetailsModal .receipt-history-items-wrap {
+  margin-top: 9px;
+}
+#poDetailsModal .receipt-history-footer {
+  margin-top: 6px;
+  padding-top: 0;
+  border-top: 0;
+}
+@media (max-width: 520px) {
+  #poDetailsModal .receipt-history-meta {
     grid-template-columns: minmax(0, 1fr);
   }
 }

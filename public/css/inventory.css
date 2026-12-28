@@ -811,7 +811,7 @@ td.table-actions {
   display: grid;
   grid-template-columns: minmax(230px, 1.25fr) repeat(3, minmax(155px, 1fr)) auto;
   align-items: end;
-  gap: 12px;
+  gap: 10px;
 }
 
 .inventory-page .filters > .filter-field,
@@ -1554,7 +1554,7 @@ td.table-actions {
 }
 
 .inventory-transaction-actions input[type="date"] {
-  min-height: 36px;
+  min-height: 40px;
 }
 
 .inventory-transaction-table-wrap {
@@ -1773,7 +1773,7 @@ td.table-actions {
   display: flex;
   align-items: flex-end;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 10px;
   margin-bottom: 14px;
 }
 

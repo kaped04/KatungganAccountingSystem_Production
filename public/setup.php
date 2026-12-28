@@ -16,6 +16,8 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/../app/database.php';
+$setupBusinessName = app_general_setting($pdo, 'business_name');
+$setupSystemName = app_general_setting($pdo, 'system_name');
 require_once __DIR__ . '/../app/auth.php';
 
 // Setup is an unauthenticated administrative bootstrap / locked status page.
@@ -89,8 +91,8 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
         $username = trim((string)($_POST['username'] ?? ''));
         $password = (string)($_POST['password'] ?? '');
         $passwordConfirm = (string)($_POST['password_confirm'] ?? '');
-        $pin = trim((string)($_POST['pin'] ?? ''));
-        $pinConfirm = trim((string)($_POST['pin_confirm'] ?? ''));
+        $pin = (string)($_POST['pin'] ?? '');
+        $pinConfirm = (string)($_POST['pin_confirm'] ?? '');
 
         if ($fullName === '' || mb_strlen($fullName) > 160) {
             $error = 'Please enter a valid administrator full name (max 160 characters).';
@@ -100,8 +102,8 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
             $error = 'Password must be at least 8 characters long.';
         } elseif ($password !== $passwordConfirm) {
             $error = 'Passwords do not match. Please verify both password fields.';
-        } elseif ($pin === '' || !preg_match('/^[0-9]{4,8}$/', $pin)) {
-            $error = 'Security PIN must be between 4 and 8 digits.';
+        } elseif (!preg_match('/\A[0-9]{8}\z/', $pin)) {
+            $error = 'Admin Security PIN must contain exactly 8 digits.';
         } elseif ($pin !== $pinConfirm) {
             $error = 'Security PINs do not match. Please verify both PIN fields.';
         } else {
@@ -141,8 +143,8 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
 
                     // Insert the primary Administrator user
                     $insertUser = $pdo->prepare(
-                        "INSERT INTO app_users (full_name, username, password_hash, role_id, status, created_at, last_login)
-                         VALUES (?, ?, ?, ?, 'Active', NOW(), NOW())"
+                        "INSERT INTO app_users (full_name, username, password_hash, role_id, status, created_at, last_login, password_changed_at)
+                         VALUES (?, ?, ?, ?, 'Active', NOW(), NOW(), NOW())"
                     );
                     $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
                     $newUserId = (int)$pdo->lastInsertId();
@@ -185,11 +187,11 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
                     $_SESSION['user_id'] = $newUserId;
                     $_SESSION['user_name'] = $fullName;
                     $_SESSION['user_role'] = 'Admin';
-                    $_SESSION['user_profile_photo'] = null;
                     $_SESSION['role_id'] = $roleId;
+                    $_SESSION['auth_login_at'] = date('Y-m-d H:i:s');
                     unset($_SESSION['expenses_previous_identity'], $_SESSION['pi_user_name'], $_SESSION['pi_user_role']);
 
-                    $_SESSION['setup_success'] = 'Welcome! Your Katunggan Accounting System administrator account has been created successfully.';
+                    $_SESSION['setup_success'] = 'Welcome! Your ' . app_general_setting($pdo, 'system_name') . ' administrator account has been created successfully.';
                     header('Location: index.php');
                     exit;
                 }
@@ -214,107 +216,11 @@ if ($adminExists):
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Setup Locked | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Setup Locked') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
-    <style>
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            background-color: #f8fafc;
-            color: #1e293b;
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-        }
-        .locked-card {
-            background-color: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 12px;
-            padding: 44px 38px 36px;
-            max-width: 500px;
-            width: 100%;
-            box-shadow: 0 10px 25px -5px rgba(8, 48, 107, 0.05), 0 4px 10px -2px rgba(0, 0, 0, 0.03);
-        }
-        .lock-icon-container {
-            width: 54px;
-            height: 54px;
-            border-radius: 12px;
-            background-color: #eef4fc;
-            border: 1px solid rgba(8, 48, 107, 0.12);
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 20px;
-        }
-        .lock-icon {
-            width: 26px;
-            height: 26px;
-        }
-        .locked-title {
-            color: #08306B;
-            font-size: 26px;
-            font-weight: 700;
-            margin-bottom: 14px;
-            letter-spacing: -0.3px;
-            line-height: 1.25;
-        }
-        .locked-desc {
-            color: #334155;
-            font-size: 15px;
-            line-height: 1.65;
-            margin-bottom: 28px;
-        }
-        .btn-signin {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-            background-color: #08306B;
-            color: #ffffff;
-            font-size: 15px;
-            font-weight: 600;
-            text-decoration: none;
-            padding: 12px 24px;
-            border-radius: 8px;
-            box-shadow: 0 4px 12px rgba(8, 48, 107, 0.18);
-            transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
-        }
-        .btn-signin:hover {
-            background-color: #0d3f8a;
-            color: #ffffff;
-            box-shadow: 0 6px 16px rgba(8, 48, 107, 0.25);
-            transform: translateY(-1px);
-        }
-        .btn-signin:active {
-            transform: translateY(0);
-        }
-        .btn-signin:focus-visible {
-            outline: 2px solid #08306B;
-            outline-offset: 3px;
-        }
-        .btn-arrow {
-            transition: transform 0.15s ease;
-        }
-        .btn-signin:hover .btn-arrow {
-            transform: translateX(3px);
-        }
-        .locked-footer {
-            margin-top: 36px;
-            padding-top: 18px;
-            border-top: 1px solid #e2e8f0;
-            color: #64748b;
-            font-size: 13px;
-            line-height: 1.4;
-        }
-    </style>
+    <link rel="stylesheet" href="css/setup-locked.css?v=<?= filemtime(__DIR__ . '/css/setup-locked.css') ?>">
 </head>
-<body>
+<body class="setup-locked-page">
     <main class="locked-card">
         <div class="lock-icon-container">
             <svg class="lock-icon" viewBox="0 0 24 24" fill="none" stroke="#08306B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -330,7 +236,7 @@ if ($adminExists):
                 <path fill-rule="evenodd" d="M10.293 3.293a1 1 0 011.414 0l6 6a1 1 0 010 1.414l-6 6a1 1 0 01-1.414-1.414L14.586 11H3a1 1 0 110-2h11.586l-4.293-4.293a1 1 0 010-1.414z" clip-rule="evenodd" />
             </svg>
         </a>
-        <p class="locked-footer">Katunggan Cove Resort · Accounting Management System</p>
+        <p class="locked-footer"><?= htmlspecialchars(trim($setupBusinessName . ' · ' . $setupSystemName), ENT_QUOTES, 'UTF-8') ?></p>
     </main>
 </body>
 </html>
@@ -343,7 +249,7 @@ endif;
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Initial System Setup | Katunggan Accounting</title>
+    <title><?= app_page_title($pdo, 'Initial System Setup') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
     <link rel="stylesheet" href="css/collections.css">
@@ -357,10 +263,10 @@ endif;
                 <div class="auth-brand-glow"></div>
                 <div class="auth-brand-content">
                     <div class="auth-brand-logo-large">
-                        <img src="asset/logo/logo.png" alt="Katunggan Cove Resort Logo">
+                        <img src="asset/logo/logo.png" alt="<?= htmlspecialchars($setupBusinessName, ENT_QUOTES, 'UTF-8') ?> Logo">
                     </div>
-                    <h1 class="auth-brand-title">Katunggan Cove Resort</h1>
-                    <p class="auth-brand-subtitle">Accounting Management System</p>
+                    <h1 class="auth-brand-title"><?= htmlspecialchars($setupBusinessName !== '' ? $setupBusinessName : 'General Settings Required', ENT_QUOTES, 'UTF-8') ?></h1>
+                    <p class="auth-brand-subtitle"><?= htmlspecialchars($setupSystemName !== '' ? $setupSystemName : 'System branding is not configured', ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>
 
@@ -453,9 +359,9 @@ endif;
                             </div>
 
                             <div class="form-field">
-                                <label for="pin">Security PIN (4 to 8 digits)</label>
+                                <label for="pin">Admin Security PIN (8 digits)</label>
                                 <div class="password-field-wrapper">
-                                    <input id="pin" name="pin" type="password" inputmode="numeric" required pattern="[0-9]{4,8}" maxlength="8" autocomplete="off" placeholder="e.g. 1234 (used for security authorization)">
+                                    <input id="pin" name="pin" type="password" inputmode="numeric" required pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" placeholder="Enter an 8-digit PIN (used for security authorization)">
                                     <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -472,7 +378,7 @@ endif;
                             <div class="form-field">
                                 <label for="pin_confirm">Confirm Security PIN</label>
                                 <div class="password-field-wrapper">
-                                    <input id="pin_confirm" name="pin_confirm" type="password" inputmode="numeric" required pattern="[0-9]{4,8}" maxlength="8" autocomplete="off" placeholder="Re-enter your security PIN">
+                                    <input id="pin_confirm" name="pin_confirm" type="password" inputmode="numeric" required pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" placeholder="Re-enter your 8-digit PIN">
                                     <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -490,7 +396,7 @@ endif;
                         </form>
                     <?php endif; ?>
 
-                    <p class="auth-footer">Katunggan Cove Resort · Accounting Management System</p>
+                    <p class="auth-footer"><?= htmlspecialchars(trim($setupBusinessName . ' · ' . $setupSystemName), ENT_QUOTES, 'UTF-8') ?></p>
                 </div>
             </div>
         </section>
@@ -631,9 +537,9 @@ endif;
                         showModal('Password Error', 'Passwords do not match. Please verify both password fields.', 'password_confirm', 'Change Password');
                         return;
                     }
-                    if (!/^[0-9]{4,8}$/.test(pin)) {
+                    if (!/^[0-9]{8}$/.test(pin)) {
                         e.preventDefault();
-                        showModal('Security PIN Invalid', 'Security PIN must be between 4 and 8 digits.', 'pin', 'Change PIN');
+                        showModal('Security PIN Invalid', 'Admin Security PIN must contain exactly 8 digits.', 'pin', 'Change PIN');
                         return;
                     }
                     if (pin !== pinConf) {

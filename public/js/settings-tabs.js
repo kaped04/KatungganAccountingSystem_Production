@@ -7,9 +7,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (!navLinks.length || !sections.length) return;
 
-    let isUserClickScrolling = false;
-    let scrollTimeout = null;
-
     function setActiveLink(targetId) {
         navLinks.forEach(function (link) {
             const isMatch = link.getAttribute('data-nav-target') === targetId;
@@ -22,45 +19,28 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    function scrollToSection(targetId, updateUrl = true) {
+    function showSection(targetId, updateHistory = true) {
         const targetSection = document.getElementById(targetId);
         if (!targetSection) return;
 
-        isUserClickScrolling = true;
+        sections.forEach(function (section) {
+            section.hidden = section !== targetSection;
+        });
         setActiveLink(targetId);
 
-        if (updateUrl && history.replaceState) {
-            history.replaceState(null, '', '#' + targetId);
+        if (updateHistory && history.pushState) {
+            history.pushState({ settingsSection: targetId }, '', '#' + targetId);
         }
 
-        if (contentArea && window.getComputedStyle(contentArea).overflowY === 'auto') {
-            const containerRect = contentArea.getBoundingClientRect();
-            const targetRect = targetSection.getBoundingClientRect();
-            const currentScrollTop = contentArea.scrollTop;
-            const targetOffsetTop = targetRect.top - containerRect.top + currentScrollTop;
-
-            contentArea.scrollTo({
-                top: Math.max(0, targetOffsetTop - 12),
-                behavior: 'smooth'
-            });
-        } else {
-            targetSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-
-        clearTimeout(scrollTimeout);
-        scrollTimeout = setTimeout(function () {
-            isUserClickScrolling = false;
-        }, 700);
+        if (contentArea) contentArea.scrollTop = 0;
+        window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     // Click handler for sidebar navigation links
     navLinks.forEach(function (link) {
         link.addEventListener('click', function (e) {
             e.preventDefault();
-            const targetId = this.getAttribute('data-nav-target');
-            if (targetId) {
-                scrollToSection(targetId, true);
-            }
+            showSection(this.getAttribute('data-nav-target'), true);
         });
     });
 
@@ -68,114 +48,16 @@ document.addEventListener('DOMContentLoaded', function () {
     scrollLinks.forEach(function (link) {
         link.addEventListener('click', function (e) {
             e.preventDefault();
-            const targetId = this.getAttribute('data-section-target');
-            if (targetId) {
-                scrollToSection(targetId, true);
-            }
+            showSection(this.getAttribute('data-section-target'), true);
         });
     });
 
-    // Scrollspy: update active sidebar pill on scroll
-    function onScrollSpy() {
-        if (isUserClickScrolling) return;
-
-        // Desktop layout where contentArea is the scrolling container
-        if (contentArea && window.getComputedStyle(contentArea).overflowY === 'auto') {
-            const containerRect = contentArea.getBoundingClientRect();
-            const scrollRemaining = contentArea.scrollHeight - contentArea.scrollTop - contentArea.clientHeight;
-
-            // If user scrolled near the bottom of the container, activate the last visible section
-            if (scrollRemaining <= 45) {
-                const lastSection = sections[sections.length - 1];
-                if (lastSection) {
-                    setActiveLink(lastSection.id);
-                    return;
-                }
-            }
-
-            // Threshold: section top is at or above 90px from container top
-            const threshold = containerRect.top + 90;
-            let currentSectionId = null;
-
-            sections.forEach(function (sec) {
-                const rect = sec.getBoundingClientRect();
-                if (rect.top <= threshold) {
-                    currentSectionId = sec.id;
-                }
-            });
-
-            if (!currentSectionId && sections.length > 0) {
-                currentSectionId = sections[0].id;
-            }
-
-            if (currentSectionId) {
-                setActiveLink(currentSectionId);
-            }
-            return;
-        }
-
-        // Mobile fallback where window is the scrolling container
-        const viewportHeight = window.innerHeight;
-        const scrollY = window.scrollY || window.pageYOffset;
-        const totalHeight = document.documentElement.scrollHeight;
-
-        if (scrollY + viewportHeight >= totalHeight - 45) {
-            const lastSection = sections[sections.length - 1];
-            if (lastSection) {
-                setActiveLink(lastSection.id);
-                return;
-            }
-        }
-
-        const offset = 140;
-        let currentSectionId = null;
-
-        sections.forEach(function (sec) {
-            const rect = sec.getBoundingClientRect();
-            if (rect.top <= offset) {
-                currentSectionId = sec.id;
-            }
-        });
-
-        if (!currentSectionId && sections.length > 0) {
-            currentSectionId = sections[0].id;
-        }
-
-        if (currentSectionId) {
-            setActiveLink(currentSectionId);
-        }
-    }
-
-    let ticking = false;
-    function handleScroll() {
-        if (!ticking) {
-            window.requestAnimationFrame(function () {
-                onScrollSpy();
-                ticking = false;
-            });
-            ticking = true;
-        }
-    }
-
-    if (contentArea) {
-        contentArea.addEventListener('scroll', handleScroll, { passive: true });
-    }
-    window.addEventListener('scroll', handleScroll, { passive: true });
-
-    // Allow scrolling anywhere over the stationary sidebar to scroll the right content
-    if (navSidebar && contentArea) {
-        navSidebar.addEventListener('wheel', function (e) {
-            contentArea.scrollTop += e.deltaY;
-        }, { passive: true });
-    }
-
-    // Handle initial hash or query parameter on page load
-    function handleInitialPosition() {
+    function hashTarget() {
         const hash = (window.location.hash || '').toLowerCase();
         const hashMap = {
             '#section-profile': 'section-profile',
             '#my-profile': 'section-profile',
-            '#profile-photo': 'section-profile',
+            '#account': 'section-profile',
             '#tab-profile': 'section-profile',
 
             '#section-security': 'section-security',
@@ -206,37 +88,23 @@ document.addEventListener('DOMContentLoaded', function () {
             '#tab-maintenance': 'section-maintenance'
         };
 
-        if (hashMap[hash]) {
-            setTimeout(function () {
-                scrollToSection(hashMap[hash], false);
-            }, 100);
-            return;
-        }
+        if (hashMap[hash]) return hashMap[hash];
 
         const params = new URLSearchParams(window.location.search);
-        if (params.has('role')) {
-            setTimeout(function () {
-                scrollToSection('section-roles', false);
-            }, 100);
-            return;
-        }
-        if (params.has('download_backup_id')) {
-            setTimeout(function () {
-                scrollToSection('section-backups', false);
-            }, 100);
-            return;
-        }
+        if (params.has('role')) return 'section-roles';
+        if (params.has('download_backup_id')) return 'section-backups';
 
         const initialSection = document.body.getAttribute('data-initial-section');
-        if (initialSection && document.getElementById(initialSection)) {
-            setTimeout(function () {
-                scrollToSection(initialSection, false);
-            }, 100);
-            return;
-        }
-
-        onScrollSpy();
+        return initialSection || sections[0].id;
     }
+
+    function syncSectionFromUrl() {
+        showSection(hashTarget(), false);
+    }
+
+    window.addEventListener('popstate', syncSectionFromUrl);
+    window.addEventListener('hashchange', syncSectionFromUrl);
+    syncSectionFromUrl();
 
     // Dropdown menu handler for User Accounts Options
     document.addEventListener('click', function (e) {
@@ -299,5 +167,4 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    handleInitialPosition();
 });

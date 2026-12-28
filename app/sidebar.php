@@ -5,6 +5,9 @@ require_once __DIR__ . '/permissions.php';
 $currentPage = basename($_SERVER['PHP_SELF']);
 $currentTab = str_replace('_', '-', trim((string)($_GET['tab'] ?? '')));
 $sidebarUser = isset($pdo) ? auth_current_user($pdo) : null;
+$sidebarGeneralSettings = isset($pdo) ? app_general_settings($pdo) : [];
+$sidebarBusinessName = trim((string)($sidebarGeneralSettings['business_name'] ?? ''));
+$sidebarSystemName = trim((string)($sidebarGeneralSettings['system_name'] ?? ''));
 $sidebarIsItSuperAdmin = $sidebarUser !== null && auth_is_it_super_admin($pdo, $sidebarUser);
 $sidebarIsManager = $sidebarUser !== null && auth_user_is_manager($sidebarUser);
 $sidebarCanSaveAndQuit = $sidebarUser !== null && auth_can_save_and_quit($pdo, $sidebarUser);
@@ -119,6 +122,60 @@ $menuItems = [
 
 <script>
 (function () {
+    const settings = window.KatungganSettings = <?= json_encode([
+        'systemName' => $sidebarSystemName,
+        'businessName' => $sidebarBusinessName,
+        'businessAddress' => (string)($sidebarGeneralSettings['business_address'] ?? ''),
+        'businessContact' => (string)($sidebarGeneralSettings['business_contact'] ?? ''),
+        'businessEmail' => (string)($sidebarGeneralSettings['business_email'] ?? ''),
+        'currencyCode' => (string)($sidebarGeneralSettings['currency_code'] ?? ''),
+        'currencySymbol' => (string)($sidebarGeneralSettings['currency_symbol'] ?? ''),
+        'dateFormat' => (string)($sidebarGeneralSettings['date_format'] ?? ''),
+        'timeZone' => (string)($sidebarGeneralSettings['time_zone'] ?? ''),
+    ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
+    settings.formatCurrency = (amount) => {
+        if (amount === null || amount === '') return '—';
+        const value = Number(amount);
+        if (!Number.isFinite(value)) return '—';
+        return (settings.currencySymbol || '') + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    };
+    settings.formatDate = (input, includeTime = false) => {
+        if (!input) return '—';
+        const value = String(input);
+        const dateOnly = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const localTimestamp = value.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/);
+        let year, month, day, timeText = '';
+        if (dateOnly) {
+            [, year, month, day] = dateOnly;
+        } else if (localTimestamp) {
+            [, year, month, day] = localTimestamp;
+            if (includeTime) {
+                const hour24 = Number(localTimestamp[4]);
+                const period = hour24 >= 12 ? 'PM' : 'AM';
+                const hour12 = (hour24 % 12) || 12;
+                timeText = `${String(hour12).padStart(2, '0')}:${localTimestamp[5]}:${localTimestamp[6] || '00'} ${period}`;
+            }
+        } else {
+            const date = new Date(value.includes('T') ? value : value.replace(' ', 'T'));
+            if (Number.isNaN(date.getTime())) return value;
+            try {
+                const parts = new Intl.DateTimeFormat('en-US', {
+                    timeZone: settings.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+                    ...(includeTime ? { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true } : {})
+                }).formatToParts(date);
+                const part = (type) => parts.find((item) => item.type === type)?.value || '';
+                year = part('year'); month = part('month'); day = part('day');
+                const hour = part('hour'), minute = part('minute'), second = part('second'), period = part('dayPeriod');
+                if (includeTime && hour) timeText = `${hour}:${minute}:${second} ${period}`;
+            } catch (error) { return value; }
+        }
+        const order = { 'm-d-Y': [month, day, year], 'd-m-Y': [day, month, year], 'Y-m-d': [year, month, day], 'm/d/Y': [month, day, year], 'd/m/Y': [day, month, year] };
+        const separator = String(settings.dateFormat || 'Y-m-d').includes('/') ? '/' : '-';
+        const formatted = (order[settings.dateFormat] || order['Y-m-d']).join(separator);
+        return timeText ? `${formatted} ${timeText}` : formatted;
+    };
+})();
+(function () {
     var userId = <?= (int)($sidebarUser['id'] ?? 0) ?>;
     document.body.classList.add('sidebar-state-initializing');
     if (userId <= 0) return;
@@ -136,12 +193,12 @@ $menuItems = [
     <div class="sidebar-brand">
         <div class="sidebar-brand-copy">
             <div class="sidebar-logo">
-                <img src="asset/logo/logo.png" alt="Katunggan Cove Resort logo">
+                <img src="asset/logo/logo.png" alt="<?= htmlspecialchars($sidebarBusinessName, ENT_QUOTES, 'UTF-8') ?> logo">
             </div>
 
             <div class="sidebar-brand-text">
-                <h2>KATUNGGAN</h2>
-                <span>Accounting Management</span>
+                <h2><?= htmlspecialchars($sidebarBusinessName !== '' ? $sidebarBusinessName : 'General Settings Required', ENT_QUOTES, 'UTF-8') ?></h2>
+                <span><?= htmlspecialchars($sidebarSystemName !== '' ? $sidebarSystemName : 'System branding is not configured', ENT_QUOTES, 'UTF-8') ?></span>
             </div>
         </div>
         <button type="button" class="sidebar-toggle" id="sidebarToggle" data-user-id="<?= (int)($sidebarUser['id'] ?? 0) ?>" aria-label="Collapse navigation sidebar" aria-controls="appSidebar" aria-expanded="true">
@@ -181,8 +238,8 @@ $menuItems = [
             if (!$canView) continue;
             if ($isAccountSettingsItem) {
                 $item['label'] = $sidebarCanAccessSettings
-                    ? ($sidebarIsItSuperAdmin ? 'IT Settings' : 'Settings & User Accounts')
-                    : 'My Profile';
+                    ? ($sidebarIsItSuperAdmin ? 'IT Settings' : 'Settings')
+                    : 'Account';
                 $item['url'] = $sidebarCanAccessSettings ? 'settings.php' : 'settings.php#section-profile';
             }
             $isActive = !empty($item['related_files'])
