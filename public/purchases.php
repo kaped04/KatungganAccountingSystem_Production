@@ -1703,6 +1703,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         </div>
 
         <div class="modal-footer">
+            <button type="button" class="btn btn-primary open-receive-modal-btn" id="poDetailsReceiveBtn" hidden>Receive</button>
             <button type="button" class="btn btn-danger" id="poDetailsCancelBtn" hidden>Cancel Purchase Order</button>
         </div>
     </div>

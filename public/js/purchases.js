@@ -1036,8 +1036,8 @@ document.addEventListener('DOMContentLoaded', function () {
         createReceiptGroup(receiptDefaultSupplier);
     });
 
-    document.querySelectorAll('.open-receive-modal-btn').forEach(function (button) {
-        button.addEventListener('click', function () {
+    function openReceiveModal(button) {
+            if (button.id === 'poDetailsReceiveBtn') closeModal(document.getElementById('poDetailsModal'));
             const poId = button.dataset.poId;
             receiptPoId.value = poId;
             receiptKeyInput.value = 'rcv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
@@ -1082,7 +1082,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     receiptSubmitButton.disabled = true;
                     receiptSubmitButton.textContent = 'Unable to Load PO Items';
                 });
-        });
+    }
+
+    document.addEventListener('click', function (event) {
+        const button = event.target.closest('.open-receive-modal-btn');
+        if (button) openReceiveModal(button);
     });
 
     receiptForm?.addEventListener('submit', function (event) {
@@ -1164,6 +1168,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const poDetailsModal = document.getElementById('poDetailsModal');
     const poDetailsBody = document.getElementById('poDetailsBody');
     const poDetailsCancelButton = document.getElementById('poDetailsCancelBtn');
+    const poDetailsReceiveButton = document.getElementById('poDetailsReceiveBtn');
     const poDetailsHeaderStatus = document.getElementById('poDetailsHeaderStatus');
     poDetailsCancelButton?.addEventListener('click', function () {
         closeModal(poDetailsModal);
@@ -1199,7 +1204,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 poNumberBadge.hidden = true;
             }
             if (poDetailsCancelButton) poDetailsCancelButton.hidden = true;
-            if (poDetailsCancelButton?.closest('.modal-footer')) poDetailsCancelButton.closest('.modal-footer').hidden = true;
+            if (poDetailsReceiveButton) poDetailsReceiveButton.hidden = true;
+            const poDetailsFooter = poDetailsCancelButton?.closest('.modal-footer');
+            if (poDetailsFooter) poDetailsFooter.hidden = true;
             if (poDetailsHeaderStatus) poDetailsHeaderStatus.hidden = true;
             openModal(poDetailsModal);
 
@@ -1397,17 +1404,25 @@ document.addEventListener('DOMContentLoaded', function () {
                     }
 
                     poDetailsBody.innerHTML = html;
+                    const canReceiveThisOrder = data.can_receive_delivery === true
+                        && po.status === 'Pending'
+                        && pendingItems.length > 0;
+                    if (poDetailsReceiveButton) {
+                        poDetailsReceiveButton.hidden = !canReceiveThisOrder;
+                        poDetailsReceiveButton.dataset.poId = canReceiveThisOrder ? String(po.id) : '';
+                        poDetailsReceiveButton.dataset.poNumber = canReceiveThisOrder ? String(po.po_number || '') : '';
+                        poDetailsReceiveButton.dataset.supplier = canReceiveThisOrder ? String(po.supplier_name || po.display_supplier || '') : '';
+                    }
                     const canCancelThisOrder = data.can_cancel_po
                         && po.status === 'Pending'
                         && parseFloat(po.total_received || 0) <= 0.0001;
                     if (poDetailsCancelButton) {
                         poDetailsCancelButton.hidden = !canCancelThisOrder;
-                        if (poDetailsCancelButton.closest('.modal-footer')) {
-                            poDetailsCancelButton.closest('.modal-footer').hidden = !canCancelThisOrder;
-                        }
                         poDetailsCancelButton.dataset.poId = canCancelThisOrder ? String(po.id) : '';
                         poDetailsCancelButton.dataset.poNumber = canCancelThisOrder ? String(po.po_number || '') : '';
                     }
+                    const poDetailsFooter = poDetailsCancelButton?.closest('.modal-footer');
+                    if (poDetailsFooter) poDetailsFooter.hidden = !canReceiveThisOrder && !canCancelThisOrder;
 
                 })
                 .catch(function () {
