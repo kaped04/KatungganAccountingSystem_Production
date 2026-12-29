@@ -363,10 +363,13 @@ try {
 }
 
 $dateFilter = strtolower(trim((string)($_GET['date_filter'] ?? 'monthly')));
-if (!in_array($dateFilter, ['all', 'today', 'weekly', 'monthly', 'yearly', 'specific'], true)) $dateFilter = 'monthly';
+if (!in_array($dateFilter, ['all', 'today', 'weekly', 'monthly', 'yearly', 'specific', 'range'], true)) $dateFilter = 'monthly';
 $specificExpenseDate = trim((string)($_GET['date'] ?? ''));
 $hasSpecificExpenseDate = ex_valid_date($specificExpenseDate);
-$today = new DateTimeImmutable('today');
+$expenseDateFromInput = trim((string)($_GET['date_from'] ?? ''));
+$expenseDateToInput = trim((string)($_GET['date_to'] ?? ''));
+$expenseDateFilterError = '';
+$today = new DateTimeImmutable('today', app_time_zone($pdo));
 [$from, $to] = match ($dateFilter) {
     'all' => ['', ''],
     'today' => [$today->format('Y-m-d'), $today->format('Y-m-d')],
@@ -375,15 +378,33 @@ $today = new DateTimeImmutable('today');
         $today->modify((7 - (int)$today->format('N')) . ' days')->format('Y-m-d'),
     ],
     'yearly' => [$today->format('Y-01-01'), $today->format('Y-12-31')],
+    'specific', 'range' => ['', ''],
     default => [$today->format('Y-m-01'), $today->format('Y-m-t')],
 };
-if ($hasSpecificExpenseDate) $from = $to = $specificExpenseDate;
+if ($dateFilter === 'specific') {
+    if ($hasSpecificExpenseDate) $from = $to = $specificExpenseDate;
+    else $expenseDateFilterError = 'Choose a valid date.';
+} elseif ($dateFilter === 'range') {
+    $expenseDateFromValid = $expenseDateFromInput === '' || ex_valid_date($expenseDateFromInput);
+    $expenseDateToValid = $expenseDateToInput === '' || ex_valid_date($expenseDateToInput);
+    if (!$expenseDateFromValid || !$expenseDateToValid) {
+        $expenseDateFilterError = 'Choose valid start and end dates.';
+    } elseif ($expenseDateFromInput === '' && $expenseDateToInput === '') {
+        $expenseDateFilterError = 'Choose at least one date range boundary.';
+    } elseif ($expenseDateFromInput !== '' && $expenseDateToInput !== '' && $expenseDateFromInput > $expenseDateToInput) {
+        $expenseDateFilterError = 'Date From must be on or before Date To.';
+    } else {
+        $from = $expenseDateFromInput;
+        $to = $expenseDateToInput;
+    }
+}
 $classFilter = (string)($_GET['classification'] ?? 'All');
 $categoryFilter = trim((string)($_GET['category'] ?? 'All'));
 $statusFilter = (string)($_GET['status'] ?? 'All');
 $search = trim((string)($_GET['search'] ?? ''));
 $expenseWhere = ['1=1'];
 $expenseParams = [];
+if ($expenseDateFilterError !== '') $expenseWhere[] = '1=0';
 if ($from !== '') { $expenseWhere[] = 'expense_date >= ?'; $expenseParams[] = $from; }
 if ($to !== '') { $expenseWhere[] = 'expense_date <= ?'; $expenseParams[] = $to; }
 if (isset($categories[$classFilter])) {
@@ -409,6 +430,7 @@ $expenseFilterSql = implode(' AND ', $expenseWhere);
 
 $inventoryPurchaseWhere = ['1=1'];
 $inventoryPurchaseParams = [];
+if ($expenseDateFilterError !== '') $inventoryPurchaseWhere[] = '1=0';
 if ($from !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date >= ?'; $inventoryPurchaseParams[] = $from; }
 if ($to !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date <= ?'; $inventoryPurchaseParams[] = $to; }
 if (isset($categories[$classFilter])) $inventoryPurchaseWhere[] = '1=0';
@@ -669,11 +691,19 @@ try {
                 <option value="monthly" <?=$dateFilter === 'monthly' ? 'selected' : ''?>>Monthly</option>
                 <option value="yearly" <?=$dateFilter === 'yearly' ? 'selected' : ''?>>Yearly</option>
                 <option value="specific" <?=$hasSpecificExpenseDate || $dateFilter === 'specific' ? 'selected' : ''?>>Specific Date</option>
+                <option value="range" <?=$dateFilter === 'range' ? 'selected' : ''?>>Date Range</option>
             </select>
         </div>
-        <div class="filter-field"><label for="date">Choose a date</label>
+        <div class="filter-field" <?=$dateFilter !== 'specific' ? 'hidden' : ''?>><label for="date">Choose a date</label>
             <input type="date" id="date" name="date" value="<?=$hasSpecificExpenseDate ? ex_h($specificExpenseDate) : ''?>">
         </div>
+        <div class="filter-field" <?=$dateFilter !== 'range' ? 'hidden' : ''?>><label for="expenseDateFrom">Date From</label>
+            <input type="date" id="expenseDateFrom" name="date_from" value="<?=ex_h($expenseDateFromInput)?>">
+        </div>
+        <div class="filter-field" <?=$dateFilter !== 'range' ? 'hidden' : ''?>><label for="expenseDateTo">Date To</label>
+            <input type="date" id="expenseDateTo" name="date_to" value="<?=ex_h($expenseDateToInput)?>">
+        </div>
+        <p class="notice notice-error expense-date-filter-error" role="alert" <?=$expenseDateFilterError === '' ? 'hidden' : ''?>><?=ex_h($expenseDateFilterError)?></p>
         <?php foreach (['classification' => $classFilter, 'category' => $categoryFilter, 'status' => $statusFilter, 'search' => $search] as $filterName => $filterValue): ?>
             <?php if ($filterValue !== '' && $filterValue !== 'All'): ?><input type="hidden" name="<?=ex_h($filterName)?>" value="<?=ex_h($filterValue)?>"><?php endif; ?>
         <?php endforeach; ?>

@@ -406,11 +406,30 @@ try {
 // ---------------------------------------------------------
 $glMonth = trim((string)($_GET['gl_month'] ?? ''));
 $glYear = trim((string)($_GET['gl_year'] ?? ''));
+$glFromInput = trim((string)($_GET['gl_from'] ?? ''));
+$glToInput = trim((string)($_GET['gl_to'] ?? ''));
 $glMonth = preg_match('/^(0[1-9]|1[0-2])$/', $glMonth) ? $glMonth : '';
 $glYear = preg_match('/^\d{4}$/', $glYear) && (int)$glYear >= 1000 ? $glYear : '';
+$glDateRangeError = '';
 $from = '';
 $to = '';
-if ($glYear !== '' && $glMonth !== '') {
+if ($glFromInput !== '' || $glToInput !== '') {
+    $glDateZone = app_time_zone($pdo);
+    $glDateIsValid = static function (string $value) use ($glDateZone): bool {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value, $glDateZone);
+        return $date !== false && $date->format('Y-m-d') === $value;
+    };
+    $glFromValid = $glFromInput === '' || $glDateIsValid($glFromInput);
+    $glToValid = $glToInput === '' || $glDateIsValid($glToInput);
+    if (!$glFromValid || !$glToValid) {
+        $glDateRangeError = 'Choose valid start and end dates.';
+    } elseif ($glFromInput !== '' && $glToInput !== '' && $glFromInput > $glToInput) {
+        $glDateRangeError = 'Date From must be on or before Date To.';
+    } else {
+        $from = $glFromInput;
+        $to = $glToInput;
+    }
+} elseif ($glYear !== '' && $glMonth !== '') {
     $from = $glYear . '-' . $glMonth . '-01';
     $to = (new DateTimeImmutable($from))->modify('last day of this month')->format('Y-m-d');
 } elseif ($glYear !== '') {
@@ -425,9 +444,10 @@ $whereGL = ["(je.status <> 'Draft' OR src_c.daily_sales_report_id IS NULL OR EXI
     SELECT 1 FROM daily_sales_reports r WHERE r.id=src_c.daily_sales_report_id AND ($shiftScope)
 ))"];
 $paramsGL = [];
+if ($glDateRangeError !== '') $whereGL[] = '1=0';
 if ($from !== '') { $whereGL[] = 'je.entry_date >= :from_date'; $paramsGL[':from_date'] = $from; }
 if ($to !== '') { $whereGL[] = 'je.entry_date <= :to_date'; $paramsGL[':to_date'] = $to; }
-if ($glYear === '' && $glMonth !== '') { $whereGL[] = 'MONTH(je.entry_date) = :month'; $paramsGL[':month'] = (int)$glMonth; }
+if ($glFromInput === '' && $glToInput === '' && $glYear === '' && $glMonth !== '') { $whereGL[] = 'MONTH(je.entry_date) = :month'; $paramsGL[':month'] = (int)$glMonth; }
 if ($search !== '') {
     $whereGL[] = '(je.entry_number LIKE :search_entry OR je.description LIKE :search_description OR je.source_module LIKE :search_module OR je.source_key LIKE :search_source OR src_e.reference_number LIKE :voucher OR src_e.check_number LIKE :check_no OR src_e.payment_reference_number LIKE :payment_ref)';
     $like = '%' . $search . '%';
@@ -1256,6 +1276,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 <section class="accounting-filter">
                     <form method="get" class="accounting-filter-form gl-filter-form" id="glFilters">
                         <input type="hidden" name="tab" value="general-ledger">
+                        <?php if ($glDateRangeError !== ''): ?><p class="notice notice-error gl-date-filter-error" role="alert"><?= gl_h($glDateRangeError) ?></p><?php endif; ?>
+                        <label>
+                            Date From
+                            <input type="date" name="gl_from" value="<?= gl_h($glFromInput) ?>">
+                        </label>
+                        <label>
+                            Date To
+                            <input type="date" name="gl_to" value="<?= gl_h($glToInput) ?>">
+                        </label>
                         <label>
                             Month
                             <select name="gl_month">
@@ -1447,6 +1476,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
                     <form method="GET" action="general_ledger.php#journal-entries-section" class="pagination-size-form">
                         <input type="hidden" name="tab" value="general-ledger">
+                        <?php if ($glFromInput !== ''): ?><input type="hidden" name="gl_from" value="<?= gl_h($glFromInput) ?>"><?php endif; ?>
+                        <?php if ($glToInput !== ''): ?><input type="hidden" name="gl_to" value="<?= gl_h($glToInput) ?>"><?php endif; ?>
                         <?php if ($glMonth !== ''): ?><input type="hidden" name="gl_month" value="<?= gl_h($glMonth) ?>"><?php endif; ?>
                         <?php if ($glYear !== ''): ?><input type="hidden" name="gl_year" value="<?= gl_h($glYear) ?>"><?php endif; ?>
                         <?php if ($search !== ''): ?><input type="hidden" name="search" value="<?= gl_h($search) ?>"><?php endif; ?>
@@ -2567,7 +2598,15 @@ window.accountingReportConfig = {
     }
 
     glFilterForm?.addEventListener('change', (event) => {
-        if (event.target.matches('[name="gl_month"], [name="gl_year"]')) glFilterForm.requestSubmit();
+        if (event.target.matches('[name="gl_month"], [name="gl_year"]')) {
+            glFilterForm.querySelector('[name="gl_from"]').value = '';
+            glFilterForm.querySelector('[name="gl_to"]').value = '';
+            glFilterForm.requestSubmit();
+        } else if (event.target.matches('[name="gl_from"], [name="gl_to"]')) {
+            glFilterForm.querySelector('[name="gl_month"]').value = '';
+            glFilterForm.querySelector('[name="gl_year"]').value = '';
+            glFilterForm.requestSubmit();
+        }
     });
     const glSearchInput = glFilterForm?.querySelector('[name="search"]');
     let glSearchTimer;

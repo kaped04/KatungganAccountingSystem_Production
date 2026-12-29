@@ -1080,9 +1080,13 @@ a.summary-card:hover,
   padding: 16px 20px;
 }
 .accounting-page:has(#accountingExportSlot-general-ledger) #glFilters {
-  grid-template-columns: minmax(135px, 150px) minmax(135px, 150px) minmax(220px, 1fr) auto;
+  grid-template-columns: repeat(4, minmax(120px, 1fr)) minmax(180px, 1.5fr) auto;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.accounting-page:has(#accountingExportSlot-general-ledger) #glFilters .gl-date-filter-error {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 .accounting-page:has(#accountingExportSlot-general-ledger) .coa-filter-form {
   grid-template-columns: minmax(220px, 1.4fr) repeat(3, minmax(120px, 0.8fr)) auto;

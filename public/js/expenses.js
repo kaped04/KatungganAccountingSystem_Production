@@ -8,6 +8,11 @@ document.addEventListener('DOMContentLoaded',function(){
  const expenseListFilterForm=document.getElementById('expenseListFilterForm');
  const expenseListDateFilter=document.getElementById('expenseListDateFilter');
  const expenseListSpecificDate=document.getElementById('date');
+ const expenseListDateFrom=document.getElementById('expenseDateFrom');
+ const expenseListDateTo=document.getElementById('expenseDateTo');
+ const expenseListDateSpecificField=expenseListSpecificDate?.closest('.filter-field');
+ const expenseListDateRangeFields=[expenseListDateFrom?.closest('.filter-field'),expenseListDateTo?.closest('.filter-field')].filter(Boolean);
+ const expenseListDateFilterError=document.querySelector('.expense-date-filter-error');
  let expenseListRequestSequence=0;
  async function refreshExpenseList(){
   if(!expenseListFilterForm)return;
@@ -32,6 +37,11 @@ document.addEventListener('DOMContentLoaded',function(){
    if(!currentBody||!nextBody||!currentPagination||!nextPagination)throw new Error('Expense list markup was unavailable.');
    currentBody.replaceWith(nextBody);
    currentPagination.replaceWith(nextPagination);
+   const nextDateFilterError=nextDocument.querySelector('.expense-date-filter-error');
+   if(expenseListDateFilterError&&nextDateFilterError){
+    expenseListDateFilterError.textContent=nextDateFilterError.textContent;
+    expenseListDateFilterError.hidden=nextDateFilterError.hidden;
+   }
    window.history.replaceState({},'',url);
   }catch(error){
    if(requestId===expenseListRequestSequence)window.location.assign(url);
@@ -41,16 +51,33 @@ document.addEventListener('DOMContentLoaded',function(){
  }
  expenseListDateFilter?.addEventListener('change',function(){
   if(!expenseListFilterForm)return;
-  if(this.value!=='specific'&&expenseListSpecificDate)expenseListSpecificDate.value='';
-  if(this.value==='specific'&&!expenseListSpecificDate?.value)return;
+  const isSpecific=this.value==='specific';
+  const isRange=this.value==='range';
+  if(!isSpecific&&expenseListSpecificDate)expenseListSpecificDate.value='';
+  if(!isRange){if(expenseListDateFrom)expenseListDateFrom.value='';if(expenseListDateTo)expenseListDateTo.value='';}
+  if(expenseListDateSpecificField)expenseListDateSpecificField.hidden=!isSpecific;
+  expenseListDateRangeFields.forEach(field=>field.hidden=!isRange);
+  if(isSpecific&&!expenseListSpecificDate?.value)return;
   refreshExpenseList();
  });
  expenseListSpecificDate?.addEventListener('change',function(){
   if(!expenseListFilterForm)return;
   if(this.value&&expenseListDateFilter)expenseListDateFilter.value='specific';
   if(!this.value&&expenseListDateFilter?.value==='specific')expenseListDateFilter.value='monthly';
+  if(expenseListDateFrom)expenseListDateFrom.value='';
+  if(expenseListDateTo)expenseListDateTo.value='';
+  if(expenseListDateSpecificField)expenseListDateSpecificField.hidden=expenseListDateFilter?.value!=='specific';
+  expenseListDateRangeFields.forEach(field=>field.hidden=true);
   refreshExpenseList();
  });
+ [expenseListDateFrom,expenseListDateTo].forEach(input=>input?.addEventListener('change',function(){
+  if(!expenseListFilterForm)return;
+  if(expenseListDateFilter)expenseListDateFilter.value='range';
+  if(expenseListSpecificDate)expenseListSpecificDate.value='';
+  if(expenseListDateSpecificField)expenseListDateSpecificField.hidden=true;
+  expenseListDateRangeFields.forEach(field=>field.hidden=false);
+  refreshExpenseList();
+ }));
  const classSelect=document.getElementById('expenseClassification'), category=document.getElementById('expenseCategory');
  const expenseForm=document.getElementById('recordExpenseForm');
  const expenseDate=document.getElementById('expenseDate');
