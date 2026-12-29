@@ -435,6 +435,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     $requiredPermission = [
         'receive_items' => ['Purchase & Payables', 'receive_delivery'],
+        'cancel_po_item' => ['Purchase & Payables', 'edit'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'restore_po' => ['Purchase & Payables', 'edit'],
@@ -486,6 +487,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $costRaw = isset($row['unit_cost']) ? trim((string)$row['unit_cost']) : '';
                 if (!$canViewPurchaseFinancials && $costRaw !== '') {
                     throw new RuntimeException('You do not have permission to view or enter purchase order costs.');
+                }
+                if ($costRaw !== '') {
+                    $costRaw = app_normalize_money_amount($costRaw, true, 12);
+                    if ($costRaw === null) {
+                        throw new RuntimeException('Unit cost must be a non-negative amount with up to two decimal places.');
+                    }
                 }
 
                 if ($itemId <= 0) continue;
@@ -604,29 +611,86 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 ? pi_money($pricedGrandTotal) . ' priced; some items are unpriced'
                 : pi_money($pricedGrandTotal);
             try {
-                notifications_create_workflow_event(
+                notifications_create_for_authorized_users(
                     $pdo,
                     'Purchase & Payables',
                     'view',
                     ['Admin', 'Manager'],
                     [],
                     [(int)$currentUser['id']],
-                    'Purchase Order',
-                    $poNumber,
-                    (string)$currentUser['name'] . ' (' . (string)$currentUser['username'] . ')',
-                    date('Y-m-d H:i:s'),
-                    'Review the new purchase order.',
+                    'New Purchase Order Awaiting Review',
+                    'Purchase Order ' . $poNumber . ' has been submitted by ' . (string)$currentUser['name'] . '. Please review the submitted details and take the appropriate action. Supplier: ' . $notificationSupplier . '. Order date: ' . pi_date($orderDate) . '. Total: ' . $notificationTotal . '.',
                     'purchases.php?view_po=' . $poId,
                     true,
-                    false,
-                    'Purchase Order Created',
-                    'Supplier: ' . $notificationSupplier . '. Order date: ' . pi_date($orderDate) . '. Total: ' . $notificationTotal . '.'
+                    false
                 );
             } catch (Throwable $notificationError) {
                 error_log('Unable to create Purchase Order notifications for ' . $poNumber . ': ' . $notificationError->getMessage());
             }
             pi_set_flash('success', "Purchase Order {$poNumber} created successfully. It is now Pending and ready for receiving goods.");
             header('Location: purchases.php');
+            exit;
+        }
+
+        if ($action === 'cancel_po_item') {
+            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $poiId = filter_var($_POST['po_item_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $reason = trim((string)($_POST['cancel_reason'] ?? ''));
+            if ($poId < 1 || $poiId < 1) {
+                throw new RuntimeException('Choose a valid Purchase Order item to cancel.');
+            }
+            if ($reason === '' || mb_strlen($reason, 'UTF-8') > 1000) {
+                throw new RuntimeException('Enter a cancellation reason of 1,000 characters or fewer.');
+            }
+
+            $pdo->beginTransaction();
+            $poStmt = $pdo->prepare('SELECT id, po_number, status FROM purchase_orders WHERE id=? FOR UPDATE');
+            $poStmt->execute([$poId]);
+            $po = $poStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$po || in_array((string)$po['status'], ['Cancelled', 'Rejected', 'Received', 'Fully Received', 'Completed', 'Closed'], true)) {
+                throw new RuntimeException('This Purchase Order is no longer open for item cancellation.');
+            }
+
+            $itemStmt = $pdo->prepare('SELECT poi.*, ii.name AS item_name FROM purchase_order_items poi JOIN inventory_items ii ON ii.id=poi.inventory_item_id WHERE poi.id=? AND poi.purchase_order_id=? FOR UPDATE');
+            $itemStmt->execute([$poiId, $poId]);
+            $item = $itemStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$item || $item['quantity_ordered'] === null) {
+                throw new RuntimeException('The selected PO item has no finite remaining quantity to cancel.');
+            }
+
+            $receivedStmt = $pdo->prepare("SELECT COALESCE(SUM(CASE
+                    WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                        AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+                    THEN COALESCE(sri.quantity_accepted, 0) ELSE 0 END), 0)
+                FROM stock_receipt_items sri JOIN stock_receipts sr ON sr.id=sri.receipt_id
+                WHERE sri.purchase_order_item_id=?");
+            $receivedStmt->execute([$poiId]);
+            $receivedQuantity = (float)$receivedStmt->fetchColumn();
+            $alreadyCancelled = (float)($item['quantity_cancelled'] ?? 0);
+            $remainingQuantity = max(0.0, (float)$item['quantity_ordered'] - $receivedQuantity - $alreadyCancelled);
+            if ($remainingQuantity <= 0.0001) {
+                throw new RuntimeException('This PO item has no remaining unreceived quantity to cancel.');
+            }
+
+            $newCancelledQuantity = round($alreadyCancelled + $remainingQuantity, 3);
+            $cancelUpdate = $pdo->prepare('UPDATE purchase_order_items SET quantity_cancelled=?, updated_at=NOW() WHERE id=? AND purchase_order_id=?');
+            $cancelUpdate->execute([$newCancelledQuantity, $poiId, $poId]);
+            if ($cancelUpdate->rowCount() !== 1) {
+                throw new RuntimeException('The PO item could not be cancelled. Reload and try again.');
+            }
+            pi_audit($pdo, 'Cancel Remaining PO Item Quantity', 'purchase_order_items', $poiId, [
+                'purchase_order_id' => $poId,
+                'po_number' => (string)$po['po_number'],
+                'item_name' => (string)$item['item_name'],
+                'quantity_received_preserved' => $receivedQuantity,
+                'quantity_cancelled' => $remainingQuantity,
+                'reason' => $reason,
+            ], (string)$currentUser['name'] . ' [' . (string)$currentUser['role'] . ']');
+            pi_update_po_status($pdo, $poId);
+            $pdo->commit();
+
+            pi_set_flash('success', 'The remaining quantity for ' . (string)$item['item_name'] . ' was cancelled. Previously received quantity and inventory history were preserved.');
+            header('Location: purchases.php?receive_po=' . $poId);
             exit;
         }
 
@@ -1675,6 +1739,31 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 </div>
 
 
+
+<div class="modal" id="cancelPoItemModal" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="POST" action="purchases.php" id="cancelPoItemForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="cancel_po_item">
+            <input type="hidden" name="po_id" id="cancelPoItemPoId" value="">
+            <input type="hidden" name="po_item_id" id="cancelPoItemId" value="">
+            <div class="modal-header">
+                <div><h2>Cancel Remaining Item Quantity</h2><p>Only the unreceived quantity for this PO item will be cancelled.</p></div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p>Item: <strong id="cancelPoItemName">-</strong></p>
+                <p>Remaining quantity to cancel: <strong id="cancelPoItemQuantity">-</strong></p>
+                <label for="cancelPoItemReason">Reason for cancellation</label>
+                <textarea id="cancelPoItemReason" name="cancel_reason" rows="4" maxlength="1000" required placeholder="Enter why the remaining quantity is being cancelled"></textarea>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Back</button>
+                <button type="submit" class="btn btn-danger" id="confirmCancelPoItemButton">Confirm Item Cancellation</button>
+            </div>
+        </form>
+    </div>
+</div>
 
 <!-- ========================================================================= -->
 <!-- CANCEL PO MODAL                                                           -->

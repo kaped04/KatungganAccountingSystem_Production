@@ -469,7 +469,7 @@ function pi_record_stock_movement(
             [],
             [],
             'Low Stock Alert: ' . $itemName,
-            $itemName . ' has reached or fallen below its minimum stock level (' . pi_qty((float)$thresholdItem['reorder_level']) . '). Current stock: ' . pi_qty($resultingStock) . '.',
+            $itemName . ' has reached its minimum stock level. Current stock: ' . pi_qty($resultingStock) . '. Minimum stock level: ' . pi_qty((float)$thresholdItem['reorder_level']) . '. Please arrange replenishment.',
             'inventory.php?highlight_item=' . $itemId,
             true,
             true
@@ -919,7 +919,8 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
-            if (preg_match('/^\d{1,12}(?:\.\d{1,2})?$/', $costRaw) !== 1 || !is_finite((float)$costRaw)) {
+            $costRaw = app_normalize_money_amount($costRaw, true, 12);
+            if ($costRaw === null) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");
             }
             $totalCost = round((float)$costRaw, 2);
@@ -937,9 +938,6 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
         }
 
         if ($group['items'] === []) continue;
-        if ($group['total_cost'] <= 0.009) {
-            throw new RuntimeException('A PO receipt must have a positive actual total to be paid in full.');
-        }
         if (!in_array($group['payment_method'], ['Cash', 'Card', 'Online'], true)) {
             throw new RuntimeException('Choose Cash, Card, or Online as the payment method for this receipt.');
         }

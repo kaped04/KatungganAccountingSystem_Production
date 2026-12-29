@@ -1767,6 +1767,18 @@ body.purchases-page .summary-card .summary-note {
 .rcv-items-table tbody tr:not(.is-selected):hover > td {
   background: #f8fafc;
 }
+.rcv-item-action-cell {
+  text-align: center;
+  white-space: nowrap;
+}
+.rcv-item-action-cell .rcv-cancel-item-btn {
+  min-width: 58px;
+}
+#cancelPoItemModal textarea {
+  width: 100%;
+  min-height: 100px;
+  resize: vertical;
+}
 
 #receiveItemsModal .rcv-items-table input[type="checkbox"] {
   appearance: none !important;
@@ -2098,7 +2110,7 @@ body.purchases-page .summary-card .summary-note {
 
 @media print {
   @page {
-    size: landscape;
+    size: A4 portrait;
     margin: 8mm;
   }
   *,

@@ -631,9 +631,12 @@ document.addEventListener('DOMContentLoaded', function () {
     const receiptPoNumber = document.getElementById('rcvPoNumberDisplay');
     const receiptTransactionDate = document.getElementById('rcvDateDisplay');
     const addReceiptGroupButton = document.getElementById('addReceiptGroupBtn');
+    const cancelPoItemModal = document.getElementById('cancelPoItemModal');
+    const cancelPoItemForm = document.getElementById('cancelPoItemForm');
     let receiptGroupCounter = 0;
     let receiptItems = [];
     let receiptDefaultSupplier = '';
+    let canCancelPoItems = false;
     const receiptAssignments = new Map();
 
     function receiptLocalDateTime() {
@@ -850,7 +853,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const table = document.createElement('table');
         table.className = 'rcv-items-table';
         const colgroup = document.createElement('colgroup');
-        ['38%', '13%', '15%', '17%', '17%'].forEach(function (width) {
+        ['32%', '12%', '14%', '15%', '15%', '12%'].forEach(function (width) {
             const col = document.createElement('col');
             col.style.width = width;
             colgroup.appendChild(col);
@@ -869,7 +872,7 @@ document.addEventListener('DOMContentLoaded', function () {
         itemHeadingLabel.textContent = 'Item';
         itemHeadingContent.append(selectAll, itemHeadingLabel);
         itemColumnHeading.appendChild(itemHeadingContent);
-        const headings = ['Status', 'Qty Ordered', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`];
+        const headings = ['Status', 'Qty Ordered', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
         headingRow.appendChild(itemColumnHeading);
         headings.forEach(function (text) {
             const th = document.createElement('th');
@@ -919,13 +922,41 @@ document.addEventListener('DOMContentLoaded', function () {
             quantityInput.placeholder = '-';
             quantityInput.disabled = true;
             quantityInput.setAttribute('aria-label', 'Quantity received for ' + (item.item_name || 'item'));
-            const costInput = field('number', key + '_cost_' + itemId, '', '');
+            const costInput = field('text', key + '_cost_' + itemId, '', '');
             costInput.className = 'rcv-group-cost';
-            costInput.step = '0.01';
-            costInput.min = '0';
+            costInput.inputMode = 'decimal';
+            costInput.maxLength = 15;
+            costInput.pattern = '([0-9]{1,12}([.][0-9]{1,2})?|[.][0-9]{1,2})';
             costInput.placeholder = '0.00';
             costInput.disabled = true;
             costInput.setAttribute('aria-label', 'Total cost for ' + (item.item_name || 'item'));
+            let lastValidCost = '';
+            const validPartialCost = /^(?:[0-9]{0,12})(?:\.[0-9]{0,2})?$/;
+            costInput.addEventListener('beforeinput', function (event) {
+                if (!event.data || !event.inputType?.startsWith('insert')) return;
+                const start = costInput.selectionStart ?? costInput.value.length;
+                const end = costInput.selectionEnd ?? start;
+                const next = costInput.value.slice(0, start) + event.data + costInput.value.slice(end);
+                if (!validPartialCost.test(next)) event.preventDefault();
+            });
+            costInput.addEventListener('input', function () {
+                if (!validPartialCost.test(costInput.value)) {
+                    costInput.value = lastValidCost;
+                    return;
+                }
+                if (costInput.value.startsWith('.')) costInput.value = '0' + costInput.value;
+                lastValidCost = costInput.value;
+                updateReceiptGroupSummary(group);
+            });
+            costInput.addEventListener('keydown', function (event) {
+                if (['-', '+', 'e', 'E'].includes(event.key)) event.preventDefault();
+            });
+            costInput.addEventListener('blur', function () {
+                if (costInput.value.endsWith('.')) costInput.value = costInput.value.slice(0, -1);
+                if (costInput.value !== '') costInput.value = Number(costInput.value).toFixed(2);
+                lastValidCost = costInput.value;
+                updateReceiptGroupSummary(group);
+            });
             const itemCell = document.createElement('td');
             itemCell.className = 'rcv-item-cell';
             const itemContent = document.createElement('div');
@@ -936,7 +967,25 @@ document.addEventListener('DOMContentLoaded', function () {
             quantityCell.appendChild(quantityInput);
             const costCell = document.createElement('td');
             costCell.appendChild(costInput);
-            row.append(itemCell, statusCell, orderedCell, quantityCell, costCell);
+            const actionCell = document.createElement('td');
+            actionCell.className = 'rcv-item-action-cell';
+            const remainingQuantity = item.remaining_qty === null || item.remaining_qty === undefined
+                ? null
+                : Number(item.remaining_qty);
+            if (canCancelPoItems && Number.isFinite(remainingQuantity) && remainingQuantity > 0.0001) {
+                const cancelButton = document.createElement('button');
+                cancelButton.type = 'button';
+                cancelButton.className = 'btn btn-danger btn-sm rcv-cancel-item-btn';
+                cancelButton.textContent = 'Cancel';
+                cancelButton.dataset.cancelPoItem = itemId;
+                cancelButton.dataset.itemName = item.item_name || 'PO item';
+                cancelButton.dataset.remainingQuantity = String(remainingQuantity);
+                cancelButton.setAttribute('aria-label', 'Cancel remaining quantity for ' + (item.item_name || 'PO item'));
+                actionCell.appendChild(cancelButton);
+            } else {
+                actionCell.textContent = '—';
+            }
+            row.append(itemCell, statusCell, orderedCell, quantityCell, costCell, actionCell);
 
             checkbox.addEventListener('change', function () {
                 if (checkbox.checked) {
@@ -958,7 +1007,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
                 syncReceiptAssignmentOptions();
             });
-            [quantityInput, costInput].forEach(function (input) {
+            [quantityInput].forEach(function (input) {
                 input.addEventListener('input', function () {
                     updateReceiptGroupSummary(group);
                 });
@@ -1049,6 +1098,7 @@ document.addEventListener('DOMContentLoaded', function () {
             receiptGroupsContainer.replaceChildren();
             receiptAssignments.clear();
             receiptItems = [];
+            canCancelPoItems = false;
             receiptGroupCounter = 0;
             receiptOverallTotal.textContent = formatMoney(0);
             const itemCountCell = button.closest('tr')?.querySelector('td.col-items-count');
@@ -1066,6 +1116,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 .then(function (data) {
                     if (data.error) throw new Error(data.error);
                     receiptItems = Array.isArray(data.pending_items) ? data.pending_items : [];
+                    canCancelPoItems = data.can_cancel_po === true;
                     if (receiptItems.length === 0) {
                         const empty = document.createElement('p');
                         empty.className = 'empty-state';
@@ -1090,6 +1141,40 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
         });
     });
+
+    document.addEventListener('click', function (event) {
+        const button = event.target.closest('[data-cancel-po-item]');
+        if (!button || !cancelPoItemModal) return;
+        event.preventDefault();
+        event.stopPropagation();
+        document.getElementById('cancelPoItemPoId').value = receiptPoId?.value || '';
+        document.getElementById('cancelPoItemId').value = button.dataset.cancelPoItem || '';
+        document.getElementById('cancelPoItemName').textContent = button.dataset.itemName || 'PO item';
+        document.getElementById('cancelPoItemQuantity').textContent = formatQty(button.dataset.remainingQuantity);
+        const reason = document.getElementById('cancelPoItemReason');
+        if (reason) reason.value = '';
+        openModal(cancelPoItemModal);
+    });
+
+    cancelPoItemForm?.addEventListener('submit', function (event) {
+        if (!this.checkValidity()) {
+            event.preventDefault();
+            this.reportValidity();
+            return;
+        }
+        const submitButton = this.querySelector('button[type="submit"]');
+        if (submitButton) {
+            submitButton.disabled = true;
+            submitButton.textContent = 'Cancelling…';
+        }
+    });
+
+    const reopenReceivePoId = new URLSearchParams(window.location.search).get('receive_po');
+    if (reopenReceivePoId) {
+        const receiveButton = Array.from(document.querySelectorAll('.open-receive-modal-btn'))
+            .find(function (button) { return button.dataset.poId === reopenReceivePoId; });
+        receiveButton?.click();
+    }
 
     receiptForm?.addEventListener('submit', function (event) {
         const selectedItems = receiptGroupsContainer.querySelectorAll('.rcv-item-select:checked');
