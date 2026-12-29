@@ -95,7 +95,11 @@ document.addEventListener('DOMContentLoaded',function(){
      if(!response.ok)throw new Error(data.error||'Payment reference validation failed.');
      const duplicate=!data.available;
      if(target)target.setCustomValidity(duplicate?data.message:'');
-     if(messageNode){messageNode.textContent=data.message||'';messageNode.hidden=!duplicate;}
+     if(messageNode){messageNode.textContent=duplicate&&type==='Check Voucher'?'This check number has already been used for the selected bank. Please enter a different check number.':(data.message||'');messageNode.hidden=!duplicate;}
+     if(duplicate&&type==='Check Voucher'){
+      let modal=document.getElementById('duplicateCheckWarning');
+      if(!modal){modal=document.createElement('div');modal.className='modal show';modal.id='duplicateCheckWarning';modal.setAttribute('role','alertdialog');modal.setAttribute('aria-modal','true');modal.innerHTML='<div class="modal-dialog"><div class="modal-header"><h2>Duplicate Check Number</h2><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><p>This check number has already been used for the selected bank. Please enter a different check number.</p></div><div class="modal-footer"><button type="button" class="btn btn-primary" data-close-modal>OK</button></div></div>';document.body.appendChild(modal);modal.querySelectorAll('[data-close-modal]').forEach(button=>button.addEventListener('click',()=>{modal.classList.remove('show');modal.remove();}));}
+     }
     })
     .catch(()=>{
      if(requestId!==paymentReferenceRequest)return;

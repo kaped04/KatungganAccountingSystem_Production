@@ -96,6 +96,11 @@ other account fields.
 [`migrations/046_allow_duplicate_collection_control_numbers.sql`](./migrations/046_allow_duplicate_collection_control_numbers.sql)
 allows control numbers to repeat across collections and revenue category rows
 while retaining their existing lookup indexes.
+[`migrations/047_expense_bank_check_uniqueness.sql`](./migrations/047_expense_bank_check_uniqueness.sql)
+enforces check-number uniqueness for each bank, including historical voided
+records, without including the optional bank-account field in the uniqueness
+scope. Review existing duplicate bank/check pairs before applying it; it
+preserves all rows and will fail safely if historical duplicates need review.
 [`migrations/20261231_account_security_metadata.sql`](./migrations/20261231_account_security_metadata.sql)
 adds a nullable password-change timestamp for future account password changes
 and resets. Existing timestamps remain NULL unless the Account section can

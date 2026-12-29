@@ -1102,6 +1102,11 @@ function gl_fund_return_accounts(PDO $pdo, int $advanceId): array
     $advanceStmt->execute([$advanceId]);
     if (!$advanceStmt->fetchColumn()) throw new RuntimeException('Choose an active, posted original revolving fund advance.');
 
+    $returnStmt = $pdo->prepare("SELECT id FROM journal_entries WHERE source_table='manual_revolving'
+        AND source_id=? AND source_key LIKE 'fund:Return:%' AND status IN ('Draft','Posted') LIMIT 1 FOR UPDATE");
+    $returnStmt->execute([$advanceId]);
+    if ($returnStmt->fetchColumn()) throw new RuntimeException('A cash return has already been recorded for this revolving fund advance.');
+
     $linesStmt = $pdo->prepare("SELECT account_id,debit_amount,credit_amount FROM journal_entry_lines
         WHERE journal_entry_id=? ORDER BY id FOR UPDATE");
     $linesStmt->execute([$advanceId]);

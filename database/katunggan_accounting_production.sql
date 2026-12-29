@@ -316,7 +316,7 @@ CREATE TABLE `expenses` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_expenses_submission_token` (`submission_token`),
   UNIQUE KEY `uq_expenses_voucher_reference` (`voucher_type`,`reference_number`),
-  UNIQUE KEY `uq_expenses_bank_check` (`bank_name`,`bank_account_number`,`check_number`),
+  UNIQUE KEY `uq_expenses_bank_check` (`bank_name`,`check_number`),
   UNIQUE KEY `uq_expenses_payment_reference` (`payment_method`,`payment_reference_number`),
   KEY `idx_expenses_date_status` (`expense_date`,`status`),
   KEY `idx_expenses_class_category` (`classification`,`category`),

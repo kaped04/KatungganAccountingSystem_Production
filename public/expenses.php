@@ -131,7 +131,7 @@ if ($isPaymentReferenceCheckRequest) {
         if ($referenceType === 'check') {
             $bankName = trim((string)($_GET['bank_name'] ?? ''));
             $checkNumber = trim((string)($_GET['check_number'] ?? ''));
-            if ($bankName !== 'Security Bank' || $checkNumber === '' || strlen($checkNumber) > 80) {
+            if ($bankName === '' || $bankName === 'Maya' || $checkNumber === '' || strlen($checkNumber) > 80) {
                 http_response_code(400);
                 echo json_encode(['error' => 'Enter the bank and check number.']);
                 exit;
@@ -235,7 +235,7 @@ try {
                     $duplicateCheck = $pdo->prepare('SELECT id FROM expenses WHERE bank_name=? AND check_number=? LIMIT 1');
                     $duplicateCheck->execute([$bankName, $checkNumber]);
                     if ($duplicateCheck->fetchColumn() !== false) {
-                        throw new RuntimeException('This check number was already used for this bank.');
+                        throw new RuntimeException('This check number has already been used for the selected bank. Please enter a different check number.');
                     }
                 }
             }
@@ -347,6 +347,11 @@ try {
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
     $error = $e instanceof RuntimeException ? $e->getMessage() : 'Unable to save the expense. Please check the Expenses migration and try again.';
+    if ($e instanceof PDOException && $e->getCode() === '23000'
+        && ($_POST['payment_method'] ?? '') === 'Check Voucher'
+        && str_contains($e->getMessage(), 'uq_expenses_bank_check')) {
+        $error = 'This check number has already been used for the selected bank. Please enter a different check number.';
+    }
     if (!($e instanceof RuntimeException)) error_log('Expenses module error: '.$e->getMessage());
 }
 
@@ -585,6 +590,7 @@ try {
 </div>
 <header class="page-header"><div><h1 class="page-title">Expenses &amp; Cost of Services</h1><p class="page-description">Manage resort operating expenses, vendor disbursements, and direct service costs.</p></div><div class="header-actions"><?php if($canAdd): ?><button class="btn btn-primary" type="button" data-open-modal="recordExpenseModal">+ Record Expense</button><?php endif ?><button class="btn btn-secondary" type="button" data-open-modal="expenseReportsModal">Reports</button></div></header>
 <?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
+<?php if ($error === 'This check number has already been used for the selected bank. Please enter a different check number.'): ?><div class="modal show" id="duplicateCheckWarning" role="alertdialog" aria-modal="true" aria-labelledby="duplicateCheckWarningTitle" aria-hidden="false"><div class="modal-dialog"><div class="modal-header"><h2 id="duplicateCheckWarningTitle">Duplicate Check Number</h2><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><p>This check number has already been used for the selected bank. Please enter a different check number.</p></div><div class="modal-footer"><button type="button" class="btn btn-primary" data-close-modal>OK</button></div></div></div><?php endif ?>
 <?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
 <?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
 <!-- Summary cards removed: the report period controls are the primary report summary. -->

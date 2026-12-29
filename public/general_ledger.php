@@ -2049,7 +2049,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 JOIN journal_entry_lines funding ON funding.journal_entry_id=j.id AND funding.credit_amount>0 AND funding.debit_amount=0
                 LEFT JOIN journal_entries r ON r.reversal_of_id=j.id
                 WHERE j.source_table='manual_revolving' AND j.source_key LIKE 'fund:Advance:%'
-                AND j.status='Posted' AND r.id IS NULL ORDER BY j.id DESC")->fetchAll(PDO::FETCH_ASSOC);
+                AND j.status='Posted' AND r.id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM journal_entries returned WHERE returned.source_table='manual_revolving'
+                    AND returned.source_id=j.id AND returned.source_key LIKE 'fund:Return:%' AND returned.status IN ('Draft','Posted'))
+                ORDER BY j.id DESC")->fetchAll(PDO::FETCH_ASSOC);
             ?>
             <input type="hidden" name="manual_token" value="<?= gl_h($manualToken) ?>">
             <input type="hidden" name="action" value="create_manual_entry">
@@ -2070,7 +2073,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             <option value="Bank Transfer">Bank Transfer</option>
                         </select>
                     </label>
-                    <label id="advanceField" hidden>Original advance
+                    <label id="advanceField" hidden>Revolving Petty Cash transaction
                         <select name="advance_id" id="advanceId">
                             <option value="">Choose advance</option>
                             <?php foreach ($advances as $advance): ?>
@@ -2767,6 +2770,7 @@ window.accountingReportConfig = {
             select.required = true;
             if (fixedFund) select.value = advance.selectedOptions[0]?.dataset.fund || '';
         });
+        document.querySelectorAll('.manual-account-field').forEach(field => { field.hidden = isReturn; });
         document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', !roles || isReturn);
         document.querySelector('.return-entry-help')?.toggleAttribute('hidden', !isReturn);
         document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !!roles);
