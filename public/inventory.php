@@ -18,7 +18,7 @@ $canManageInventoryCatalog = auth_user_can($pdo, 'Inventory', 'manage_catalog');
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
 $canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
 $canEdit = $canEditInventory;
-$canDeleteInventory = in_array((string)$currentUser['role'], ['Admin', 'Manager'], true)
+$canDeleteInventory = in_array((string)$currentUser['role'], ['Admin', 'Manager', 'Encoder'], true)
     && auth_user_can($pdo, 'Inventory', 'delete');
 $canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
 $canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
@@ -1096,7 +1096,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
 
         // ==========================================
-        // DELETE INVENTORY ITEM (ADMIN ONLY)
+        // DELETE INVENTORY ITEM (AUTHORIZED INVENTORY ROLES)
         // ==========================================
         if ($action === 'delete_item') {
             $rawItemId = $_POST['item_id'] ?? null;
