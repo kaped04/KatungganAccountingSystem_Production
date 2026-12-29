@@ -448,7 +448,7 @@ if (!$canManageSettings) {
         <title><?= app_page_title($pdo, 'Account') ?></title>
         <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
         <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-        <link rel="stylesheet" href="css/collections.css">
+        <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
         <link rel="stylesheet" href="css/profile.css?v=<?= filemtime(__DIR__ . '/css/profile.css') ?>">
     </head>
     <body class="settings-page">
@@ -525,7 +525,7 @@ try {
 
 if (!$schemaReady) {
     http_response_code(503);
-    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?= app_page_title($pdo, 'Settings setup required') ?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/account_section.php'; ?></div></main></div></body></html><?php exit;
+    ?><!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?= app_page_title($pdo, 'Settings setup required') ?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>"><link rel="stylesheet" href="css/profile.css"></head><body><div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content"><?php require __DIR__.'/../app/header.php'; ?><div class="settings-wrap"><header class="page-header"><div><h1 class="page-title">Settings &amp; User Accounts</h1><p class="page-description">The Settings database tables have not been installed yet.</p></div></header><div class="notice notice-error" role="alert">Verify <code>katunggan_accounting_production</code> is initialized, then reload this page.</div><?php require __DIR__.'/../app/account_section.php'; ?></div></main></div></body></html><?php exit;
 }
 
 $pinRow = $pdo->query("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'")->fetchColumn();
@@ -1549,7 +1549,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     <title><?= app_page_title($pdo, 'Settings & User Accounts') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/profile.css?v=<?= filemtime(__DIR__ . '/css/profile.css') ?>">
     <style>
         .settings-section { background: #fff; border: 1px solid #eaedf3; border-radius: 14px; padding: 24px 28px; margin: 0 0 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03); }
@@ -1595,9 +1595,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .pin-overlay.open { display: flex; }
         .pin-dialog { background: #fff; border-radius: 14px; padding: 24px; width: min(100%, 420px); box-shadow: 0 25px 60px rgba(0,0,0,0.25); border: 1px solid #eaedf3; }
         .pin-verification-dialog { width: min(100%, 500px); box-sizing: border-box; text-align: center; }
-        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
-        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
-        :is(.pin-verification-dialog, .admin-pin-change, #manager-pin-section, #resetPasswordForm) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
+        :is(.pin-verification-dialog, .admin-pin-change, #resetPasswordForm) .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
+        :is(.pin-verification-dialog, .admin-pin-change, #resetPasswordForm) .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
+        :is(.pin-verification-dialog, .admin-pin-change, #resetPasswordForm) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
         .pin-verification-dialog .pin-dialog-actions { justify-content: center; }
         .pin-dialog h2 { margin: 0 0 6px; color: #1e293b; font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
         .pin-dialog p { color: #64748b; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
@@ -1615,7 +1615,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .general-settings-password-label { display: block; margin-bottom: 6px; color: #334155; font-size: 13px; font-weight: 600; }
         #generalSettingsCurrentPassword { width: 100%; min-height: 42px; box-sizing: border-box; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
         #generalSettingsCurrentPassword:focus { outline: 2px solid rgba(8, 48, 107, .2); border-color: #08306B; }
-        .general-settings-confirm-error { margin-top: 10px; padding: 9px 11px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; color: #991b1b; font-size: 12.5px; }
+        .general-settings-confirm-error { padding: 9px 11px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; }
         .general-settings-saving-note { margin: 12px 0 0 !important; color: #08306B !important; }
         .general-settings-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
         .general-settings-confirm-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; }
@@ -1634,7 +1634,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .admin-pin-change .modal-dialog { max-width: 440px; background: white; font-family: Poppins, sans-serif; }
         .admin-pin-change label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: #08306B; }
         .admin-pin-change label + label { margin-top: 16px; }
-        :is(#manager-pin-section, #resetPasswordForm) .pin-digit-row { gap: 3px; justify-content: flex-start; }
+        #resetPasswordForm .pin-digit-row { gap: 3px; justify-content: flex-start; }
     </style>
 </head>
 <body class="settings-page" data-initial-section="section-<?= settings_h($activeTab) ?>">
@@ -1711,7 +1711,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                         ? ($isManager ? 'Security PIN Verification Failed' : 'Admin Security PIN Invalid')
                                         : 'Action Notice' ?>
                                 </h2>
-                                <p id="settingsErrorMessage" style="color: #475569; font-size: 14px; margin-bottom: 22px; line-height: 1.5;">
+                                <p id="settingsErrorMessage" class="validation-note">
                                     <?= settings_h($error) ?>
                                 </p>
                                 <div class="pin-dialog-actions" style="justify-content: center;">
@@ -1744,7 +1744,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <?php endif; ?>
                         <div class="settings-section">
                             <?php if ($generalSettingsSaveError !== ''): ?>
-                                <div class="settings-notice settings-error general-settings-save-error" role="alert"><?= settings_h($generalSettingsSaveError) ?></div>
+                                <div class="settings-notice settings-error general-settings-save-error" role="alert"><span class="validation-note"><?= settings_h($generalSettingsSaveError) ?></span></div>
                             <?php endif; ?>
                             <form method="post" id="generalSettingsForm" class="settings-form" style="align-items: stretch;" data-reopen-confirmation="<?= $generalSettingsSaveError !== '' ? '1' : '0' ?>">
                                 <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
@@ -1800,7 +1800,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                     </div>
                                 </div>
                                 <?php if ($canEditGeneralSettings): ?>
-                                    <button class="btn btn-primary" type="submit" id="openGeneralSettingsConfirmationBtn">Save General Settings</button>
+                                    <button class="btn btn-primary" type="submit" id="openGeneralSettingsConfirmationBtn">Save</button>
                                     <div class="general-settings-confirm-overlay" id="generalSettingsConfirmModal" role="dialog" aria-modal="true" aria-labelledby="generalSettingsConfirmTitle" hidden>
                                         <div class="general-settings-confirm-dialog">
                                             <h2 id="generalSettingsConfirmTitle">Confirm Changes</h2>
@@ -1808,7 +1808,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                             <div class="general-settings-change-list" id="generalSettingsChangeList"></div>
                                             <label class="general-settings-password-label" for="generalSettingsCurrentPassword">Current Password</label>
                                             <input type="password" name="current_password" id="generalSettingsCurrentPassword" autocomplete="current-password">
-                                            <div class="general-settings-confirm-error" id="generalSettingsConfirmError" role="alert" <?= $generalSettingsSaveError === '' ? 'hidden' : '' ?>><?= settings_h($generalSettingsSaveError) ?></div>
+                                            <div class="validation-note general-settings-confirm-error" id="generalSettingsConfirmError" role="alert" <?= $generalSettingsSaveError === '' ? 'hidden' : '' ?>><?= settings_h($generalSettingsSaveError) ?></div>
                                             <p class="general-settings-saving-note" id="generalSettingsSavingNote" hidden></p>
                                             <div class="general-settings-confirm-actions">
                                                 <button type="button" class="btn btn-secondary" id="cancelGeneralSettingsConfirmationBtn">Cancel</button>
@@ -1834,42 +1834,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                             <button type="button" class="btn btn-primary" id="changeAdminPin">Change Admin Security PIN</button>
                         </div>
                         <?php endif; ?>
-                        <?php if ($isManager): ?>
-                            <div class="settings-section" id="manager-pin-section">
-                                <h3 class="profile-card-title" style="margin-bottom: 6px;">My Security PIN</h3>
-                                <?php if ($managerPinState === null): ?>
-                                    <div class="settings-notice settings-error" role="status">
-                                        Your Security PIN has not been provisioned. Contact the IT Super Admin.
-                                    </div>
-                                <?php else: ?>
-                                    <?php if (!empty($managerPinState['must_change'])): ?>
-                                        <div class="settings-notice settings-error" role="status">
-                                            Change your one-time Security PIN before using password resets.
-                                        </div>
-                                    <?php else: ?>
-                                        <div class="settings-notice" role="status">Your personal Security PIN is active.</div>
-                                    <?php endif; ?>
-                                    <form method="post" class="settings-form" autocomplete="off">
-                                        <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-                                        <input type="hidden" name="action" value="change_manager_pin">
-                                        <label>
-                                            Current PIN
-                                            <input type="password" name="current_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="off">
-                                        </label>
-                                        <label>
-                                            New PIN
-                                            <input type="password" name="new_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="new-password">
-                                        </label>
-                                        <label>
-                                            Confirm New PIN
-                                            <input type="password" name="confirm_pin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="new-password">
-                                        </label>
-                                        <button class="btn btn-primary" type="submit">Change My PIN</button>
-                                    </form>
-                                <?php endif; ?>
-                            </div>
-                        <?php endif; ?>
-
                         <?php if ($isItSuperAdmin): ?>
                             <div class="settings-section" id="admin-pin-recovery">
                                 <h3 class="profile-card-title" style="margin-bottom: 6px;">Admin Security PIN Recovery</h3>
@@ -2897,7 +2861,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <label for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
                         <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{6,12}" minlength="6" maxlength="12" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
                         <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
-                            <small class="settings-notice settings-error">Set your provisioned one-time PIN to a personal PIN before restoring backups.</small>
+                            <small class="settings-notice settings-error validation-note">Set your provisioned one-time PIN to a personal PIN before restoring backups.</small>
                         <?php endif; ?>
                     </div>
                 <?php endif; ?>
@@ -3016,7 +2980,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     bindDigits(pinDigitInputs, syncAdminPinEntry, () => document.getElementById('pin-verify')?.click());
 
     // Keep the existing field names and PIN lengths, including variable-length personal PINs.
-    document.querySelectorAll('.admin-pin-change input[type=password], #manager-pin-section input[type=password], #managerResetPin').forEach(field => {
+    document.querySelectorAll('.admin-pin-change input[type=password], #managerResetPin').forEach(field => {
         const row = document.createElement('span');
         row.className = 'pin-digit-row';
         row.setAttribute('role', 'group');
@@ -3279,7 +3243,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         };
         const showError = (modal, message) => {
             const notice = modal.querySelector('[role=alert]');
-            notice.textContent = message;
+            const note = document.createElement('span');
+            note.className = 'validation-note';
+            note.textContent = message;
+            notice.replaceChildren(note);
             notice.hidden = false;
         };
         changePinButton.addEventListener('click', () => {

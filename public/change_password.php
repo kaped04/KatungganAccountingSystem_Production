@@ -69,22 +69,30 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f8fd">
     <title><?= app_page_title($pdo, 'Set New Password') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/auth.css?v=<?= filemtime(__DIR__ . '/css/auth.css') ?>">
     <style>
+        html,
+        body {
+            min-height: 100%;
+            background-color: var(--page-bg, #f5f8fd);
+            color: var(--text, #334155);
+            font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
         .change-pwd-container {
             min-height: 100vh;
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 24px;
-            background: #f8fafc;
+            background-color: var(--page-bg, #f5f8fd);
         }
         .change-pwd-card {
             width: 100%;
@@ -98,8 +106,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         .change-pwd-brand {
             display: flex;
             align-items: center;
+            justify-content: center;
             gap: 12px;
-            margin-bottom: 24px;
+            width: fit-content;
+            max-width: 100%;
+            margin: 0 auto 24px;
+            text-align: center;
         }
         .change-pwd-logo {
             width: 44px;
@@ -223,7 +235,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             </p>
 
             <?php if (!empty($error)): ?>
-                <div class="settings-notice settings-error" role="alert" style="margin-bottom: 20px;"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="settings-notice settings-error" role="alert" style="margin-bottom: 20px;"><span class="validation-note"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></span></div>
             <?php endif; ?>
 
             <form method="post" action="change_password.php" id="changePasswordForm">

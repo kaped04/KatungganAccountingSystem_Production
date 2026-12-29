@@ -1735,16 +1735,9 @@ td.table-actions {
   letter-spacing: -0.01em;
 }
 
-.stock-warning-msg {
-  margin: 3px 0 0 0;
-  font-size: 12.5px;
-  color: #b91c1c;
-  line-height: 1.45;
-}
-
 .stock-warning-msg strong {
-  font-weight: 700;
-  color: #7f1d1d;
+  font-weight: 500;
+  color: #b91c1c;
 }
 
 .input-error {

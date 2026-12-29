@@ -93,10 +93,25 @@ function auth_shift_access(PDO $pdo, array $user): array
     $view = $id > 0 && !empty($grants['view']);
     $prepare = $view && !empty($grants['add']);
     $manager = $view && auth_user_is_manager(['role' => $role]);
+    $admin = $view && strcasecmp($role, 'Admin') === 0;
     $check = $manager && !empty($grants['check']);
+    $canVerify = ($manager || $admin) && !empty($grants['check'])
+        && !empty($permissions['General Ledger']['post']);
+    $adminScope = "(r.created_by_user_id = $id AND r.status IN ('Open','Returned for Correction','Submitted','Submitted for Review'))
+        OR (r.status IN ('Checked','Cash Received') AND EXISTS (
+            SELECT 1
+            FROM app_users report_owner
+            JOIN app_roles report_owner_role ON report_owner_role.id=report_owner.role_id
+            JOIN app_users report_verifier ON report_verifier.id=r.verified_by_user_id
+            JOIN app_roles report_verifier_role ON report_verifier_role.id=report_verifier.role_id
+            WHERE report_owner.id=r.created_by_user_id
+              AND (report_verifier_role.name='Manager'
+                OR (report_owner_role.name='Admin' AND report_verifier.id=report_owner.id))
+        ))";
     $scope = match (true) {
         !$view => '0=1',
         $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned for Correction') AND r.created_by_user_id = $id)",
+        $admin => $adminScope,
         $prepare => "r.created_by_user_id = $id OR r.status IN ('Checked','Cash Received')",
         default => "r.status IN ('Checked','Cash Received')",
     };
@@ -104,7 +119,8 @@ function auth_shift_access(PDO $pdo, array $user): array
         'view' => $view,
         'prepare' => $prepare,
         'submit' => $prepare && !empty($grants['submit']),
-        'check' => $check && !empty($permissions['General Ledger']['post']),
+        'check' => $canVerify,
+        'self_check' => $canVerify,
         'return' => $manager && !empty($grants['return']),
         'cash' => $check,
         'history' => $view && strcasecmp($role, 'Admin') === 0,

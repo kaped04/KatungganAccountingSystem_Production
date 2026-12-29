@@ -22,6 +22,16 @@ $canDeleteInventory = in_array((string)$currentUser['role'], ['Admin', 'Manager'
     && auth_user_can($pdo, 'Inventory', 'delete');
 $canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
 $canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
+$inventoryExpenseCategories = $pdo->query("SELECT DISTINCT c.account_name
+    FROM accounting_category_mappings m JOIN chart_of_accounts c ON c.id=m.account_id
+    WHERE m.module_name='Expenses' AND m.is_active=1 AND c.is_active=1
+      AND c.account_type='Expense' AND c.report_group=m.account_role AND m.account_role IN ('COS','OPEX')
+    ORDER BY m.account_role,c.account_name")->fetchAll(PDO::FETCH_COLUMN);
+$inventoryCategoryRows = $pdo->query('SELECT category_name,expense_category,is_active FROM inventory_categories ORDER BY is_active DESC,category_name')->fetchAll(PDO::FETCH_ASSOC);
+$activeInventoryCategories = array_values(array_map(
+    static fn(array $row): string => (string)$row['category_name'],
+    array_filter($inventoryCategoryRows, static fn(array $row): bool => (int)$row['is_active'] === 1 && strcasecmp((string)$row['category_name'], 'Hardwares') !== 0)
+));
 $successMessage = '';
 $errorMessage = '';
 $deleteModalError = '';
@@ -397,6 +407,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         'stock_out' => 'stock_out',
         'classify_stock_out' => 'edit',
     ][$action] ?? null;
+    $isInventoryCategoryAction = in_array($action, ['save_inventory_category'], true);
 
     if (in_array($action, ['delete_item', 'bulk_delete_items'], true) && !$canDeleteInventory) {
         if ($isAjax) {
@@ -407,7 +418,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         http_response_code(403);
         exit('You do not have permission to delete inventory items.');
     }
-    if ($requiredPermission === null && !in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
+    if ($requiredPermission === null && !$isInventoryCategoryAction && !in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
         if ($isAjax) {
             http_response_code(400);
             echo json_encode(['success' => false, 'error' => 'Unsupported inventory action.']);
@@ -417,10 +428,41 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit('Unsupported inventory action.');
     }
     if (!in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
-        auth_require_permission($pdo, 'Inventory', $requiredPermission);
+        auth_require_permission($pdo, 'Inventory', $isInventoryCategoryAction ? 'manage_catalog' : $requiredPermission);
     }
 
     try {
+        if ($action === 'save_inventory_category') {
+            if (!$canManageInventoryCatalog) throw new RuntimeException('Inventory catalog permission is required to assign category expense mappings.');
+            $categoryName = trim((string)($_POST['category_name'] ?? ''));
+            $expenseCategory = trim((string)($_POST['expense_category'] ?? ''));
+            if ($categoryName === '' || mb_strlen($categoryName, 'UTF-8') > 100) {
+                throw new RuntimeException('Enter an inventory category name of 1 to 100 characters.');
+            }
+            if (strcasecmp($categoryName, 'Hardwares') === 0) {
+                throw new RuntimeException('Hardwares is retired and cannot be used for new inventory categories.');
+            }
+            if (!in_array($expenseCategory, array_map('strval', $inventoryExpenseCategories), true)) {
+                throw new RuntimeException('Choose an active Cost of Services or Operating Expenses category.');
+            }
+            $pdo->beginTransaction();
+            $beforeStmt = $pdo->prepare('SELECT expense_category,is_active FROM inventory_categories WHERE category_name=? FOR UPDATE');
+            $beforeStmt->execute([$categoryName]);
+            $before = $beforeStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            $saveCategory = $pdo->prepare('INSERT INTO inventory_categories(category_name,expense_category,is_active) VALUES(?,?,1)
+                ON DUPLICATE KEY UPDATE expense_category=VALUES(expense_category),is_active=1');
+            $saveCategory->execute([$categoryName, $expenseCategory]);
+            if (function_exists('pi_audit')) pi_audit($pdo, $before ? 'Update Inventory Category Expense Mapping' : 'Add Inventory Category', 'inventory_categories', null, [
+                'category_name' => $categoryName,
+                'before' => $before,
+                'after' => ['expense_category' => $expenseCategory, 'is_active' => 1],
+            ]);
+            $pdo->commit();
+            pi_set_flash('success', 'Inventory category mapping saved. New Goods Receipts will use ' . $expenseCategory . '.');
+            header('Location: inventory.php');
+            exit;
+        }
+
         // ==========================================
         // 0. IMPORT INVENTORY ITEMS FROM CSV / XLSX
         // ==========================================
@@ -466,17 +508,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('The file must include a Product Name column.');
             }
 
-            $validCategories = [
-                'Food & Kitchen Ingredients',
-                'Beverage & Bar',
-                'Room Supplies & Linens',
-                'Guest Amenities',
-                'Maintenance & Cleaning',
-                'Pool & Grounds',
-            ];
-            $storedCategories = $pdo->query("SELECT DISTINCT category FROM inventory_items WHERE category IS NOT NULL AND TRIM(category) <> ''")
-                ->fetchAll(PDO::FETCH_COLUMN);
-            $validCategories = array_values(array_unique(array_merge($validCategories, array_map('strval', $storedCategories))));
+            $validCategories = $activeInventoryCategories;
             $newCodeNumber = (int)$pdo->query("SELECT COALESCE(MAX(id), 0) + 1 FROM inventory_items")->fetchColumn();
             $previewItems = [];
             $previewRows = [];
@@ -866,6 +898,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
 
             $pdo->beginTransaction();
+            $categoryCheck = $pdo->prepare('SELECT 1 FROM inventory_categories WHERE category_name=? AND is_active=1 FOR UPDATE');
+            $categoryCheck->execute([$category]);
+            if (!$categoryCheck->fetchColumn()) throw new RuntimeException('Choose an active Inventory Category. Hardwares and other retired categories cannot be assigned to new items.');
             $dup = pi_check_item_duplicate($pdo, $name, $code ?: null);
             if ($dup['code_match']) {
                 throw new RuntimeException("Item Code '{$code}' already exists. Please choose a unique SKU/Code.");
@@ -956,6 +991,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             $name = $canManageInventoryCatalog && is_string($nameInput) ? trim($nameInput) : (string)$curr['name'];
             $category = $canManageInventoryCatalog && is_string($categoryInput) ? trim($categoryInput) : (string)$curr['category'];
+            if ($canManageInventoryCatalog && $category !== (string)$curr['category']) {
+                $categoryCheck = $pdo->prepare('SELECT 1 FROM inventory_categories WHERE category_name=? AND is_active=1 FOR UPDATE');
+                $categoryCheck->execute([$category]);
+                if (!$categoryCheck->fetchColumn()) throw new RuntimeException('Choose an active Inventory Category. Retired categories cannot be newly assigned.');
+            }
             $unitRaw = is_string($unitInput) ? trim($unitInput) : '';
             $customUnit = is_string($customUnitInput) ? trim($customUnitInput) : '';
             $unit = $canManageInventoryCatalog ? pi_normalize_unit($unitRaw, $customUnit) : (string)$curr['unit'];
@@ -1246,17 +1286,7 @@ $filterCategory = trim($_GET['category'] ?? '');
 $filterStatus = trim($_GET['status'] ?? 'All');
 $filterActive = trim($_GET['active_filter'] ?? '1'); // '1' = Active, '0' = Inactive, 'All' = All
 
-$categoriesList = [
-    'Food & Kitchen Ingredients',
-    'Beverage & Bar',
-    'Room Supplies & Linens',
-    'Guest Amenities',
-    'Maintenance & Cleaning',
-    'Pool & Grounds'
-];
-$storedCategories = $pdo->query("SELECT DISTINCT category FROM inventory_items WHERE category IS NOT NULL AND TRIM(category) <> '' ORDER BY category ASC")
-    ->fetchAll(PDO::FETCH_COLUMN);
-$categoriesList = array_values(array_unique(array_merge($categoriesList, array_map('strval', $storedCategories))));
+$categoriesList = $activeInventoryCategories;
 
 $query = "
     SELECT 
@@ -1459,7 +1489,7 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
     <title><?= app_page_title($pdo, 'Inventory Management') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
     <link rel="stylesheet" href="css/inventory.css?v=<?= filemtime(__DIR__ . '/css/inventory.css') ?>">
 </head>
@@ -1478,7 +1508,6 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                 <p>Stock-On-Hand, Par Levels, Last Purchased Cost &amp; Reorder Status</p>
             </div>
             <div class="print-meta">
-                <div>Date: <strong><?= htmlspecialchars(app_format_date(date('Y-m-d'), $pdo), ENT_QUOTES, 'UTF-8') ?></strong></div>
                 <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
             </div>
         </div>
@@ -1494,6 +1523,9 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                 <?php if ($canAddInventory): ?>
                     <button type="button" class="btn btn-secondary" data-open-modal="importInventoryModal">Import Items</button>
                 <?php endif; ?>
+                <?php if ($canManageInventoryCatalog): ?>
+                    <button type="button" class="btn btn-secondary" data-open-modal="inventoryCategoryModal">Manage Categories</button>
+                <?php endif; ?>
                 <button type="button" class="btn btn-secondary" data-open-modal="inventoryReportsModal">
                     Reports
                 </button>
@@ -1508,7 +1540,7 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
         <?php endif; ?>
         <?php if ($errorMessage !== '' && !$reopenDeleteModal && !$reopenImportPreviewModal): ?>
             <div class="purchase-toast purchase-toast-error" role="alert" data-auto-dismiss>
-                <span><?= pi_h($errorMessage) ?></span>
+                <span class="validation-note"><?= pi_h($errorMessage) ?></span>
                 <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
             </div>
         <?php endif; ?>
@@ -1801,7 +1833,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                 </div>
                 <div class="modal-body">
                     <?php if ($errorMessage !== '' && $reopenImportPreviewModal): ?>
-                        <div class="notice notice-error import-preview-error" role="alert"><?= pi_h($errorMessage) ?></div>
+                        <div class="notice notice-error import-preview-error" role="alert"><span class="validation-note"><?= pi_h($errorMessage) ?></span></div>
                     <?php endif; ?>
                     <div class="notice notice-info import-preview-notice">
                         Nothing has been added yet. Confirm to add valid rows, or cancel to discard this preview. Duplicate names are compared without case or surrounding spaces, regardless of category.
@@ -1862,6 +1894,44 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
 <!-- ========================================================================= -->
 <!-- SECTION 3 & 4: ADD NEW INVENTORY ITEM MODAL (+ Add Item)                  -->
 <!-- ========================================================================= -->
+<?php if ($canManageInventoryCatalog): ?>
+<div class="modal" id="inventoryCategoryModal" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="POST" action="inventory.php" id="inventoryCategoryForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="save_inventory_category">
+            <div class="modal-header">
+                <div><h2>Add / Edit Inventory Category</h2><p>Assign the expense category used by Goods Receipt posting.</p></div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="filter-field" style="margin-bottom:12px;">
+                    <label for="inventoryCategoryName">Inventory Category *</label>
+                    <input type="text" id="inventoryCategoryName" name="category_name" list="inventoryCategoryNames" maxlength="100" required autocomplete="off">
+                    <datalist id="inventoryCategoryNames">
+                        <?php foreach ($inventoryCategoryRows as $categoryRow): if (strcasecmp((string)$categoryRow['category_name'], 'Hardwares') === 0) continue; ?>
+                            <option value="<?= pi_h($categoryRow['category_name']) ?>"></option>
+                        <?php endforeach; ?>
+                    </datalist>
+                    <small class="muted-text">Hardwares is retired. Existing historical items remain preserved.</small>
+                </div>
+                <div class="filter-field">
+                    <label for="inventoryExpenseCategory">Expense Category *</label>
+                    <select id="inventoryExpenseCategory" name="expense_category" required>
+                        <option value="">Choose a P&amp;L expense category</option>
+                        <?php foreach ($inventoryExpenseCategories as $expenseCategoryOption): ?>
+                            <option value="<?= pi_h($expenseCategoryOption) ?>"><?= pi_h($expenseCategoryOption) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                    <small class="muted-text">Options are loaded from active Cost of Services and Operating Expenses account mappings.</small>
+                </div>
+            </div>
+            <div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary">Save Category</button></div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
 <div class="modal" id="addItemModal" aria-hidden="true">
     <div class="modal-dialog">
         <form method="POST" action="inventory.php" id="addItemForm">
@@ -2059,7 +2129,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                     </div>
                 </div>
                 <div id="deleteItemModalError" class="notice notice-error delete-modal-notice" role="alert" style="<?= ($reopenDeleteModal && !empty($deleteModalError)) ? 'display: block;' : 'display: none;' ?> margin-top: 14px; margin-bottom: 0;">
-                    <?= pi_h($deleteModalError ?? '') ?>
+                    <span class="validation-note"><?= pi_h($deleteModalError ?? '') ?></span>
                 </div>
             </div>
             <div class="modal-footer">
@@ -2104,7 +2174,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                 <div class="stock-warning-alert" id="outStockWarning" style="display: none;" role="alert">
                     <div class="stock-warning-content">
                         <strong class="stock-warning-title">Insufficient Stock Warning</strong>
-                        <p class="stock-warning-msg" id="outStockWarningMsg">Quantity exceeds available on-hand stock. Negative stock balance is not allowed.</p>
+                        <p class="validation-note stock-warning-msg" id="outStockWarningMsg">Quantity exceeds available on-hand stock. Negative stock balance is not allowed.</p>
                     </div>
                 </div>
 
@@ -2285,6 +2355,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
     </div>
 </div>
 
+<script>window.inventoryCategoryExpenseMappings = <?= json_encode(array_column($inventoryCategoryRows, 'expense_category', 'category_name'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;</script>
 <script src="js/plain_report_print.js?v=20261227_inventory_pdf_01"></script>
 <script src="js/report_export_menu.js?v=<?= filemtime(__DIR__ . '/js/report_export_menu.js') ?>" defer></script>
 <script src="js/inventory.js?v=<?= filemtime(__DIR__ . '/js/inventory.js') ?>" defer></script>

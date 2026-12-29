@@ -286,6 +286,111 @@ function gl_active_mapping(PDO $pdo, string $module, string $category, string $r
     return $mapping;
 }
 
+/** Resolve a receipt into mapped P&L expense allocations; missing classifications block posting. */
+function gl_receipt_expense_allocations(PDO $pdo, int $receiptId): array
+{
+    $itemsStmt = $pdo->prepare("SELECT sri.inventory_item_id,sri.quantity_accepted,sri.unit_cost,sri.total_cost,
+            ii.name AS item_name,ii.category AS inventory_category,ic.expense_category
+        FROM stock_receipt_items sri
+        JOIN inventory_items ii ON ii.id=sri.inventory_item_id
+        LEFT JOIN inventory_categories ic ON ic.category_name=ii.category AND ic.is_active=1
+        WHERE sri.receipt_id=? AND (sri.approval_status IS NULL OR sri.approval_status<>'Rejected')
+        ORDER BY sri.id FOR UPDATE");
+    $itemsStmt->execute([$receiptId]);
+    $groups = [];
+    foreach ($itemsStmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+        $lineCost = round((float)($item['total_cost'] ?? 0), 2);
+        if ($lineCost <= 0.0001 && $item['unit_cost'] !== null && (float)$item['unit_cost'] > 0) {
+            $lineCost = round((float)$item['quantity_accepted'] * (float)$item['unit_cost'], 2);
+        }
+        if ($lineCost <= 0.0001) continue;
+        $expenseCategory = trim((string)($item['expense_category'] ?? ''));
+        if ($expenseCategory === '') {
+            throw new RuntimeException('Assign an Expense Category to inventory category "' . (string)$item['inventory_category'] . '" before posting this Goods Receipt.');
+        }
+        $mappingStmt = $pdo->prepare("SELECT m.account_id,m.account_role,c.account_name
+            FROM accounting_category_mappings m JOIN chart_of_accounts c ON c.id=m.account_id
+            WHERE m.module_name='Expenses' AND c.account_name=? AND m.is_active=1
+              AND m.account_role IN ('COS','OPEX') AND c.is_active=1 AND c.account_type='Expense'
+              AND c.report_group=m.account_role LIMIT 1 FOR UPDATE");
+        $mappingStmt->execute([$expenseCategory]);
+        $mapping = $mappingStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$mapping) {
+            throw new RuntimeException('The Expense Category "' . $expenseCategory . '" has no active P&L account mapping. Update its mapping before posting this Goods Receipt.');
+        }
+        $key = (string)$mapping['account_id'] . "\0" . $expenseCategory;
+        if (!isset($groups[$key])) {
+            $groups[$key] = [
+                'category' => $expenseCategory,
+                'role' => (string)$mapping['account_role'],
+                'account_id' => (int)$mapping['account_id'],
+                'account_name' => (string)$mapping['account_name'],
+                'amount' => 0.0,
+            ];
+        }
+        $groups[$key]['amount'] += $lineCost;
+    }
+    foreach ($groups as &$group) $group['amount'] = round((float)$group['amount'], 2);
+    unset($group);
+    return array_values($groups);
+}
+
+/** Resolve an explicitly configured mapping without falling back to account codes. */
+function gl_required_mapping(PDO $pdo, string $module, string $category, string $role, string $expectedType): array
+{
+    $stmt = $pdo->prepare('SELECT m.account_id,c.account_code,c.account_name,c.account_type,c.report_group,c.is_active
+        FROM accounting_category_mappings m JOIN chart_of_accounts c ON c.id=m.account_id
+        WHERE m.module_name=? AND m.transaction_category=? AND m.account_role=? AND m.is_active=1
+          AND c.is_active=1 AND c.account_type=? LIMIT 1 FOR UPDATE');
+    $stmt->execute([$module,$category,$role,$expectedType]);
+    $mapping = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$mapping) throw new RuntimeException('No active ' . $category . ' account mapping exists for ' . $module . '. Configure it in General Ledger before posting this Goods Receipt.');
+    return $mapping;
+}
+
+/** Create idempotent Expenses allocation rows linked to a successfully posted receipt. */
+function gl_sync_receipt_expense_records(PDO $pdo, int $receiptId, int $journalEntryId, array $user): void
+{
+    $receiptStmt = $pdo->prepare("SELECT sr.*,po.po_number FROM stock_receipts sr LEFT JOIN purchase_orders po ON po.id=sr.purchase_order_id WHERE sr.id=? FOR UPDATE");
+    $receiptStmt->execute([$receiptId]);
+    $receipt = $receiptStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$receipt) throw new RuntimeException('Goods Receipt not found while creating its Expenses records.');
+    $journalStmt = $pdo->prepare("SELECT id FROM journal_entries WHERE id=? AND source_table='stock_receipts' AND source_id=? AND status='Posted' FOR UPDATE");
+    $journalStmt->execute([$journalEntryId, $receiptId]);
+    if (!$journalStmt->fetchColumn()) throw new RuntimeException('Post the Goods Receipt journal before creating its Expenses records.');
+
+    $allocations = gl_receipt_expense_allocations($pdo, $receiptId);
+    if (!$allocations) throw new RuntimeException('This Goods Receipt has no valued expense allocations.');
+    $payeeStmt = $pdo->prepare("SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(sri.supplier_name),'') ORDER BY NULLIF(TRIM(sri.supplier_name),'') SEPARATOR ' · ') FROM stock_receipt_items sri WHERE sri.receipt_id=?");
+    $payeeStmt->execute([$receiptId]);
+    $payee = trim((string)($payeeStmt->fetchColumn() ?: $receipt['supplier_name'] ?: ''));
+    if ($payee === '' && !empty($receipt['purchase_order_id'])) {
+        $supplierStmt = $pdo->prepare('SELECT supplier_name FROM purchase_orders WHERE id=?');
+        $supplierStmt->execute([(int)$receipt['purchase_order_id']]);
+        $payee = trim((string)($supplierStmt->fetchColumn() ?: ''));
+    }
+    $payee = $payee !== '' ? mb_substr($payee, 0, 1000) : 'Supplier not recorded';
+    $date = !empty($receipt['receipt_date']) ? substr((string)$receipt['receipt_date'], 0, 10) : date('Y-m-d');
+    $paymentMethod = trim((string)($receipt['payment_method'] ?? '')) ?: 'Unpaid';
+    $reference = trim((string)($receipt['receipt_reference'] ?? ''));
+    $paymentReference = trim((string)($receipt['payment_reference'] ?? ''));
+    $description = 'Inventory purchase · PO ' . ((string)($receipt['po_number'] ?? '') ?: '—') . ' · Receipt ' . $reference;
+    if ($paymentReference !== '') $description .= ' · Payment Ref ' . $paymentReference;
+    $insert = $pdo->prepare("INSERT INTO expenses (
+            submission_token,source_receipt_id,source_receipt_category,expense_date,classification,category,payee,amount,
+            payment_method,reference_number,payment_reference_number,voucher_type,description,status,created_by
+        ) VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,'Standard',?,'Recorded',?)
+        ON DUPLICATE KEY UPDATE amount=VALUES(amount),expense_date=VALUES(expense_date),category=VALUES(category),payee=VALUES(payee),payment_method=VALUES(payment_method),description=VALUES(description)");
+    foreach ($allocations as $allocation) {
+        $category = (string)$allocation['category'];
+        $submissionToken = hash('sha256', 'goods-receipt-expense:' . $receiptId . ':' . $category);
+        $insert->execute([
+            $submissionToken,$receiptId,$category,$date,'Inventory Purchases',$category,$payee,
+            number_format((float)$allocation['amount'],2,'.',''),$paymentMethod,$description,gl_actor($user),
+        ]);
+    }
+}
+
 /**
  * Resolve Chart of Accounts ID by category/department name (e.g. for Stock Out, Expenses, or General Ledger mappings)
  *
@@ -389,15 +494,25 @@ if (!function_exists('gl_resolve_account_id_by_category')) {
 }
 
 // Existing posted receipts may predate verifier IDs. New postings require
-// both workflow events and an independent reviewer (see gl_source_lines).
+// submission and a valid role-based verification event (see gl_source_lines).
 function gl_reviewed_shift_sql(): string
 {
     return "r.status IN ('Checked','Cash Received') AND NULLIF(TRIM(r.checked_by),'') IS NOT NULL
         AND ((r.verified_at IS NOT NULL AND r.verified_by_user_id IS NOT NULL AND EXISTS (
-            SELECT 1 FROM audit_log review_event
-            WHERE review_event.entity='daily_sales_reports' AND review_event.record_id=r.id
-            AND review_event.user_id=r.verified_by_user_id
-            AND review_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')
+            SELECT 1
+            FROM app_users report_owner
+            JOIN app_roles report_owner_role ON report_owner_role.id=report_owner.role_id
+            JOIN app_users report_verifier ON report_verifier.id=r.verified_by_user_id
+            JOIN app_roles report_verifier_role ON report_verifier_role.id=report_verifier.role_id
+            JOIN audit_log review_event ON review_event.entity='daily_sales_reports'
+                AND review_event.record_id=r.id AND review_event.user_id=r.verified_by_user_id
+            WHERE report_owner.id=r.created_by_user_id
+              AND ((report_verifier.id=report_owner.id
+                    AND report_owner_role.name IN ('Admin','Manager')
+                    AND review_event.action='Self Verify Admin/Manager Shift Summary')
+                OR (report_verifier.id<>report_owner.id
+                    AND report_verifier_role.name='Manager'
+                    AND review_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')))
         )) OR (r.verified_by_user_id IS NULL AND r.cash_received_at IS NOT NULL AND r.cash_received_by IS NOT NULL))";
 }
 
@@ -438,17 +553,31 @@ function gl_source_lines(PDO $pdo, array $entry): array
         if (!$source || $source['status'] !== 'Posted') throw new RuntimeException('Only a Posted collection can be journal-posted.');
         $review = $pdo->prepare("SELECT r.id FROM daily_sales_reports r
             WHERE r.id=? AND r.status='Checked' AND r.submitted_at IS NOT NULL
-              AND r.verified_at >= r.submitted_at AND r.verified_by_user_id<>r.created_by_user_id
+              AND r.verified_at >= r.submitted_at
               AND EXISTS (SELECT 1 FROM audit_log al WHERE al.entity='daily_sales_reports'
                 AND al.record_id=r.id AND al.user_id=r.created_by_user_id
                 AND al.action IN ('Submit Shift Report','Resubmit Shift Report for Manager Review','Submit Manager Shift for Finalization')
                 AND al.created_at>=r.submitted_at)
-              AND EXISTS (SELECT 1 FROM audit_log al WHERE al.entity='daily_sales_reports'
-                AND al.record_id=r.id AND al.user_id=r.verified_by_user_id
-                AND al.action='Verify Staff Shift Summary' AND al.created_at>=r.verified_at)
+              AND EXISTS (
+                SELECT 1
+                FROM app_users report_owner
+                JOIN app_roles report_owner_role ON report_owner_role.id=report_owner.role_id
+                JOIN app_users report_verifier ON report_verifier.id=r.verified_by_user_id
+                JOIN app_roles report_verifier_role ON report_verifier_role.id=report_verifier.role_id
+                JOIN audit_log verification_event ON verification_event.entity='daily_sales_reports'
+                  AND verification_event.record_id=r.id AND verification_event.user_id=r.verified_by_user_id
+                  AND verification_event.created_at>=r.verified_at
+                WHERE report_owner.id=r.created_by_user_id
+                  AND ((report_verifier.id=report_owner.id
+                        AND report_owner_role.name IN ('Admin','Manager')
+                        AND verification_event.action='Self Verify Admin/Manager Shift Summary')
+                    OR (report_verifier.id<>report_owner.id
+                        AND report_verifier_role.name='Manager'
+                        AND verification_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')))
+              )
             FOR UPDATE");
         $review->execute([$source['daily_sales_report_id']]);
-        if (!$review->fetchColumn()) throw new RuntimeException('The shift requires submission and independent verification.');
+        if (!$review->fetchColumn()) throw new RuntimeException('The shift requires submission and verification by an authorized Admin or Manager.');
         $amount = round((float)$source['amount'], 2);
         if ($amount <= 0) throw new RuntimeException('The collection total must be greater than zero.');
 
@@ -645,51 +774,47 @@ function gl_source_lines(PDO $pdo, array $entry): array
     }
 
     if ($entry['source_table'] === 'stock_receipts') {
-        $stmt = $pdo->prepare('SELECT * FROM stock_receipts WHERE id=? FOR UPDATE');
+        $stmt = $pdo->prepare('SELECT sr.*,po.po_number FROM stock_receipts sr LEFT JOIN purchase_orders po ON po.id=sr.purchase_order_id WHERE sr.id=? FOR UPDATE');
         $stmt->execute([(int)$entry['source_id']]);
         $receipt = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$receipt) throw new RuntimeException('Stock receipt not found.');
 
-        $sriStmt = $pdo->prepare('
-            SELECT sri.*, ii.name AS item_name
-            FROM stock_receipt_items sri
-            JOIN inventory_items ii ON ii.id = sri.inventory_item_id
-            WHERE sri.receipt_id = ?
-        ');
-        $sriStmt->execute([(int)$entry['source_id']]);
-        $items = $sriStmt->fetchAll(PDO::FETCH_ASSOC);
-
-        $totalValuedCost = 0.0;
-        foreach ($items as $it) {
-            $lineCost = (float)($it['total_cost'] ?? 0);
-            if ($lineCost <= 0.0001 && $it['unit_cost'] !== null && (float)$it['unit_cost'] > 0) {
-                $lineCost = round((float)$it['quantity_accepted'] * (float)$it['unit_cost'], 2);
-            }
-            $totalValuedCost += $lineCost;
-        }
-        $totalValuedCost = round($totalValuedCost, 2);
+        $allocations = gl_receipt_expense_allocations($pdo, (int)$entry['source_id']);
+        $totalValuedCost = round(array_sum(array_column($allocations, 'amount')), 2);
         if ($totalValuedCost <= 0) {
             throw new RuntimeException('Goods receipt has no valued items to post to General Ledger.');
         }
-
-        $inventory = gl_active_mapping($pdo, 'Purchases', 'Inventory Recognition', 'ASSET', 'Asset');
-        $supDesc = trim((string)($receipt['supplier_name'] ?? ''));
+        $receiptHeaderTotal = round((float)($receipt['total_receipt_cost'] ?? 0), 2);
+        if ($receiptHeaderTotal > 0 && abs($receiptHeaderTotal - $totalValuedCost) > 0.009) {
+            throw new RuntimeException('The Goods Receipt total does not reconcile to its mapped item expense allocations. Review received quantities and item costs before posting.');
+        }
+        $supplierStmt = $pdo->prepare("SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(sri.supplier_name),'') ORDER BY NULLIF(TRIM(sri.supplier_name),'') SEPARATOR ' · ') FROM stock_receipt_items sri WHERE sri.receipt_id=?");
+        $supplierStmt->execute([(int)$entry['source_id']]);
+        $supDesc = trim((string)($supplierStmt->fetchColumn() ?: $receipt['supplier_name'] ?? ''));
+        if ($supDesc === '' && !empty($receipt['purchase_order_id'])) {
+            $poSupplier = $pdo->prepare('SELECT supplier_name FROM purchase_orders WHERE id=?');
+            $poSupplier->execute([(int)$receipt['purchase_order_id']]);
+            $supDesc = trim((string)($poSupplier->fetchColumn() ?: ''));
+        }
+        $supplierSuffix = $supDesc !== '' ? ' · ' . $supDesc : '';
+        $poReference = trim((string)($receipt['po_number'] ?? ''));
+        $poSuffix = $poReference !== '' ? ' · PO ' . $poReference : '';
         $paymentStatus = trim((string)($receipt['payment_status'] ?? ''));
+        $lines = [];
+        foreach ($allocations as $allocation) {
+            $lines[] = [
+                'account_id' => (int)$allocation['account_id'],
+                'description' => 'Goods Receipt expense · ' . $allocation['category'] . ' · ' . $receipt['receipt_reference'] . $poSuffix . $supplierSuffix,
+                'debit' => (float)$allocation['amount'],
+                'credit' => 0.0,
+            ];
+        }
 
         if ($paymentStatus === 'Paid' || $paymentStatus === 'Unpaid') {
             $amountPaid = round((float)($receipt['amount_paid'] ?? 0), 2);
-            if ($paymentStatus === 'Paid' && $amountPaid <= 0.009) {
-                $amountPaid = $totalValuedCost;
-            }
+            if ($paymentStatus === 'Paid' && $amountPaid <= 0.009) $amountPaid = $totalValuedCost;
             $amountPaid = min($totalValuedCost, max(0.0, $amountPaid));
             $remainingPayable = round($totalValuedCost - $amountPaid, 2);
-            $lines = [[
-                'account_id' => (int)$inventory['account_id'],
-                'description' => 'Received inventory · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-                'debit' => $totalValuedCost,
-                'credit' => 0.0,
-            ]];
-
             if ($amountPaid > 0.009) {
                 $method = trim((string)($receipt['payment_method'] ?? 'Cash')) ?: 'Cash';
                 if ($method === 'Other') {
@@ -698,51 +823,41 @@ function gl_source_lines(PDO $pdo, array $entry): array
                     $paymentMapping = $accountStmt->fetch(PDO::FETCH_ASSOC);
                     if (!$paymentMapping) throw new RuntimeException('The selected other-payment account is no longer an active cash or bank Asset account.');
                 } else {
-                    $paymentMapping = gl_active_mapping($pdo, 'Purchases Payment', $method, 'ASSET', 'Asset');
+                    $paymentMapping = gl_required_mapping($pdo, 'Purchases Payment', $method, 'ASSET', 'Asset');
                 }
                 $refDesc = !empty($receipt['payment_reference']) ? ' · Ref ' . $receipt['payment_reference'] : '';
                 $lines[] = [
                     'account_id' => (int)$paymentMapping['account_id'],
-                    'description' => 'Paid via ' . $method . ' · ' . $receipt['receipt_reference'] . $refDesc . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'description' => 'Paid via ' . $method . ' · ' . $receipt['receipt_reference'] . $poSuffix . $refDesc . $supplierSuffix,
                     'debit' => 0.0,
                     'credit' => $amountPaid,
                 ];
             }
-
             if ($remainingPayable > 0.009) {
-                $ap = gl_active_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
+                $ap = gl_required_mapping($pdo, 'Purchases', 'Supplier Invoice', 'LIABILITY', 'Liability');
                 $lines[] = [
                     'account_id' => (int)$ap['account_id'],
-                    'description' => 'Accounts Payable · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
+                    'description' => 'Accounts Payable · ' . $receipt['receipt_reference'] . $poSuffix . $supplierSuffix,
                     'debit' => 0.0,
                     'credit' => $remainingPayable,
                 ];
             }
         } else {
-            // Legacy Option C GRNI Fallback (for older records without payment_status):
-            $grni = gl_active_mapping($pdo, 'Purchases', 'Goods Receipt GRNI', 'LIABILITY', 'Liability');
-            $lines = [
-                [
-                    'account_id' => (int)$inventory['account_id'],
-                    'description' => 'Received inventory · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-                    'debit' => $totalValuedCost,
-                    'credit' => 0.0,
-                ],
-                [
-                    'account_id' => (int)$grni['account_id'],
-                    'description' => 'GRNI liability · ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-                    'debit' => 0.0,
-                    'credit' => $totalValuedCost,
-                ],
+            $grni = gl_required_mapping($pdo, 'Purchases', 'Goods Receipt GRNI', 'LIABILITY', 'Liability');
+            $lines[] = [
+                'account_id' => (int)$grni['account_id'],
+                'description' => 'Goods Receipt liability · ' . $receipt['receipt_reference'] . $poSuffix . $supplierSuffix,
+                'debit' => 0.0,
+                'credit' => $totalValuedCost,
             ];
         }
 
         $receiptDate = !empty($receipt['receipt_date']) ? substr($receipt['receipt_date'], 0, 10) : date('Y-m-d');
-        return [
-            'date' => $receiptDate,
-            'description' => 'Goods Receipt ' . $receipt['receipt_reference'] . ($supDesc !== '' ? ' · ' . $supDesc : ''),
-            'lines' => $lines
-        ];
+        $methodLabel = trim((string)($receipt['payment_method'] ?? '')) ?: ($paymentStatus === 'Unpaid' ? 'Unpaid' : 'Recorded payment');
+        $paymentRef = trim((string)($receipt['payment_reference'] ?? ''));
+        $description = 'Goods Receipt ' . $receipt['receipt_reference'] . $poSuffix . $supplierSuffix . ' · ' . $methodLabel;
+        if ($paymentRef !== '') $description .= ' · Ref ' . $paymentRef;
+        return ['date' => $receiptDate, 'description' => $description, 'lines' => $lines];
     }
 
     if ($entry['source_table'] === 'supplier_invoices') {

@@ -5,6 +5,52 @@ document.addEventListener('DOMContentLoaded',function(){
  document.querySelectorAll('[data-close-modal]').forEach(b=>b.addEventListener('click',()=>close(b.closest('.modal'))));
  document.querySelectorAll('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)close(m)}));
  document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.show').forEach(close)});
+ const expenseListFilterForm=document.getElementById('expenseListFilterForm');
+ const expenseListDateFilter=document.getElementById('expenseListDateFilter');
+ const expenseListSpecificDate=document.getElementById('date');
+ let expenseListRequestSequence=0;
+ async function refreshExpenseList(){
+  if(!expenseListFilterForm)return;
+  const requestId=++expenseListRequestSequence;
+  const url=new URL(expenseListFilterForm.action,window.location.href);
+  new FormData(expenseListFilterForm).forEach((value,key)=>url.searchParams.set(key,String(value)));
+  url.searchParams.set('page','1');
+  const perPage=document.querySelector('.expenses-table-panel .pagination-size-form select');
+  if(perPage)url.searchParams.set('per_page',perPage.value);
+  const currentBody=document.querySelector('.expenses-register-table tbody');
+  const currentPagination=document.querySelector('.expenses-table-panel [data-pagination-bar]');
+  const panel=document.querySelector('.expenses-table-panel');
+  if(panel)panel.setAttribute('aria-busy','true');
+  try{
+   const response=await fetch(url,{credentials:'same-origin',headers:{'X-Requested-With':'XMLHttpRequest'}});
+   if(!response.ok)throw new Error('Expense list refresh failed.');
+   const html=await response.text();
+   if(requestId!==expenseListRequestSequence)return;
+   const nextDocument=new DOMParser().parseFromString(html,'text/html');
+   const nextBody=nextDocument.querySelector('.expenses-register-table tbody');
+   const nextPagination=nextDocument.querySelector('.expenses-table-panel [data-pagination-bar]');
+   if(!currentBody||!nextBody||!currentPagination||!nextPagination)throw new Error('Expense list markup was unavailable.');
+   currentBody.replaceWith(nextBody);
+   currentPagination.replaceWith(nextPagination);
+   window.history.replaceState({},'',url);
+  }catch(error){
+   if(requestId===expenseListRequestSequence)window.location.assign(url);
+  }finally{
+   if(requestId===expenseListRequestSequence&&panel)panel.removeAttribute('aria-busy');
+  }
+ }
+ expenseListDateFilter?.addEventListener('change',function(){
+  if(!expenseListFilterForm)return;
+  if(this.value!=='specific'&&expenseListSpecificDate)expenseListSpecificDate.value='';
+  if(this.value==='specific'&&!expenseListSpecificDate?.value)return;
+  refreshExpenseList();
+ });
+ expenseListSpecificDate?.addEventListener('change',function(){
+  if(!expenseListFilterForm)return;
+  if(this.value&&expenseListDateFilter)expenseListDateFilter.value='specific';
+  if(!this.value&&expenseListDateFilter?.value==='specific')expenseListDateFilter.value='monthly';
+  refreshExpenseList();
+ });
  const classSelect=document.getElementById('expenseClassification'), category=document.getElementById('expenseCategory');
  const expenseForm=document.getElementById('recordExpenseForm');
  const expenseDate=document.getElementById('expenseDate');
@@ -15,8 +61,9 @@ document.addEventListener('DOMContentLoaded',function(){
  const paymentMethod=document.getElementById('paymentMethod');
  const referenceNumberLabel=document.getElementById('referenceNumberLabel');
  const referenceNumber=document.getElementById('referenceNumber');
+ const referenceNumberDisplay=document.getElementById('referenceNumberDisplay');
  const voucherReferenceMessage=document.getElementById('voucherReferenceMessage');
- const mayaPaymentAccountLabel=document.getElementById('mayaPaymentAccountLabel');
+ const paymentDetails=document.getElementById('expensePaymentDetails');
  const mayaTransactionReferenceLabel=document.getElementById('mayaTransactionReferenceLabel');
  const mayaTransactionReference=document.getElementById('mayaTransactionReference');
  const mayaReferenceValidationMessage=document.getElementById('mayaReferenceValidationMessage');
@@ -24,6 +71,8 @@ document.addEventListener('DOMContentLoaded',function(){
  const voucherReferenceNonce=document.querySelector('#recordExpenseForm [name="voucher_reference_nonce"]')?.value||'';
  const bankName=document.getElementById('bankName');
  const bankNameLabel=document.getElementById('bankNameLabel');
+ const onlineProvider=document.getElementById('onlineProvider');
+ const onlineProviderLabel=document.getElementById('onlineProviderLabel');
  const checkNumberLabel=document.getElementById('checkNumberLabel');
  const checkNumber=document.getElementById('checkNumber');
  let voucherReferenceRequest=0;
@@ -33,9 +82,11 @@ document.addEventListener('DOMContentLoaded',function(){
   if(!paymentMethod)return;
   const type=paymentMethod.value;
   if(type!=='Check Voucher'&&bankName)bankName.value='';
+  if(type!=='Online'&&onlineProvider)onlineProvider.value='';
   const isCheckVoucher=type==='Check Voucher';
   const isMayaBankVoucher=isCheckVoucher&&bankName?.value==='Maya';
-  const isMayaPayment=type==='Maya'||isMayaBankVoucher;
+  const isOnlineMaya=type==='Online'&&onlineProvider?.value==='Maya';
+  const isMayaPayment=type==='Maya'||isMayaBankVoucher||isOnlineMaya;
   const requiresCheckDetails=isCheckVoucher&&Boolean(bankName?.value)&&!isMayaBankVoucher;
   const requiresDate=type==='Cash Voucher'||requiresCheckDetails;
   if(expenseDateText)expenseDateText.textContent=isMayaPayment?'Transaction Date':'Expense Date';
@@ -43,21 +94,41 @@ document.addEventListener('DOMContentLoaded',function(){
   if(voucherDateText)voucherDateText.textContent=requiresCheckDetails?'Check Date':'Voucher Date';
   if(voucherDate){voucherDate.required=requiresDate;if(!requiresDate)voucherDate.value='';}
   if(bankNameLabel)bankNameLabel.style.display=isCheckVoucher?'grid':'none';
+  if(onlineProviderLabel)onlineProviderLabel.style.display=type==='Online'?'grid':'none';
   if(checkNumberLabel)checkNumberLabel.style.display=requiresCheckDetails?'grid':'none';
   if(bankName)bankName.required=isCheckVoucher;
+  if(onlineProvider)onlineProvider.required=type==='Online';
   if(checkNumber)checkNumber.required=requiresCheckDetails;
   if(!requiresCheckDetails){
    if(checkNumber){checkNumber.value='';checkNumber.setCustomValidity('');}
    if(checkDuplicateValidationMessage){checkDuplicateValidationMessage.hidden=true;checkDuplicateValidationMessage.textContent='';}
   }
-  if(mayaPaymentAccountLabel)mayaPaymentAccountLabel.style.display=isMayaPayment?'grid':'none';
   if(mayaTransactionReferenceLabel)mayaTransactionReferenceLabel.style.display=isMayaPayment?'grid':'none';
   if(mayaTransactionReference){
    mayaTransactionReference.required=isMayaPayment;
    if(!isMayaPayment){mayaTransactionReference.value='';mayaTransactionReference.setCustomValidity('');}
   }
   if(!isMayaPayment&&mayaReferenceValidationMessage){mayaReferenceValidationMessage.hidden=true;mayaReferenceValidationMessage.textContent='';}
+  arrangePaymentDetails(type,isMayaBankVoucher,requiresCheckDetails);
   refreshExpenseFieldIndicators();
+ }
+ function arrangePaymentDetails(type,isMayaBankVoucher,requiresCheckDetails){
+  if(!paymentDetails)return;
+  let orderedFields=[];
+  if(type==='Cash Voucher'){
+   orderedFields=[voucherDateLabel,referenceNumberLabel];
+  }else if(type==='Check Voucher'){
+   orderedFields=[bankNameLabel];
+   if(isMayaBankVoucher)orderedFields.push(mayaTransactionReferenceLabel);
+   if(requiresCheckDetails)orderedFields.push(voucherDateLabel,checkNumberLabel);
+   orderedFields.push(referenceNumberLabel);
+  }else if(type==='Online'){
+   orderedFields=[onlineProviderLabel];
+   if(isMayaBankVoucher||onlineProvider?.value==='Maya')orderedFields.push(mayaTransactionReferenceLabel);
+  }
+  orderedFields.filter(Boolean).forEach(field=>paymentDetails.appendChild(field));
+  const hasVisibleField=orderedFields.some(field=>field.style.display!=='none');
+  paymentDetails.style.display=hasVisibleField?'grid':'none';
  }
  function clearPaymentReferenceValidation(){
   paymentReferenceRequest++;
@@ -73,7 +144,7 @@ document.addEventListener('DOMContentLoaded',function(){
   if(checkNumber)checkNumber.setCustomValidity('');
   if(mayaTransactionReference)mayaTransactionReference.setCustomValidity('');
   const type=paymentMethod?.value||'';
-  const isMayaPayment=type==='Maya'||(type==='Check Voucher'&&bankName?.value==='Maya');
+  const isMayaPayment=(type==='Online'&&onlineProvider?.value==='Maya')||type==='Maya'||(type==='Check Voucher'&&bankName?.value==='Maya');
   let params=null,target=null,messageNode=null;
   if(isMayaPayment){
    const reference=mayaTransactionReference?.value.trim()||'';
@@ -108,24 +179,27 @@ document.addEventListener('DOMContentLoaded',function(){
     });
   },250);
  }
- function updateVoucherFields(){
+ function updateVoucherFields(generateReference=true){
   if(!paymentMethod)return;
   const type=paymentMethod.value;
   const isVoucher=type==='Cash Voucher'||type==='Check Voucher';
   const needsCheckDate=type==='Check Voucher'&&bankName?.value!=='Maya'&&Boolean(bankName?.value);
-  const requestId=++voucherReferenceRequest;
+  const requestId=generateReference?++voucherReferenceRequest:voucherReferenceRequest;
   if(expenseDate)expenseDate.readOnly=false;
   if(voucherDateLabel)voucherDateLabel.style.display=(type==='Cash Voucher'||needsCheckDate)?'grid':'none';
   if(voucherDateText)voucherDateText.textContent=needsCheckDate?'Check Date':'Voucher Date';
   if(voucherDate){voucherDate.required=type==='Cash Voucher'||needsCheckDate;if(!voucherDate.required)voucherDate.value='';}
   if(referenceNumberLabel)referenceNumberLabel.style.display=isVoucher?'grid':'none';
-  if(referenceNumber){referenceNumber.readOnly=true;referenceNumber.required=isVoucher;referenceNumber.placeholder='Generated automatically';referenceNumber.value='';}
+  if(generateReference){
+   if(referenceNumber)referenceNumber.value='';
+   if(referenceNumberDisplay)referenceNumberDisplay.textContent=isVoucher?'Generating automatically...':'';
+  }
   if(!isVoucher&&bankName)bankName.value='';
   updateConditionalPaymentFields();
   refreshExpenseFieldIndicators();
-  clearPaymentReferenceValidation();
+  if(generateReference)clearPaymentReferenceValidation();
   if(voucherReferenceMessage){voucherReferenceMessage.hidden=true;voucherReferenceMessage.textContent='';}
-  if(!isVoucher)return;
+  if(!isVoucher||!generateReference)return;
   if(voucherReferenceMessage){voucherReferenceMessage.textContent='Generating reference number...';voucherReferenceMessage.hidden=false;}
   const params=new URLSearchParams({action:'generate_voucher_reference',voucher_type:type,nonce:voucherReferenceNonce,api:'1'});
   const referenceUrl=new URL('expenses.php',window.location.href);referenceUrl.search=params.toString();
@@ -140,15 +214,18 @@ document.addEventListener('DOMContentLoaded',function(){
     if(!result.response.ok||!result.data.reference_number)throw new Error(result.data.error||`Voucher reference generation failed (HTTP ${result.response.status}).`);
     if(requestId!==voucherReferenceRequest||paymentMethod.value!==type)return;
     if(referenceNumber)referenceNumber.value=result.data.reference_number;
+    if(referenceNumberDisplay)referenceNumberDisplay.textContent=result.data.reference_number;
     if(voucherReferenceMessage){voucherReferenceMessage.hidden=true;voucherReferenceMessage.textContent='';}
    })
    .catch(error=>{
     if(requestId!==voucherReferenceRequest||paymentMethod.value!==type)return;
+    if(referenceNumberDisplay)referenceNumberDisplay.textContent='Reference unavailable';
     if(voucherReferenceMessage){voucherReferenceMessage.textContent=error.message||'Unable to generate a voucher reference.';voucherReferenceMessage.hidden=false;}
    });
  }
  paymentMethod?.addEventListener('change',updateVoucherFields);
- bankName?.addEventListener('change',()=>{updateConditionalPaymentFields();clearPaymentReferenceValidation();schedulePaymentReferenceValidation();});
+ bankName?.addEventListener('change',()=>{updateVoucherFields(false);clearPaymentReferenceValidation();schedulePaymentReferenceValidation();});
+ onlineProvider?.addEventListener('change',()=>{updateConditionalPaymentFields();clearPaymentReferenceValidation();schedulePaymentReferenceValidation();});
  [checkNumber,mayaTransactionReference].forEach(input=>{
   input?.addEventListener('input',schedulePaymentReferenceValidation);
   input?.addEventListener('change',schedulePaymentReferenceValidation);
@@ -162,7 +239,7 @@ document.addEventListener('DOMContentLoaded',function(){
   expenseAmount.removeAttribute('max');
   expenseAmount.maxLength=13;
   const amountNotice=document.createElement('small');
-  amountNotice.className='expense-amount-validation';
+  amountNotice.className='validation-note expense-amount-validation';
   amountNotice.setAttribute('role','alert');
   amountNotice.hidden=true;
   expenseAmount.insertAdjacentElement('afterend',amountNotice);
@@ -233,7 +310,7 @@ document.addEventListener('DOMContentLoaded',function(){
    if(!feedback){
     feedback=document.createElement('small');
     feedback.dataset.expenseValidation='';
-    feedback.className='expense-inline-validation';
+    feedback.className='validation-note expense-inline-validation';
     feedback.setAttribute('role','alert');
     feedback.hidden=true;
     control.insertAdjacentElement('afterend',feedback);
@@ -255,7 +332,9 @@ document.addEventListener('DOMContentLoaded',function(){
   const missing=Array.from(expenseForm.querySelectorAll('input,select,textarea')).find(control=>control.required&&!control.disabled&&!control.checkValidity());
   if(missing){
    event.preventDefault();
-   missing.reportValidity();
+   const feedback=missing.closest('label')?.querySelector('[data-expense-validation]');
+   if(feedback){feedback.textContent=missing.validationMessage||'This field is required.';feedback.hidden=false;}
+   missing.classList.add('input-error');
    missing.focus();
   }
  });
@@ -275,7 +354,9 @@ document.addEventListener('DOMContentLoaded',function(){
  if(category)category.disabled=!classSelect?.value;
  classSelect?.addEventListener('change',()=>{category.replaceChildren(new Option('Choose a category',''));(window.expenseCategories[classSelect.value]||[]).forEach(c=>category.add(new Option(c,c)));category.disabled=!classSelect.value;checkOthersCategory();});
 
- document.querySelectorAll('[data-view-expense]').forEach(button=>button.addEventListener('click',()=>{
+ document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-view-expense]');
+  if(!button)return;
   let details;
   try{details=JSON.parse(button.dataset.viewExpense||'{}');}catch(error){return;}
   const detailFields={
@@ -308,8 +389,14 @@ document.addEventListener('DOMContentLoaded',function(){
   }
   if(voidSection)voidSection.hidden=!isVoided;
   open(document.getElementById('expenseDetailsModal'));
- }));
- document.querySelectorAll('[data-void-expense]').forEach(b=>b.addEventListener('click',()=>{document.getElementById('voidExpenseId').value=b.dataset.voidExpense;document.getElementById('voidExpenseLabel').textContent=b.dataset.expenseLabel;open(document.getElementById('voidExpenseModal'))}));
+ });
+ document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-void-expense]');
+  if(!button)return;
+  document.getElementById('voidExpenseId').value=button.dataset.voidExpense;
+  document.getElementById('voidExpenseLabel').textContent=button.dataset.expenseLabel;
+  open(document.getElementById('voidExpenseModal'));
+ });
  document.querySelectorAll('.password-toggle-btn').forEach(btn=>{btn.addEventListener('click',function(){const wrap=this.closest('.password-field-wrapper');if(!wrap)return;const inp=wrap.querySelector('input');if(!inp)return;const isPass=inp.type==='password';inp.type=isPass?'text':'password';const show=this.querySelector('.eye-show'),hide=this.querySelector('.eye-hide');if(show&&hide){show.style.display=isPass?'none':'block';hide.style.display=isPass?'block':'none';}});});
  ['recordExpenseForm','voidExpenseForm'].forEach(id=>document.getElementById(id)?.addEventListener('submit',function(e){if(e.defaultPrevented)return;const btn=this.querySelector('button[type=submit]');if(btn){btn.disabled=true;btn.textContent='Saving…'}}));
 

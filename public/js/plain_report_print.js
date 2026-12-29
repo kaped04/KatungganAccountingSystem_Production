@@ -89,29 +89,26 @@
         const title = opts.title || 'ACCOUNTING REPORT';
         const documentTitle = opts.documentTitle || '';
         const subtitle = opts.subtitle || '';
-        const period = opts.period || 'All dates';
-        const generatedDate = new Date();
-        const generatedAt = opts.generatedAt || window.KatungganSettings.formatDate(generatedDate.toISOString(), true);
         const orientation = opts.orientation === 'portrait' ? 'portrait' : 'landscape';
         const notice = opts.notice || '';
         const metaItems = opts.meta || opts.summaryItems || [];
         const tableHtml = normalizePrintTables(opts.tableHtml || '');
         const showSystem = opts.showSystem === true;
-        const showGenerated = opts.showGenerated === true;
         const showSignatureFooter = opts.showSignatureFooter !== false;
         const centerHeadings = opts.centerHeadings === true;
         const centerHeader = opts.centerHeader === true;
         const reportClass = opts.reportClass === 'daily-collection-register' ? ' daily-collection-register' : '';
 
-        let metaHtml = `<div>Reporting Period: <strong>${escapeHtml(period)}</strong></div>`;
-        if (showGenerated) metaHtml += `<div>Generated: <strong>${escapeHtml(generatedAt)}</strong></div>`;
+        let metaHtml = '';
         if (showSystem) {
             metaHtml += `<div>System: <strong>${escapeHtml(window.KatungganSettings?.systemName || '')}</strong></div>`;
         }
 
         if (Array.isArray(metaItems)) {
             metaItems.forEach(function (m) {
-                if (m && m.label && m.value && !/^(reporting )?period$/i.test(String(m.label).trim())) {
+                const label = String(m?.label || '').trim();
+                const isRemovedPrintMetadata = /^(?:(?:reporting|report)\s*)?period\b|^(?:generated(?:\s+(?:date|on|at))?|date\s+generated|printed\s+on)\b/i.test(label);
+                if (m && label && m.value && !isRemovedPrintMetadata) {
                     metaHtml += `<div>${escapeHtml(m.label)}: <strong>${escapeHtml(m.value)}</strong></div>`;
                 }
             });
@@ -952,11 +949,9 @@
             <div class="print-title">${escapeHtml(title)}</div>
             ${subtitle ? `<div class="print-subtitle">${escapeHtml(subtitle)}</div>` : ''}
         </div>
-        <div class="print-header-right">
-            <div class="print-meta-grid">
-                ${metaHtml}
-            </div>
-        </div>
+        ${metaHtml ? `<div class="print-header-right">
+            <div class="print-meta-grid">${metaHtml}</div>
+        </div>` : ''}
     </div>
     ${noticeHtml}
     ${tableHtml}

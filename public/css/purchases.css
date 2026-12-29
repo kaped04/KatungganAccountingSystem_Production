@@ -2617,7 +2617,7 @@ body.purchases-page .page-header .header-actions > #openNewPoModal {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px;
     gap: 7px;
-    align-items: end;
+    align-items: start;
     padding: 10px;
     border-bottom: 1px solid #edf1f7;
   }
@@ -2827,8 +2827,6 @@ body.purchases-page .page-header .header-actions > #openNewPoModal {
 #printPoModal [hidden] { display: none !important; }
 #printPoModal .report-generation-error {
   grid-column: 1 / -1;
-  color: #b91c1c;
-  font-size: 12px;
 }
 @media (max-width: 560px) {
   #printPoModal .print-po-modal-body,
@@ -3005,12 +3003,5 @@ body.purchases-page .page-header .header-actions > #openNewPoModal {
   #poDetailsModal .receipt-history-meta {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-.po-item-validation-error {
-  display: block;
-  margin-top: 3px;
-  color: #b91c1c;
-  font-size: 11px;
-  line-height: 1.35;
 }
 .po-item-validation-error[hidden] { display: none !important; }

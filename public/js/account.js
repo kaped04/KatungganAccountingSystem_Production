@@ -20,7 +20,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
         function showNotice(element, message) {
             if (!element) return;
-            element.textContent = message || '';
+            if (element === errorNotice && message) {
+                const note = document.createElement('span');
+                note.className = 'validation-note';
+                note.textContent = message;
+                element.replaceChildren(note);
+            } else {
+                element.textContent = message || '';
+            }
             element.hidden = !message;
         }
 
@@ -56,7 +63,12 @@ document.addEventListener('DOMContentLoaded', function () {
             showNotice(successNotice, '');
             showNotice(errorNotice, '');
 
-            if (!editForm.reportValidity()) return;
+            const invalidControl = Array.from(editForm.querySelectorAll('input, select, textarea')).find(control => !control.disabled && !control.checkValidity());
+            if (invalidControl) {
+                showNotice(errorNotice, invalidControl.validationMessage || 'Please enter a valid value.');
+                invalidControl.focus();
+                return;
+            }
             if (!fullNameInput || !usernameInput) return;
 
             const fullName = fullNameInput.value.trim();

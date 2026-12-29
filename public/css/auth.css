@@ -282,7 +282,7 @@ body.auth-fullscreen-mode {
 .auth-error-slot {
     position: relative;
     box-sizing: border-box;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
     height: 66px;
     overflow-y: auto;
@@ -765,7 +765,7 @@ body.auth-page:not(.auth-fullscreen-mode) {
     letter-spacing: -0.3px;
 }
 
-.auth-popup-message {
+.auth-popup-message:not(.validation-note) {
     margin: 0 0 22px;
     font-size: 13.5px;
     color: #475569;

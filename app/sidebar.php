@@ -483,6 +483,7 @@ $menuItems = [
     <div class="session-idle-dialog">
         <h2 id="sessionIdleTitle">Are you still there?</h2>
         <p id="sessionIdleMessage">Your session will expire due to inactivity. You will be automatically logged out in <strong id="sessionIdleCountdown">60 seconds</strong> because of inactivity.</p>
+        <p class="session-idle-error" id="sessionIdleError" role="alert" hidden>We couldn’t refresh your session. Please try again.</p>
         <div class="session-idle-actions">
             <button type="button" class="btn btn-secondary" id="sessionIdleSignOut">Sign out</button>
             <button type="button" class="btn btn-primary" id="sessionIdleStay">Stay signed in</button>
@@ -502,9 +503,11 @@ $menuItems = [
     var stayButton = document.getElementById('sessionIdleStay');
     var signOutButton = document.getElementById('sessionIdleSignOut');
     var countdown = document.getElementById('sessionIdleCountdown');
+    var activityError = document.getElementById('sessionIdleError');
     var lastTick = performance.now();
     var lastPing = -Infinity;
     var pingPending = false;
+    var retryAfterPending = false;
     var warningAcknowledgedUntilActivity = false;
 
     function showDialog() {
@@ -531,42 +534,75 @@ $menuItems = [
         window.location.reload();
     }
 
-    function sendActivity() {
-        if (pingPending || !csrfField || !csrfField.value) return;
+    function sendActivity(force) {
+        force = Boolean(force);
+        if (!csrfField || !csrfField.value) {
+            if (activityError) activityError.hidden = false;
+            if (stayButton) stayButton.disabled = false;
+            return;
+        }
+        if (pingPending) {
+            if (force) retryAfterPending = true;
+            return;
+        }
         var throttleMs = Math.min(30000, Math.max(1000, Math.floor(timeoutSeconds * 1000 / 3)));
-        if (performance.now() - lastPing < throttleMs) return;
+        if (!force && performance.now() - lastPing < throttleMs) return;
 
         pingPending = true;
         lastPing = performance.now();
+        if (activityError) activityError.hidden = true;
         var body = new URLSearchParams();
         body.set('_auth_csrf', csrfField.value);
+        var requestController = new AbortController();
+        var requestTimeout = window.setTimeout(function () {
+            requestController.abort();
+        }, 12000);
 
         fetch('session_activity.php', {
             method: 'POST',
             credentials: 'same-origin',
+            signal: requestController.signal,
             headers: {
                 'Accept': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest'
             },
             body: body
         }).then(function (response) {
-            if (!response.ok) throw new Error('Session expired');
+            if (response.status === 401) {
+                var expiredError = new Error('Session expired');
+                expiredError.sessionExpired = true;
+                throw expiredError;
+            }
+            if (!response.ok) throw new Error('Unable to refresh session');
             return response.json();
         }).then(function (data) {
-            if (!data.success) throw new Error('Session expired');
+            if (!data.success) throw new Error('Unable to refresh session');
             remainingSeconds = Math.max(0, parseInt(data.remaining_seconds || String(timeoutSeconds), 10));
             lastTick = performance.now();
-            if (stayButton) stayButton.disabled = false;
+            warningAcknowledgedUntilActivity = false;
             hideDialog();
             renderCountdown();
-        }).catch(goToLogin).finally(function () {
+        }).catch(function (error) {
+            if (error && error.sessionExpired) {
+                goToLogin();
+                return;
+            }
+            if (activityError) activityError.hidden = false;
+            if (stayButton) stayButton.disabled = false;
+        }).finally(function () {
+            window.clearTimeout(requestTimeout);
             pingPending = false;
+            if (retryAfterPending) {
+                retryAfterPending = false;
+                sendActivity(true);
+            }
         });
     }
 
     if (stayButton) stayButton.addEventListener('click', function () {
         warningAcknowledgedUntilActivity = true;
-        sendActivity();
+        stayButton.disabled = true;
+        sendActivity(true);
     });
     if (signOutButton && logoutForm) signOutButton.addEventListener('click', function () { logoutForm.requestSubmit(); });
 
@@ -587,9 +623,7 @@ $menuItems = [
         renderCountdown();
 
         if (remainingSeconds <= 0) {
-            if (stayButton) stayButton.disabled = true;
-            var message = document.getElementById('sessionIdleMessage');
-            if (message) message.textContent = 'Your session has expired. Sign in again to continue.';
+            if (stayButton) stayButton.disabled = false;
         }
     }, 250);
 })();

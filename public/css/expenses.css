@@ -152,16 +152,19 @@
   gap: 12px;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border);
-  background: #f8fafc;
 }
 
 .expense-date-filter .filter-field {
+  flex: 1 1 220px;
   min-width: 175px;
 }
 
-.expense-date-filter input[type="date"] {
+.expense-date-filter .filter-field input,
+.expense-date-filter .filter-field select {
+  display: block;
+  width: 100%;
   min-height: 40px;
-  padding: 8px 11px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: #fff;
@@ -170,7 +173,11 @@
 }
 
 .expense-date-filter .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 40px;
+  text-decoration: none;
 }
 
 @media (max-width: 640px) {
@@ -232,19 +239,31 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.expenses-form-grid small {
+.expenses-payment-details {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.expense-generated-reference {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.expenses-form-grid small:not(.validation-note) {
   color: var(--muted);
   font-weight: 400;
   line-height: 1.4;
-}
-
-.expenses-form-grid .voucher-reference-message:not([hidden]) {
-  font-size: 12px;
-}
-
-.expenses-form-grid .expense-amount-validation:not([hidden]) {
-  color: #b91c1c;
-  font-weight: 500;
 }
 
 .expenses-wide {
@@ -292,6 +311,10 @@
 
   .expenses-wide {
     grid-column: auto;
+  }
+
+  .expenses-payment-details {
+    grid-template-columns: 1fr;
   }
 
   #recordExpenseModal .modal-dialog,
@@ -1322,13 +1345,5 @@
 }
 .expense-field-indicator.is-required { color: #b91c1c; }
 .expense-field-indicator.is-optional { color: #64748b; font-weight: 400; }
-.expense-inline-validation,
-.expense-amount-validation {
-  display: block;
-  margin-top: 3px;
-  color: #b91c1c;
-  font-size: 11px;
-  line-height: 1.35;
-}
 .expense-inline-validation[hidden],
 .expense-amount-validation[hidden] { display: none !important; }

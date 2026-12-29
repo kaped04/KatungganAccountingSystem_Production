@@ -175,6 +175,7 @@ try {
             auth_require_permission($pdo, 'Expenses', 'add');
             if (!hash_equals($submissionToken, (string)($_POST['submission_token'] ?? ''))) throw new RuntimeException('This expense form was already submitted or has expired. Reload the page before trying again.');
             $selectedPaymentMethod = trim((string)($_POST['payment_method'] ?? ''));
+            $onlineProvider = trim((string)($_POST['online_provider'] ?? ''));
             $voucherType = match ($selectedPaymentMethod) {
                 'Cash Voucher' => 'Cash Voucher',
                 'Check Voucher' => 'Check Voucher',
@@ -239,6 +240,13 @@ try {
                     }
                 }
             }
+            if ($selectedPaymentMethod === 'Online') {
+                if ($onlineProvider !== 'Maya') {
+                    throw new RuntimeException('Choose Maya as the Online payment provider.');
+                }
+                $method = 'Maya';
+                $bankName = 'Maya';
+            }
             $isMayaPayment = $method === 'Maya';
             if ($isMayaPayment) {
                 if ($paymentReferenceNumber === '' || strlen($paymentReferenceNumber) > 100) {
@@ -249,7 +257,6 @@ try {
                 if ($duplicateMayaReference->fetchColumn() !== false) {
                     throw new RuntimeException('This Maya transaction reference number has already been recorded.');
                 }
-                if ($voucherType === 'Standard') $bankName = '';
             } else {
                 $paymentReferenceNumber = '';
                 if ($voucherType !== 'Check Voucher') {
@@ -274,7 +281,7 @@ try {
             $allowedMethods = match ($voucherType) {
                 'Cash Voucher' => ['Cash'],
                 'Check Voucher' => ['Check', 'Maya'],
-                default => ['Cash', 'Credit Card', 'Online'],
+                default => $selectedPaymentMethod === 'Online' ? ['Maya'] : ['Cash', 'Credit Card', 'Online'],
             };
             if (!in_array($method, $allowedMethods, true)) {
                 throw new RuntimeException('Choose a valid payment method.');
@@ -294,11 +301,11 @@ try {
             ]);
             $id = (int)$pdo->lastInsertId();
             $entryDescription = match ($voucherType) {
-                'Cash Voucher' => 'Cash Voucher Expense ' . $category . ' · ' . $reference,
+                'Cash Voucher' => 'Cash Voucher Expense ' . $category . ' Â· ' . $reference,
                 'Check Voucher' => $bankName === 'Maya'
-                    ? 'Check Voucher Expense ' . $category . ' · Maya Ref ' . $paymentReferenceNumber . ' · ' . $reference
-                    : 'Check Voucher Expense ' . $category . ' · ' . $bankName . ' · Check ' . $checkNumber . ' · ' . $reference,
-                default => 'Expense ' . $category . ' · ' . ($paymentReferenceNumber ?: ($reference ?: ('#' . $id))),
+                    ? 'Check Voucher Expense ' . $category . ' Â· Maya Ref ' . $paymentReferenceNumber . ' Â· ' . $reference
+                    : 'Check Voucher Expense ' . $category . ' Â· ' . $bankName . ' Â· Check ' . $checkNumber . ' Â· ' . $reference,
+                default => 'Expense ' . $category . ' Â· ' . ($paymentReferenceNumber ?: ($reference ?: ('#' . $id))),
             };
             $entryId = gl_create_source_draft($pdo, 'expenses', $id, $date, $entryDescription, $authUser);
             $postingIssue = gl_try_auto_post_source($pdo, $entryId, $authUser, false);
@@ -355,15 +362,26 @@ try {
     if (!($e instanceof RuntimeException)) error_log('Expenses module error: '.$e->getMessage());
 }
 
-$from = trim((string)($_GET['from'] ?? ''));
-$to = trim((string)($_GET['to'] ?? ''));
+$dateFilter = strtolower(trim((string)($_GET['date_filter'] ?? 'monthly')));
+if (!in_array($dateFilter, ['all', 'today', 'weekly', 'monthly', 'yearly', 'specific'], true)) $dateFilter = 'monthly';
+$specificExpenseDate = trim((string)($_GET['date'] ?? ''));
+$hasSpecificExpenseDate = ex_valid_date($specificExpenseDate);
+$today = new DateTimeImmutable('today');
+[$from, $to] = match ($dateFilter) {
+    'all' => ['', ''],
+    'today' => [$today->format('Y-m-d'), $today->format('Y-m-d')],
+    'weekly' => [
+        $today->modify('-' . ((int)$today->format('N') - 1) . ' days')->format('Y-m-d'),
+        $today->modify((7 - (int)$today->format('N')) . ' days')->format('Y-m-d'),
+    ],
+    'yearly' => [$today->format('Y-01-01'), $today->format('Y-12-31')],
+    default => [$today->format('Y-m-01'), $today->format('Y-m-t')],
+};
+if ($hasSpecificExpenseDate) $from = $to = $specificExpenseDate;
 $classFilter = (string)($_GET['classification'] ?? 'All');
 $categoryFilter = trim((string)($_GET['category'] ?? 'All'));
 $statusFilter = (string)($_GET['status'] ?? 'All');
 $search = trim((string)($_GET['search'] ?? ''));
-if ($from !== '' && !ex_valid_date($from)) $from = '';
-if ($to !== '' && !ex_valid_date($to)) $to = '';
-if ($from !== '' && $to !== '' && $to < $from) { $to = $from; }
 $expenseWhere = ['1=1'];
 $expenseParams = [];
 if ($from !== '') { $expenseWhere[] = 'expense_date >= ?'; $expenseParams[] = $from; }
@@ -395,13 +413,14 @@ if ($from !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date >= ?'
 if ($to !== '') { $inventoryPurchaseWhere[] = 'receipt_rows.expense_date <= ?'; $inventoryPurchaseParams[] = $to; }
 if (isset($categories[$classFilter])) $inventoryPurchaseWhere[] = '1=0';
 if ($categoryFilter !== '' && $categoryFilter !== 'All' && $categoryFilter !== 'Inventory Purchases') {
-    $inventoryPurchaseWhere[] = '1=0';
+    $inventoryPurchaseWhere[] = 'receipt_rows.category_breakdown LIKE ?';
+    $inventoryPurchaseParams[] = '%' . $categoryFilter . '%';
 }
 if ($statusFilter === 'Voided') $inventoryPurchaseWhere[] = '1=0';
 if ($search !== '') {
-    $inventoryPurchaseWhere[] = '(receipt_rows.payee LIKE ? OR receipt_rows.po_number LIKE ? OR receipt_rows.receipt_reference LIKE ? OR receipt_rows.payment_method LIKE ?)';
+    $inventoryPurchaseWhere[] = '(receipt_rows.payee LIKE ? OR receipt_rows.po_number LIKE ? OR receipt_rows.receipt_reference LIKE ? OR receipt_rows.payment_method LIKE ? OR receipt_rows.category_breakdown LIKE ?)';
     $like = '%' . $search . '%';
-    array_push($inventoryPurchaseParams, $like, $like, $like, $like);
+    array_push($inventoryPurchaseParams, $like, $like, $like, $like, $like);
 }
 $inventoryPurchaseFilterSql = implode(' AND ', $inventoryPurchaseWhere);
 
@@ -438,7 +457,7 @@ try {
                     IF(e.id IS NULL OR je.reversal_of_id IS NOT NULL,'journal','expense') source_type,
                     je.entry_date expense_date,e.voucher_date,a.report_group classification,
                     a.account_name category,COALESCE(e.payee,je.source_module) payee,
-                    CONCAT_WS(' · ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
+                    CONCAT_WS(' Â· ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
                         COALESCE(NULLIF(l.line_description,''),NULLIF(e.description,''),IF(e.id IS NULL,je.description,e.voucher_type))) description,
                     COALESCE(NULLIF(e.payment_method,''),payment.accounts,je.source_module) payment_method,
                     COALESCE(NULLIF(e.reference_number,''),NULLIF(e.payment_reference_number,''),je.entry_number) reference_number,
@@ -460,7 +479,8 @@ try {
                     FROM journal_entry_lines x JOIN chart_of_accounts c ON x.account_id=c.id
                     WHERE c.account_type IN ('Asset','Liability') GROUP BY x.journal_entry_id
                 ) payment ON payment.journal_entry_id=je.id
-                WHERE {$postedExpenseEntry} AND a.account_type='Expense' AND a.report_group IN ('COS','OPEX')
+                WHERE {$postedExpenseEntry} AND je.source_table<>'stock_receipts'
+                  AND a.account_type='Expense' AND a.report_group IN ('COS','OPEX')
                   AND l.debit_amount<>l.credit_amount
                 UNION ALL
                 SELECT e.id,'expense',e.expense_date,e.voucher_date,e.classification,e.category,e.payee,
@@ -469,7 +489,7 @@ try {
                 FROM expenses e WHERE NOT EXISTS (
                     SELECT 1 FROM journal_entries j WHERE j.source_table='expenses'
                     AND j.source_id=e.id AND j.status='Posted'
-                )
+                ) AND e.source_receipt_id IS NULL
             ) expense_lines WHERE {$expenseFilterSql}
         ";
         $registerSql = $expenseRegisterSql;
@@ -482,7 +502,12 @@ try {
                     DATE(sr.receipt_date) AS expense_date,
                     po.po_number,
                     sr.receipt_reference,
-                    COALESCE(NULLIF(sr.supplier_name, ''), '') AS payee,
+                    COALESCE(
+                        NULLIF(receipt_totals.supplier_names, ''),
+                        NULLIF(TRIM(sr.supplier_name), ''),
+                        NULLIF(TRIM(po.supplier_name), ''),
+                        'Supplier not recorded'
+                    ) AS payee,
                     COALESCE(sr.total_receipt_cost, receipt_totals.receipt_cost, 0) AS amount,
                     (
                         CASE
@@ -491,7 +516,9 @@ try {
                             ELSE COALESCE(sr.amount_paid, 0)
                         END
                     ) AS paid_total,
-                    COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') AS payment_method
+                    COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') AS payment_method,
+                    sr.payment_reference AS payment_reference_number
+                    ,COALESCE(NULLIF(receipt_expense_totals.category_breakdown,''),NULLIF(mapped_categories.category_breakdown,''),'Expense category pending') AS category_breakdown
                 FROM stock_receipts sr
                 JOIN purchase_orders po ON po.id = sr.purchase_order_id
                 LEFT JOIN (
@@ -501,12 +528,45 @@ try {
                             WHEN sri.approval_status IS NULL OR sri.approval_status <> 'Rejected'
                                 THEN COALESCE(sri.total_cost, sri.quantity_accepted * sri.unit_cost, 0)
                             ELSE 0
-                        END) AS receipt_cost
+                        END) AS receipt_cost,
+                        GROUP_CONCAT(
+                            DISTINCT NULLIF(TRIM(sri.supplier_name), '')
+                            ORDER BY NULLIF(TRIM(sri.supplier_name), '') SEPARATOR ' · '
+                        ) AS supplier_names
                     FROM stock_receipt_items sri
                     GROUP BY sri.receipt_id
                 ) receipt_totals ON receipt_totals.receipt_id = sr.id
+                LEFT JOIN (
+                    SELECT category_amounts.receipt_id,
+                        GROUP_CONCAT(CONCAT(category_amounts.expense_category, ' (', FORMAT(category_amounts.amount, 2), ')') ORDER BY category_amounts.expense_category SEPARATOR ' · ') AS category_breakdown
+                    FROM (
+                        SELECT sri.receipt_id,ic.expense_category,
+                            SUM(CASE WHEN sri.approval_status IS NULL OR sri.approval_status<>'Rejected'
+                                THEN COALESCE(sri.total_cost,sri.quantity_accepted*sri.unit_cost,0) ELSE 0 END) AS amount
+                        FROM stock_receipt_items sri
+                        JOIN inventory_items ii ON ii.id=sri.inventory_item_id
+                        JOIN inventory_categories ic ON ic.category_name=ii.category AND ic.is_active=1
+                        WHERE ic.expense_category IS NOT NULL AND TRIM(ic.expense_category)<>''
+                        GROUP BY sri.receipt_id,ic.expense_category
+                    ) category_amounts
+                    GROUP BY category_amounts.receipt_id
+                ) mapped_categories ON mapped_categories.receipt_id=sr.id
+                LEFT JOIN (
+                    SELECT source_receipt_id,
+                        GROUP_CONCAT(CONCAT(category, ' (', FORMAT(amount, 2), ')') ORDER BY category SEPARATOR ' · ') AS category_breakdown
+                    FROM expenses WHERE source_receipt_id IS NOT NULL AND status='Recorded'
+                    GROUP BY source_receipt_id
+                ) receipt_expense_totals ON receipt_expense_totals.source_receipt_id=sr.id
                 WHERE sr.is_direct_purchase = 0
                     AND sr.approval_status IN ('Received', 'Excess Approved', 'Excess Rejected')
+                    AND EXISTS (
+                        SELECT 1
+                        FROM journal_entries posted_receipt
+                        WHERE posted_receipt.id = sr.journal_entry_id
+                            AND posted_receipt.source_table = 'stock_receipts'
+                            AND posted_receipt.source_id = sr.id
+                            AND posted_receipt.status = 'Posted'
+                    )
             ";
             $receiptRegisterSql = "
                 SELECT
@@ -515,12 +575,12 @@ try {
                     receipt_rows.expense_date,
                     NULL AS voucher_date,
                     'Inventory Purchases' AS classification,
-                    'Inventory Purchases' AS category,
+                    receipt_rows.category_breakdown AS category,
                     receipt_rows.payee,
-                    CONCAT('PO ', receipt_rows.po_number, ' · Receiving ', receipt_rows.receipt_reference) AS description,
+                    CONCAT('PO ', receipt_rows.po_number, ' Â· Receiving ', receipt_rows.receipt_reference, ' Â· ', receipt_rows.category_breakdown) AS description,
                     receipt_rows.payment_method,
-                    CONCAT(receipt_rows.po_number, ' · ', receipt_rows.receipt_reference) AS reference_number,
-                    NULL AS payment_reference_number,
+                    CONCAT(receipt_rows.po_number, ' Â· ', receipt_rows.receipt_reference) AS reference_number,
+                    receipt_rows.payment_reference_number,
                     receipt_rows.amount,
                     CASE
                         WHEN receipt_rows.amount > 0.009 AND receipt_rows.paid_total >= receipt_rows.amount - 0.009 THEN 'Paid'
@@ -574,7 +634,7 @@ try {
 }
 
 ?>
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=app_page_title($pdo, 'Expenses & Cost of Services')?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=20261223_01"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?=app_page_title($pdo, 'Expenses & Cost of Services')?></title><link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>"><link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>"><link rel="stylesheet" href="css/expenses.css?v=<?= filemtime(__DIR__ . '/css/expenses.css') ?>"></head><body>
 <div class="page-layout"><?php require __DIR__.'/../app/sidebar.php'; ?><main class="main-content expenses-page"><?php require __DIR__.'/../app/header.php'; ?>
 <div class="print-header" style="display: none;">
     <div class="print-brand">
@@ -584,12 +644,11 @@ try {
         <p>OPEX and COS disbursements; Inventory Purchases shown for monitoring only.</p>
     </div>
     <div class="print-meta">
-        <div>Date: <strong><?= htmlspecialchars(app_format_date(date('Y-m-d'), $pdo), ENT_QUOTES, 'UTF-8') ?></strong></div>
         <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
     </div>
 </div>
 <header class="page-header"><div><h1 class="page-title">Expenses &amp; Cost of Services</h1><p class="page-description">Manage resort operating expenses, vendor disbursements, and direct service costs.</p></div><div class="header-actions"><?php if($canAdd): ?><button class="btn btn-primary" type="button" data-open-modal="recordExpenseModal">+ Record Expense</button><?php endif ?><button class="btn btn-secondary" type="button" data-open-modal="expenseReportsModal">Reports</button></div></header>
-<?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><?=ex_h($error)?></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
+<?php if ($success): ?><div class="notice notice-success" role="status"><?=ex_h($success)?></div><?php endif ?><?php if ($error): ?><div class="notice notice-error" role="alert"><span class="validation-note"><?=ex_h($error)?></span></div><?php endif ?><?php if ($ledgerNotice): ?><div class="notice notice-info" role="status"><?=ex_h($ledgerNotice)?> Review the entry in General Ledger.</div><?php endif ?>
 <?php if ($error === 'This check number has already been used for the selected bank. Please enter a different check number.'): ?><div class="modal show" id="duplicateCheckWarning" role="alertdialog" aria-modal="true" aria-labelledby="duplicateCheckWarningTitle" aria-hidden="false"><div class="modal-dialog"><div class="modal-header"><h2 id="duplicateCheckWarningTitle">Duplicate Check Number</h2><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><p>This check number has already been used for the selected bank. Please enter a different check number.</p></div><div class="modal-footer"><button type="button" class="btn btn-primary" data-close-modal>OK</button></div></div></div><?php endif ?>
 <?php if (!$schemaReady): ?><div class="notice notice-error"><strong>Expenses database setup required.</strong> Verify <code>katunggan_accounting_production</code> is initialized and reload this page.</div><?php endif ?>
 <?php if ($schemaReady && $inventoryPurchasesUnavailable): ?><div class="notice notice-error" role="alert">Inventory Purchases monitoring is unavailable because one or more Purchase &amp; Payables tables are missing.</div><?php endif ?>
@@ -601,14 +660,24 @@ try {
 </section> -->
 <section class="panel expenses-table-panel">
     <div class="panel-header"><div><h2 class="panel-title">Expense Records</h2><p class="panel-subtitle">Amounts follow the selected filters and date range.</p></div></div>
-    <form method="get" action="expenses.php" class="expense-date-filter report-filters" aria-label="Filter expense records by date">
-        <div class="filter-field"><label for="expenseListFrom">Date From</label><input type="date" id="expenseListFrom" name="from" value="<?=ex_h($from)?>"></div>
-        <div class="filter-field"><label for="expenseListTo">Date To</label><input type="date" id="expenseListTo" name="to" value="<?=ex_h($to)?>"></div>
+    <form method="get" action="expenses.php" class="expense-date-filter report-filters" id="expenseListFilterForm" aria-label="Filter expense records">
+        <div class="filter-field"><label for="expenseListDateFilter">Date</label>
+            <select id="expenseListDateFilter" name="date_filter">
+                <option value="all" <?=$dateFilter === 'all' ? 'selected' : ''?>>All Dates</option>
+                <option value="today" <?=$dateFilter === 'today' ? 'selected' : ''?>>Today</option>
+                <option value="weekly" <?=$dateFilter === 'weekly' ? 'selected' : ''?>>Weekly</option>
+                <option value="monthly" <?=$dateFilter === 'monthly' ? 'selected' : ''?>>Monthly</option>
+                <option value="yearly" <?=$dateFilter === 'yearly' ? 'selected' : ''?>>Yearly</option>
+                <option value="specific" <?=$hasSpecificExpenseDate || $dateFilter === 'specific' ? 'selected' : ''?>>Specific Date</option>
+            </select>
+        </div>
+        <div class="filter-field"><label for="date">Choose a date</label>
+            <input type="date" id="date" name="date" value="<?=$hasSpecificExpenseDate ? ex_h($specificExpenseDate) : ''?>">
+        </div>
         <?php foreach (['classification' => $classFilter, 'category' => $categoryFilter, 'status' => $statusFilter, 'search' => $search] as $filterName => $filterValue): ?>
             <?php if ($filterValue !== '' && $filterValue !== 'All'): ?><input type="hidden" name="<?=ex_h($filterName)?>" value="<?=ex_h($filterValue)?>"><?php endif; ?>
         <?php endforeach; ?>
-        <button type="submit" class="btn btn-primary">Apply Filter</button>
-        <?php if ($from !== '' || $to !== ''): ?><a class="btn btn-secondary" href="expenses.php<?= $classFilter !== 'All' || $categoryFilter !== 'All' || $statusFilter !== 'All' || $search !== '' ? '?' . ex_h(http_build_query(array_filter(['classification' => $classFilter !== 'All' ? $classFilter : '', 'category' => $categoryFilter !== 'All' ? $categoryFilter : '', 'status' => $statusFilter !== 'All' ? $statusFilter : '', 'search' => $search], static fn($value) => $value !== ''))) : '' ?>">Clear Dates</a><?php endif; ?>
+        <a class="btn btn-clear-filters" href="expenses.php?date_filter=all">Clear Filters</a>
     </form>
     <div class="table-wrap">
         <table class="data-table expenses-register-table">
@@ -631,26 +700,26 @@ try {
                 $detailPayload = [
                     'source_type' => $expense['source_type'],
                     'expense_date' => pi_date($expense['expense_date']),
-                    'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—',
+                    'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : 'â€”',
                     'classification' => $expense['classification'],
                     'category' => $expense['category'],
-                    'payee' => $expense['payee'] ?: '—',
-                    'description' => $expense['description'] ?: '—',
-                    'payment_method' => $expense['payment_method'] ?: '—',
-                    'reference' => implode(' · ', $displayReferences) ?: '—',
+                    'payee' => $expense['payee'] ?: 'â€”',
+                    'description' => $expense['description'] ?: 'â€”',
+                    'payment_method' => $expense['payment_method'] ?: 'â€”',
+                    'reference' => implode(' Â· ', $displayReferences) ?: 'â€”',
                     'amount' => pi_money($expense['amount']),
                     'status' => $expense['status'],
-                    'void_reason' => $expense['void_reason'] ?: '—',
-                    'po_number' => $expense['po_number'] ?: '—',
-                    'receipt_reference' => $expense['receipt_reference'] ?: '—',
+                    'void_reason' => $expense['void_reason'] ?: 'â€”',
+                    'po_number' => $expense['po_number'] ?: 'â€”',
+                    'receipt_reference' => $expense['receipt_reference'] ?: 'â€”',
                 ];
                 $displayDescription = $isInventoryPurchase
-                    ? 'Inventory · ' . ($expense['po_number'] ?: 'Purchase')
-                    : implode(' · ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
+                    ? 'Inventory Â· ' . ($expense['po_number'] ?: 'Purchase') . ' Â· ' . (string)$expense['category']
+                    : implode(' Â· ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
                 ?>
                 <tr data-source-type="<?=ex_h($expense['source_type'])?>">
                     <td data-label="Date"><?=pi_date($expense['expense_date'])?></td>
-                    <td data-label="Payee / Vendor"><?=ex_h($expense['payee'] ?: '—')?></td>
+                    <td data-label="Payee / Vendor"><?php if ($isInventoryPurchase && str_contains((string)$expense['payee'], ' · ')): ?><small><?=ex_h($expense['payee'])?></small><?php else: ?><?=ex_h($expense['payee'] ?: 'Supplier not recorded')?><?php endif ?></td>
                     <td data-label="Description / Purpose" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=ex_h($displayDescription)?></td>
                     <td data-label="Payment"><?=ex_h($expense['payment_method'])?></td>
                     <td data-label="Amount" class="numeric"><?=pi_money($expense['amount'])?></td>
@@ -781,20 +850,22 @@ try {
         </div>
     </div>
 </div>
-<div class="modal" id="recordExpenseModal" aria-hidden="true"><div class="modal-dialog modal-wide"><form method="post" id="recordExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="submission_token" value="<?=ex_h($submissionToken)?>"><input type="hidden" name="voucher_reference_nonce" value="<?=ex_h($voucherReferenceNonce)?>"><input type="hidden" name="action" value="create"><div class="modal-header"><div><h2>Record Expense or Voucher</h2><p>Record a standard expense, cash voucher, or check voucher.</p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><?php if(!$canAdd): ?><div class="notice notice-error" role="alert">Your current session role (<?=ex_h($user['role'])?>) does not have permission to save expenses. An Admin must grant the Expenses add permission in Settings.</div><?php endif ?><div class="form-grid expenses-form-grid">
+<div class="modal" id="recordExpenseModal" aria-hidden="true"><div class="modal-dialog modal-wide"><form method="post" id="recordExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="submission_token" value="<?=ex_h($submissionToken)?>"><input type="hidden" name="voucher_reference_nonce" value="<?=ex_h($voucherReferenceNonce)?>"><input type="hidden" name="action" value="create"><div class="modal-header"><div><h2>Record Expense</h2><p>Record a standard expense, cash voucher, or check voucher.</p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><?php if(!$canAdd): ?><div class="notice notice-error" role="alert">Your current session role (<?=ex_h($user['role'])?>) does not have permission to save expenses. An Admin must grant the Expenses add permission in Settings.</div><?php endif ?><div class="form-grid expenses-form-grid">
 <label id="expenseDateLabel"><span id="expenseDateText">Expense Date</span><input type="date" name="expense_date" id="expenseDate" required value="<?=date('Y-m-d')?>"></label>
-<label id="voucherDateLabel" style="display:none;"><span id="voucherDateText">Voucher Date</span><input type="date" name="voucher_date" id="voucherDate"></label>
 <label>Classification<select name="classification" id="expenseClassification" required><option value="">Choose classification</option><option value="OPEX">Operating Expense (OPEX)</option><option value="COS">Cost of Services (COS)</option></select></label>
 <label>Category<select name="category" id="expenseCategory" required disabled><option value="">Choose classification first</option></select></label>
 <div id="expenseCustomCategoryWrap" style="display:none;"><label>Specify Category<input name="custom_category" id="expenseCustomCategory" maxlength="90" placeholder="e.g. Specialized equipment rental"></label></div>
 <label>Payee / Vendor<input name="payee" maxlength="160" required placeholder="Supplier, utility, employee, or vendor"></label>
 <label>Amount (<?=htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8')?>)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
 <label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
-<label id="mayaPaymentAccountLabel" style="display:none;">Payment Account<input type="text" value="Cash in Bank – Maya" readonly></label>
-<label id="mayaTransactionReferenceLabel" style="display:none;">Transaction Reference Number<input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
-<label id="referenceNumberLabel" style="display:none;">Reference Number<input name="reference_number" id="referenceNumber" maxlength="100" placeholder="Generated automatically" readonly><small id="voucherReferenceMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<div id="expensePaymentDetails" class="expenses-payment-details expenses-wide" style="display:none;">
+<label id="onlineProviderLabel" style="display:none;">Online Payment Provider<select name="online_provider" id="onlineProvider"><option value="">Choose provider</option><option value="Maya">Maya</option></select></label>
+<label id="voucherDateLabel" style="display:none;"><span id="voucherDateText">Voucher Date</span><input type="date" name="voucher_date" id="voucherDate"></label>
 <label id="bankNameLabel" style="display:none;">Bank Name<select name="bank_name" id="bankName"><option value="">Choose bank</option><option value="Security Bank">Security Bank</option><option value="Maya">Maya</option></select></label>
-<label id="checkNumberLabel" style="display:none;">Check Number<input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<label id="checkNumberLabel" style="display:none;">Check Number<input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="validation-note voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<label id="mayaTransactionReferenceLabel" style="display:none;">Transaction Reference Number<input name="payment_reference_number" id="mayaTransactionReference" maxlength="100" placeholder="Enter the reference from the Maya transaction receipt"><small id="mayaReferenceValidationMessage" class="validation-note voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+<label id="referenceNumberLabel" style="display:none;">Reference Number<output id="referenceNumberDisplay" class="expense-generated-reference">Generating automatically...</output><input type="hidden" name="reference_number" id="referenceNumber"><small id="voucherReferenceMessage" class="validation-note voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
+</div>
 <label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
 </div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
 <?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="current-password" placeholder="Enter 8-digit Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
@@ -833,7 +904,7 @@ try {
                     </div>
                 </div>
             </div>
-            <div class="report-generation-error" id="expenseReportError" role="alert" hidden></div>
+            <div class="validation-note report-generation-error" id="expenseReportError" role="alert" hidden></div>
             <div class="report-summary expense-report-summary">
                 <div><div class="muted-text">Report Period</div><strong id="expenseReportPeriod">All Dates</strong></div>
                 <div><div class="muted-text">Transactions</div><strong id="expenseReportTransactions"><?=number_format(count(array_unique(array_column($reportExpenses, 'journal_id'))))?></strong></div>

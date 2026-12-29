@@ -26,6 +26,27 @@ document.addEventListener('DOMContentLoaded', function () {
         window.setTimeout(dismiss, 5000);
     });
 
+    function showValidationNote(message) {
+        const modal = document.querySelector('.modal.show');
+        const host = modal?.querySelector('.modal-body') || modal || document.body;
+        let note = host.querySelector('[data-validation-popup]');
+        if (!note) {
+            note = document.createElement('div');
+            note.className = 'validation-note';
+            note.dataset.validationPopup = '';
+            note.setAttribute('role', 'alert');
+            host.prepend(note);
+        }
+        note.textContent = message;
+        note.hidden = false;
+    }
+    document.addEventListener('input', function (event) {
+        const modal = event.target.closest('.modal');
+        modal?.querySelectorAll('[data-validation-popup]').forEach(function (note) {
+            note.hidden = true;
+        });
+    });
+
     document.addEventListener('keydown', function (event) {
         if (event.target.matches('input[type="number"]') && event.key === '-') event.preventDefault();
     }, true);
@@ -195,10 +216,12 @@ document.addEventListener('DOMContentLoaded', function () {
         const searchInput = newRow.querySelector('.po-item-search');
         const results = newRow.querySelector('.po-item-search-results');
         const itemError = document.createElement('small');
-        itemError.className = 'po-item-validation-error';
+        itemError.className = 'validation-note po-item-validation-error';
         itemError.setAttribute('role', 'alert');
         itemError.hidden = true;
-        searchInput.insertAdjacentElement('afterend', itemError);
+        const searchControls = searchInput.closest('.po-item-search-controls');
+        if (searchControls) searchControls.insertAdjacentElement('afterend', itemError);
+        else searchInput.insertAdjacentElement('afterend', itemError);
         function validateItemSelection(showEmpty) {
             const valid = Boolean(select.value);
             const message = valid ? '' : (searchInput.value.trim()
@@ -351,7 +374,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const rows = Array.from(poItemsBody.querySelectorAll('.po-item-row'));
         if (rows.length === 0) {
             event.preventDefault();
-            alert('Please add at least one line item to the purchase order.');
+            showValidationNote('Please add at least one line item to the purchase order.');
             return;
         }
 
@@ -513,17 +536,17 @@ document.addEventListener('DOMContentLoaded', function () {
         const minStock = quickProdMinStock?.value || 0;
 
         if (!name) {
-            alert('Please enter a product name.');
+            showValidationNote('Please enter a product name.');
             return;
         }
 
         if (!cat) {
-            alert('Please enter a category.');
+            showValidationNote('Please enter a category.');
             return;
         }
 
         if (unit === 'other' && !customUnit) {
-            alert('Please specify the custom unit of measure.');
+            showValidationNote('Please specify the custom unit of measure.');
             return;
         }
 
@@ -543,7 +566,7 @@ document.addEventListener('DOMContentLoaded', function () {
         .then(function (res) { return res.json(); })
         .then(function (data) {
             if (data.error) {
-                alert(data.error);
+                showValidationNote(data.error);
                 return;
             }
 
@@ -590,7 +613,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         })
         .catch(function () {
-            alert('Failed to register item. Please try again.');
+            showValidationNote('Failed to register item. Please try again.');
         });
     });
 
@@ -979,20 +1002,20 @@ document.addEventListener('DOMContentLoaded', function () {
         const activeGroup = receiptGroupsContainer.querySelector('.rcv-group-active');
         const selectedItems = activeGroup ? activeGroup.querySelectorAll('.rcv-item-select:checked') : [];
         if (activeGroup && selectedItems.length === 0) {
-            alert('Select at least one PO item for this receipt before adding another group.');
+            showValidationNote('Select at least one PO item for this receipt before adding another group.');
             return;
         }
         if (activeGroup) {
             const supplier = activeGroup.querySelector('[name$="[supplier_name]"]');
             const receiptDate = activeGroup.querySelector('[name$="[receipt_date]"]');
             if (!supplier.value.trim() || !receiptDate.value) {
-                alert('Enter the supplier/store name and receipt date & time before adding another group.');
+                showValidationNote('Enter the supplier/store name and receipt date & time before adding another group.');
                 (supplier.value.trim() ? receiptDate : supplier).focus();
                 return;
             }
             const paymentMethod = activeGroup.querySelector('[name$="[payment_method]"]');
             if (!paymentMethod.value) {
-                alert('Choose a payment method for each supplier receipt before adding another group.');
+                showValidationNote('Choose a payment method for each supplier receipt before adding another group.');
                 paymentMethod.focus();
                 return;
             }
@@ -1001,12 +1024,12 @@ document.addEventListener('DOMContentLoaded', function () {
                 const quantity = row.querySelector('.rcv-group-quantity');
                 const cost = row.querySelector('.rcv-group-cost');
                 if (!quantity.value || Number(quantity.value) <= 0 || !quantity.checkValidity()) {
-                    alert('Enter a valid received quantity for each selected item before adding another group.');
+                    showValidationNote('Enter a valid received quantity for each selected item before adding another group.');
                     quantity.focus();
                     return;
                 }
                 if (!cost.value || Number(cost.value) < 0 || !cost.checkValidity()) {
-                    alert('Enter the actual total cost for each selected item before adding another group.');
+                    showValidationNote('Enter the actual total cost for each selected item before adding another group.');
                     cost.focus();
                     return;
                 }
@@ -1072,7 +1095,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const selectedItems = receiptGroupsContainer.querySelectorAll('.rcv-item-select:checked');
         if (selectedItems.length === 0) {
             event.preventDefault();
-            alert('Select at least one PO item and enter its received quantity.');
+            showValidationNote('Select at least one PO item and enter its received quantity.');
             return;
         }
         for (const checkbox of selectedItems) {
@@ -1081,18 +1104,20 @@ document.addEventListener('DOMContentLoaded', function () {
             const cost = row.querySelector('.rcv-group-cost');
             if (!quantity.value || Number(quantity.value) <= 0 || !cost.value || Number(cost.value) < 0) {
                 event.preventDefault();
-                alert('Enter a received quantity and actual total cost for every selected item.');
+                showValidationNote('Enter a received quantity and actual total cost for every selected item.');
                 (quantity.value ? cost : quantity).focus();
                 return;
             }
             if (!quantity.checkValidity()) {
                 event.preventDefault();
-                quantity.reportValidity();
+                showValidationNote(quantity.validationMessage || 'Enter a valid received quantity.');
+                quantity.focus();
                 return;
             }
             if (!cost.checkValidity()) {
                 event.preventDefault();
-                cost.reportValidity();
+                showValidationNote(cost.validationMessage || 'Enter a valid total cost.');
+                cost.focus();
                 return;
             }
         }
@@ -1113,7 +1138,7 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         if (invalidGroup) {
             event.preventDefault();
-            alert('Enter the supplier/store name, receipt date & time, and payment method for each receipt group that contains items.');
+            showValidationNote('Enter the supplier/store name, receipt date & time, and payment method for each receipt group that contains items.');
             const supplier = invalidGroup.querySelector('[name$="[supplier_name]"]');
             const receiptDate = invalidGroup.querySelector('[name$="[receipt_date]"]');
             const paymentMethod = invalidGroup.querySelector('[name$="[payment_method]"]');
@@ -1400,7 +1425,6 @@ document.addEventListener('DOMContentLoaded', function () {
         };
         const buildPendingReportHtml = function (data, section) {
             const rows = Array.isArray(data.rows) ? data.rows : [];
-            const generatedAt = data.generated_at || window.KatungganSettings.formatDate(new Date().toISOString(), true);
             const sectionRows = [];
             let title = 'CONSOLIDATED PENDING PURCHASE ITEMS';
             let subtitle = '';
@@ -1450,7 +1474,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
             }
             return {
-                generatedAt: generatedAt,
                 title: title,
                 subtitle: subtitle,
                 tableHtml: '<table class="report-print-table"><thead><tr>' + headers.map(function (header) { return '<th>' + escapeReportHtml(header) + '</th>'; }).join('') + '</tr></thead>'
@@ -1520,7 +1543,6 @@ document.addEventListener('DOMContentLoaded', function () {
                         orientation: 'portrait',
                         showSystem: false,
                         showGenerated: false,
-                        meta: [{ label: 'Generated Date', value: report.generatedAt }],
                         tableHtml: report.tableHtml
                     });
                     const printModal = document.getElementById('printPoModal');
@@ -1532,7 +1554,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         pendingReportError.textContent = error && error.message ? error.message : 'Unable to prepare the pending purchase items report.';
                         pendingReportError.hidden = false;
                     } else {
-                        alert(error && error.message ? error.message : 'Unable to prepare the pending purchase items report.');
+                        showValidationNote(error && error.message ? error.message : 'Unable to prepare the pending purchase items report.');
                     }
                 })
                 .finally(function () {

@@ -1044,7 +1044,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
     <title><?= app_page_title($pdo, 'Accounting & Financial Ledger') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/accounting.css?v=<?= filemtime(__DIR__ . '/css/accounting.css') ?>">
 </head>
 <body>
@@ -1058,14 +1058,11 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <h2><?= gl_h(mb_strtoupper(app_general_setting($pdo, 'business_name'), 'UTF-8')) ?></h2>
             <?php if (($businessContactLine = app_business_contact_line($pdo)) !== ''): ?><div class="print-contact"><?= $businessContactLine ?></div><?php endif; ?>
             <h3><?= $currentTab === 'chart-of-accounts' ? 'CHART OF ACCOUNTS CATALOG' : ($currentTab === 'financial-reports' ? gl_h(strtoupper($reportTitle)) : 'GENERAL LEDGER AUDIT REPORT') ?></h3>
-            <div class="print-meta">
-                <span>Date: <strong><?= gl_h(app_format_date(date('Y-m-d'), $pdo)) ?></strong></span>
-                <?php if ($currentTab === 'financial-reports'): ?>
-                    <span>Reporting Period: <strong><?= gl_h($reportPeriodLabel) ?></strong></span>
-                <?php else: ?>
+            <?php if ($currentTab !== 'financial-reports'): ?>
+                <div class="print-meta">
                     <span>Active Tab: <strong id="printActiveTab"><?= match($currentTab) {'chart-of-accounts'=>'Chart of Accounts',default=>'General Ledger'} ?></strong></span>
-                <?php endif; ?>
-            </div>
+                </div>
+            <?php endif; ?>
         </div>
 
         <header class="page-header">
@@ -1113,7 +1110,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <div class="notice notice-success" role="status"><?= gl_h($message) ?></div>
         <?php endif; ?>
         <?php if ($error !== ''): ?>
-            <div class="notice notice-error" role="alert"><?= gl_h($error) ?></div>
+            <div class="notice notice-error" role="alert"><span class="validation-note"><?= gl_h($error) ?></span></div>
         <?php endif; ?>
 
         <!-- ============================================================== -->
@@ -2063,7 +2060,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <span class="return-entry-help" hidden>An unused cash return automatically debits the funding account and credits the fund account from the selected posted advance. The return is recorded on the Balance Sheet, not as revenue.</span>
                     <span class="bank-transfer-entry-help" hidden>For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.</span>
                 </div>
-                <div class="form-grid" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;">
+                <div class="form-grid" id="manualJournalFields" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px;row-gap:20px;align-items:start;">
                     <label>Journal Entry Type
                         <select name="entry_type" id="manualEntryType" required>
                             <option value="Advance">Revolving advance</option>
@@ -2088,7 +2085,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <input type="text" value="Generated automatically" readonly>
                     </label>
                     <label><span class="manual-amount-label">Amount (<?= gl_h($currencySymbol) ?>)</span>
-                        <input type="number" name="amount" min="0.01" step="0.01" required>
+                        <input type="text" name="amount" inputmode="decimal" maxlength="13" pattern="[0-9]{1,10}([.][0-9]{1,2})?" autocomplete="off" required>
+                        <small class="validation-note" id="manualEntryAmountNote" hidden>Enter a positive amount. Use up to two decimal places. Example: 1500.00</small>
                     </label>
                     <label class="manual-account-field">Corresponding Debit Account
                         <select name="debit_account_id" id="manualDebitAccount" required>
@@ -2097,6 +2095,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <option value="<?= (int)$account['id'] ?>" data-fund-role="<?= gl_h($fundRoles[$account['id']] ?? '') ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
+                        <small class="validation-note" id="manualDebitAccountNote" hidden>Select the account to be debited.</small>
                     </label>
                     <label class="manual-account-field">Corresponding Credit Account
                         <select name="credit_account_id" id="manualCreditAccount" required>
@@ -2105,14 +2104,15 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <option value="<?= (int)$account['id'] ?>" data-fund-role="<?= gl_h($fundRoles[$account['id']] ?? '') ?>" data-account-type="<?= gl_h($account['account_type']) ?>"><?= gl_h($account['account_code'].' · '.$account['account_name']) ?></option>
                             <?php endforeach; ?>
                         </select>
+                        <small class="validation-note" id="manualCreditAccountNote" hidden>Select the account to be credited.</small>
                     </label>
-                    <label style="grid-column:1/-1;">Description / Explanation
+                    <label class="manual-description-field" style="grid-column:1/-1;">Description / Explanation
                         <textarea name="description" rows="3" maxlength="500" required placeholder="Describe the transaction"></textarea>
+                        <small class="validation-note" id="manualDescriptionNote" hidden>Enter a clear explanation of the journal entry.</small>
                     </label>
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button type="submit" class="btn btn-primary" id="manualEntrySubmit"><?= $canPostGL ? 'Save &amp; Post' : 'Save as Draft' ?></button>
             </div>
         </form>
@@ -2641,6 +2641,7 @@ window.accountingReportConfig = {
             m.setAttribute('aria-hidden', 'true');
         }
         m.addEventListener('wheel', (e) => {
+            if (e.target instanceof Element && e.target.closest('select')) return;
             const body = e.target.closest('.modal-body');
             if (!body) {
                 e.preventDefault();
@@ -2741,6 +2742,54 @@ window.accountingReportConfig = {
     const addJournalModal = document.getElementById('addJournalModal');
     const manualEntryType = document.getElementById('manualEntryType');
     const manualAccountSelects = [document.getElementById('manualDebitAccount'), document.getElementById('manualCreditAccount')].filter(Boolean);
+    const manualEntryAmount = document.querySelector('#addJournalEntryForm [name="amount"]');
+    const manualEntryDescription = document.querySelector('#addJournalEntryForm [name="description"]');
+    const manualFieldTouched = new WeakSet();
+    const bindManualValidationNote = (control, note, isValid) => {
+        if (!control || !note) return () => {};
+        const refresh = (touch = false) => {
+            if (touch) manualFieldTouched.add(control);
+            note.hidden = !manualFieldTouched.has(control)
+                || control.disabled
+                || !control.required
+                || isValid();
+        };
+        ['input', 'change', 'blur'].forEach(eventName => {
+            control.addEventListener(eventName, () => refresh(true));
+        });
+        control.addEventListener('invalid', () => refresh(true));
+        refresh();
+        return refresh;
+    };
+    const manualAmountIsValid = () => {
+        if (!manualEntryAmount) return false;
+        const value = manualEntryAmount.value.trim();
+        const validFormat = /^[0-9]{1,10}(?:\.[0-9]{1,2})?$/.test(value);
+        manualEntryAmount.setCustomValidity(value && (!validFormat || Number(value) <= 0)
+            ? 'Enter a positive amount with up to two decimal places.'
+            : '');
+        return Boolean(value) && validFormat && Number(value) > 0;
+    };
+    bindManualValidationNote(
+        manualEntryAmount,
+        document.getElementById('manualEntryAmountNote'),
+        manualAmountIsValid
+    );
+    bindManualValidationNote(
+        manualEntryDescription,
+        document.getElementById('manualDescriptionNote'),
+        () => Boolean(manualEntryDescription?.value.trim())
+    );
+    const refreshDebitNote = bindManualValidationNote(
+        manualAccountSelects[0],
+        document.getElementById('manualDebitAccountNote'),
+        () => Boolean(manualAccountSelects[0]?.value)
+    );
+    const refreshCreditNote = bindManualValidationNote(
+        manualAccountSelects[1],
+        document.getElementById('manualCreditAccountNote'),
+        () => Boolean(manualAccountSelects[1]?.value)
+    );
     const advance = document.getElementById('advanceId');
     const updateManualAccountOptions = () => {
         const type = manualEntryType.value;
@@ -2771,6 +2820,8 @@ window.accountingReportConfig = {
             if (fixedFund) select.value = advance.selectedOptions[0]?.dataset.fund || '';
         });
         document.querySelectorAll('.manual-account-field').forEach(field => { field.hidden = isReturn; });
+        refreshDebitNote();
+        refreshCreditNote();
         document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', !roles || isReturn);
         document.querySelector('.return-entry-help')?.toggleAttribute('hidden', !isReturn);
         document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !!roles);

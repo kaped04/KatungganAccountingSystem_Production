@@ -10,7 +10,7 @@ document.addEventListener("DOMContentLoaded", function () {
   );
   const businessDate = document.getElementById("business_date");
   const shiftSelect = document.getElementById("shift");
-  const reportRows = Array.from(document.querySelectorAll("[data-report-row]"));
+  let reportRows = Array.from(document.querySelectorAll("[data-report-row]"));
   const saveReportButton = form?.querySelector('button[type="submit"]');
 
   // Single Control Number elements
@@ -54,7 +54,13 @@ document.addEventListener("DOMContentLoaded", function () {
       toast.setAttribute("role", "alert");
       document.body.appendChild(toast);
     }
-    toast.textContent = message;
+    let note = toast.querySelector(".validation-note");
+    if (!note) {
+      note = document.createElement("span");
+      note.className = "validation-note";
+      toast.replaceChildren(note);
+    }
+    note.textContent = message;
     toast.classList.add("is-visible");
     clearTimeout(validationToastTimer);
     validationToastTimer = setTimeout(function () {
@@ -337,7 +343,7 @@ document.addEventListener("DOMContentLoaded", function () {
         ].includes(e.key)
       )
         return;
-      if (e.ctrlKey || e.metaKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
       if (e.key === "-" || e.key === "Subtract") {
         e.preventDefault();
         showValidationToast(
@@ -1722,38 +1728,45 @@ document.addEventListener("DOMContentLoaded", function () {
   if (initialControlNumbers.length)
     checkServerDuplicates(initialControlNumbers);
 
-  // Clickable shift rows and shift modal triggers
-  document.querySelectorAll(".clickable-shift-row").forEach(function (row) {
-    row.addEventListener("click", function (event) {
-      if (event.target.closest("button, a, input, select, textarea, form"))
-        return;
-      const reportId = row.dataset.reportId;
-      const modal = document.getElementById("shiftModal_" + reportId);
+  // Delegate shift actions so links and View controls keep working after row refreshes.
+  document.addEventListener("click", function (event) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+
+    const editLink = target.closest("a.open-shift-modal-btn[href]");
+    if (editLink) {
+      event.stopPropagation();
+      return;
+    }
+
+    const modalTrigger = target.closest("[data-open-shift-modal]");
+    if (modalTrigger) {
+      event.preventDefault();
+      event.stopPropagation();
+      const modal = document.getElementById(
+        "shiftModal_" + modalTrigger.dataset.openShiftModal,
+      );
       if (modal) openModal(modal);
-    });
-    row.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" || event.key === " ") {
-        if (event.target.closest("button, a, input, select, textarea, form"))
-          return;
-        event.preventDefault();
-        const reportId = row.dataset.reportId;
-        const modal = document.getElementById("shiftModal_" + reportId);
-        if (modal) openModal(modal);
-      }
-    });
+      return;
+    }
+
+    const row = target.closest(".clickable-shift-row");
+    if (!row || target.closest("button, a, input, select, textarea, form"))
+      return;
+    const modal = document.getElementById("shiftModal_" + row.dataset.reportId);
+    if (modal) openModal(modal);
   });
 
-  document
-    .querySelectorAll("[data-open-shift-modal]")
-    .forEach(function (button) {
-      button.addEventListener("click", function (event) {
-        event.stopPropagation();
-        const modal = document.getElementById(
-          "shiftModal_" + button.dataset.openShiftModal,
-        );
-        if (modal) openModal(modal);
-      });
-    });
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target?.closest(".clickable-shift-row");
+    if (!row || target.closest("button, a, input, select, textarea, form"))
+      return;
+    event.preventDefault();
+    const modal = document.getElementById("shiftModal_" + row.dataset.reportId);
+    if (modal) openModal(modal);
+  });
 
   const successModal = document.getElementById("feedbackSuccessModal");
 
@@ -2381,6 +2394,11 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function applyReportFilters() {
+    // Re-read the table so filtering and pagination also work after a row
+    // fragment has been replaced by an AJAX refresh.
+    reportRows = Array.from(
+      document.querySelectorAll("#shiftReportsBody [data-report-row]"),
+    );
     const date = dateFilter?.value || "";
     const shift = shiftFilter?.value || "";
     const status = statusFilter?.value || "";

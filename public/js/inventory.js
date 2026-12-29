@@ -22,6 +22,7 @@ document.addEventListener('DOMContentLoaded', function () {
         toast.setAttribute('role', 'alert');
 
         const text = document.createElement('span');
+        text.className = 'validation-note';
         text.textContent = message;
         const closeButton = document.createElement('button');
         closeButton.type = 'button';
@@ -372,6 +373,13 @@ document.addEventListener('DOMContentLoaded', function () {
     const editProdName = document.getElementById('editProdName');
     const editProdSku = document.getElementById('editProdSku');
     const editProdCategory = document.getElementById('editProdCategory');
+    const inventoryCategoryName = document.getElementById('inventoryCategoryName');
+    const inventoryExpenseCategory = document.getElementById('inventoryExpenseCategory');
+    const inventoryCategoryExpenseMappings = window.inventoryCategoryExpenseMappings || {};
+    inventoryCategoryName?.addEventListener('input', function () {
+        const mappedExpense = inventoryCategoryExpenseMappings[inventoryCategoryName.value.trim()];
+        if (mappedExpense && inventoryExpenseCategory) inventoryExpenseCategory.value = mappedExpense;
+    });
     const editProdUnit = document.getElementById('editProdUnit');
     const editCustomUnitWrap = document.getElementById('editCustomUnitWrap');
     const editCustomUnit = document.getElementById('editCustomUnit');
@@ -616,6 +624,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 editItemId.value = it.id;
                 editProdName.value = it.name;
                 editProdSku.value = it.item_code || '';
+                if (!Array.from(editProdCategory.options).some(function (option) { return option.value === (it.category || ''); }) && it.category) {
+                    editProdCategory.add(new Option(it.category + ' (historical category)', it.category));
+                }
                 editProdCategory.value = it.category || '';
                 editProdMinStock.value = parseFloat(it.reorder_level || 0);
                 editProdActive.value = it.active ? '1' : '0';

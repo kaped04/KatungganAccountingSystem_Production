@@ -252,7 +252,7 @@ endif;
     <title><?= app_page_title($pdo, 'Initial System Setup') ?></title>
     <link rel="icon" type="image/png" href="asset/logo/logo.png?v=<?= filemtime(__DIR__ . '/asset/logo/logo.png') ?>">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/auth.css">
 </head>
 <body class="auth-page">
@@ -414,7 +414,7 @@ endif;
             <h2 class="auth-popup-title" id="errorModalTitle">
                 <?= (stripos($error, 'PIN') !== false) ? 'Security PIN Invalid' : ((stripos($error, 'Password') !== false) ? 'Password Error' : 'Setup Notice') ?>
             </h2>
-            <p class="auth-popup-message" id="errorModalMessage"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
+            <p class="validation-note auth-popup-message" id="errorModalMessage"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
             <div class="auth-popup-actions">
                 <button type="button" class="auth-popup-btn" id="errorModalBtn">
                     <?= (stripos($error, 'PIN') !== false) ? 'Change PIN' : ((stripos($error, 'Password') !== false) ? 'Change Password' : 'Fix Input') ?>

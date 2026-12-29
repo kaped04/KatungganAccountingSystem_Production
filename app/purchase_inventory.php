@@ -1115,6 +1115,7 @@ function pi_record_receipt_groups(
                 );
                 gl_post_source_entry($pdo, $journalEntryId, $actorUser, false);
                 $pdo->prepare('UPDATE stock_receipts SET journal_entry_id=? WHERE id=?')->execute([$journalEntryId, $receiptId]);
+                gl_sync_receipt_expense_records($pdo, $receiptId, $journalEntryId, $actorUser);
             }
 
 

@@ -716,9 +716,18 @@ if (
 
         if (in_array($action, ['check_shift','return_shift'], true)) {
             if (!in_array($report['status'], ['Submitted','Submitted for Review'], true)
-                || empty($report['submitted_at']) || empty($report['created_by_user_id'])
-                || shiftReportIsOwnedByUser($report, $authUser)) {
-                throw new RuntimeException('Only a submitted shift from another preparer can be reviewed.');
+                || empty($report['submitted_at']) || empty($report['created_by_user_id'])) {
+                throw new RuntimeException('Only a submitted shift can be reviewed.');
+            }
+            $isReportOwner = shiftReportIsOwnedByUser($report, $authUser);
+            $actorRole = (string)($authUser['role'] ?? '');
+            if ($isReportOwner) {
+                if ($action !== 'check_shift' || empty($shiftAccess['self_check'])
+                    || !in_array(strtolower($actorRole), ['admin','manager'], true)) {
+                    throw new RuntimeException('Only an Admin or Manager may verify their own submitted shift.');
+                }
+            } elseif (strcasecmp($actorRole, 'Manager') !== 0) {
+                throw new RuntimeException('Staff-submitted shifts must be reviewed by a Manager.');
             }
             $submission = $pdo->prepare("SELECT user_id FROM audit_log
                 WHERE entity='daily_sales_reports' AND record_id=? AND created_at>=?
@@ -788,10 +797,15 @@ if (
             $update = $pdo->prepare("UPDATE daily_sales_reports SET status='Checked', checked_by=?, verified_by_user_id=?, verified_at=NOW(), cash_handover_amount=? WHERE id=? AND status=?");
             $update->execute([$authUser['name'], (int)$authUser['id'], $shiftCashAmount, $reportIdForAction, $report['status']]);
             if ($update->rowCount() !== 1) throw new RuntimeException('The shift summary was already handled. Reload the report.');
-            collectionsAuditShiftWorkflow($pdo, $authUser, $reportIdForAction, 'Verify Staff Shift Summary', [
+            $isSelfVerification = shiftReportIsOwnedByUser($report, $authUser);
+            $verificationAuditAction = $isSelfVerification
+                ? 'Self Verify Admin/Manager Shift Summary'
+                : 'Verify Staff Shift Summary';
+            collectionsAuditShiftWorkflow($pdo, $authUser, $reportIdForAction, $verificationAuditAction, [
                 'reviewed_by' => $authUser['name'],
                 'verified_by' => $authUser['username'],
                 'verified_at' => date('Y-m-d H:i:s'),
+                'verification_type' => $isSelfVerification ? 'self' : 'manager_review',
                 'cash_amount' => $shiftCashAmount,
                 'status' => 'Checked',
             ]);
@@ -2783,7 +2797,7 @@ if ($isRevenueChartsPartial) {
                                                 <th class="numeric shift-payment-amount">Cash</th>
                                                 <th class="numeric shift-payment-amount">Card</th>
                                                 <th class="numeric shift-payment-amount">Online</th>
-                                            <th class="shift-actions-heading" style="text-align:center;">Actions</th>
+                                                <th class="shift-actions-heading" style="text-align:center;">Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -2862,7 +2876,7 @@ if ($isRevenueChartsPartial) {
                                                                     $isReportOwner
                                                                 )
                                                             ) && $transaction['status'] === 'Posted' && auth_user_can($pdo, 'Collections & Revenue', 'edit') && $canPrepareShift && $isReportOwner): ?>
-                                                                <a class="btn btn-primary btn-sm shift-transaction-edit-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor">Edit</a>
+                                                                <a class="btn btn-secondary btn-sm open-shift-modal-btn shift-transaction-edit-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= (int)$transaction['id'] ?>&amp;edit=1#reportEditor">Edit</a>
                                                             <?php else: ?>
                                                                 <span style="color: #94a3b8;">—</span>
                                                             <?php endif; ?>
@@ -2925,7 +2939,8 @@ if ($isRevenueChartsPartial) {
 
                                     <?php if (
                                         in_array($report['status'], ['Submitted for Review', 'Submitted'], true)
-                                        && !$isReportOwner && $canCheckShift
+                                        && $canCheckShift
+                                        && (!$isReportOwner || in_array(strtolower((string)($authUser['role'] ?? '')), ['admin','manager'], true))
                                     ): ?>
                                         <form class="shift-check-form" method="post" action="collections.php" data-system-confirm="Verify this shift summary?">
                                             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
@@ -3211,7 +3226,7 @@ if ($isRevenueChartsPartial) {
             </div>
 
             <div class="modal-body">
-                <div class="paper-control-error" id="paperControlError" role="alert" style="display: none; background: #fee2e2; border: 1.5px solid #ef4444; color: #991b1b; padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-size: 13px; font-weight: 500;"></div>
+                <div class="validation-note paper-control-error" id="paperControlError" role="alert" style="display: none;"></div>
                 <section class="receipt-info-section" aria-label="Receipt information">
                 <div class="paper-report-meta">
                     <div class="form-field">
@@ -3223,7 +3238,7 @@ if ($isRevenueChartsPartial) {
                             value="<?= escapeHtml($editorBusinessDate) ?>"
                             <?= $currentReport !== null ? 'readonly' : '' ?>
                             required>
-                        <small class="field-validation-note" data-field-error="business_date" hidden></small>
+                        <small class="validation-note field-validation-note" data-field-error="business_date" hidden></small>
                     </div>
                     <div class="form-field" id="shiftField">
                         <label for="shift">Shift</label>
@@ -3232,7 +3247,7 @@ if ($isRevenueChartsPartial) {
                             <option value="Opening" <?= $editorShift === 'Opening' ? 'selected' : '' ?>>Opening</option>
                             <option value="Closing" <?= $editorShift === 'Closing' ? 'selected' : '' ?>>Closing</option>
                         </select>
-                        <small class="field-validation-note" data-field-error="shift" hidden></small>
+                        <small class="validation-note field-validation-note" data-field-error="shift" hidden></small>
                     </div>
                     <input type="hidden" id="control_number_input" name="control_number_input" value="<?= escapeHtml($editorControlNumberInput) ?>">
                 </div>
@@ -3293,8 +3308,8 @@ if ($isRevenueChartsPartial) {
                                                                aria-label="Specify other revenue category"
                                                                <?= $item['category'] === 'Others' ? 'required' : 'hidden' ?>>
                                                     </div>
-                                                    <small class="field-validation-note other-description-validation-note" hidden></small>
-                                                    <small class="field-validation-note category-validation-note" hidden></small>
+                                                    <small class="validation-note field-validation-note other-description-validation-note" hidden></small>
+                                                    <small class="validation-note field-validation-note category-validation-note" hidden></small>
                                                 </div>
                                                 <div class="category-amount-wrap">
                                                     <div class="currency-input-prefix">
@@ -3306,14 +3321,14 @@ if ($isRevenueChartsPartial) {
                                                                placeholder="-"
                                                                required>
                                                     </div>
-                                                    <small class="amount-validation-note" hidden>Enter an amount for this revenue category.</small>
+                                                    <small class="validation-note amount-validation-note" hidden>Enter an amount for this revenue category.</small>
                                                 </div>
                                                 <div class="category-control-number-wrap">
                                                     <input type="text" class="category-control-number" maxlength="30" autocomplete="off"
                                                            name="receipts[<?= $recIndex ?>][items][<?= $itemIndex ?>][control_number]"
                                                            value="<?= escapeHtml($item['control_number'] ?? '') ?>"
                                                            placeholder="-" aria-label="Control number for this revenue category" required>
-                                                    <small class="field-validation-note control-number-validation-note" hidden></small>
+                                                    <small class="validation-note field-validation-note control-number-validation-note" hidden></small>
                                                 </div>
                                                 <div class="category-payment-control">
                                                     <select class="category-payment-method" aria-label="Payment method for this revenue category">
@@ -3392,8 +3407,8 @@ if ($isRevenueChartsPartial) {
                                        aria-label="Specify other revenue category"
                                        hidden>
                             </div>
-                            <small class="field-validation-note other-description-validation-note" hidden></small>
-                            <small class="field-validation-note category-validation-note" hidden></small>
+                            <small class="validation-note field-validation-note other-description-validation-note" hidden></small>
+                            <small class="validation-note field-validation-note category-validation-note" hidden></small>
                         </div>
                         <div class="category-amount-wrap">
                             <div class="currency-input-prefix">
@@ -3405,14 +3420,14 @@ if ($isRevenueChartsPartial) {
                                        placeholder="-"
                                        required>
                             </div>
-                            <small class="amount-validation-note" hidden>Enter an amount for this revenue category.</small>
+                            <small class="validation-note amount-validation-note" hidden>Enter an amount for this revenue category.</small>
                         </div>
                         <div class="category-control-number-wrap">
                             <input type="text" class="category-control-number" maxlength="30" autocomplete="off"
                                    name="receipts[__REC_INDEX__][items][__ITEM_INDEX__][control_number]"
                                    value=""
                                    placeholder="CN" aria-label="Control number for this revenue category" required>
-                            <small class="field-validation-note control-number-validation-note" hidden></small>
+                            <small class="validation-note field-validation-note control-number-validation-note" hidden></small>
                         </div>
                         <div class="category-payment-control">
                             <select class="category-payment-method" aria-label="Payment method for this revenue category">
@@ -3549,7 +3564,7 @@ if ($isRevenueChartsPartial) {
                 </div>
             </div>
 
-            <div class="report-generation-error" id="reportGenerationError" role="alert" hidden></div>
+            <div class="validation-note report-generation-error" id="reportGenerationError" role="alert" hidden></div>
             <div id="reportOutput">
             <div class="report-summary">
                 <div>

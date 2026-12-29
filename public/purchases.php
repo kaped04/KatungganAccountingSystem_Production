@@ -23,6 +23,7 @@ $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
 $canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'receive_delivery');
 $canApproveExcess = auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
 $canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'edit');
+$purchaseInventoryCategories = $pdo->query("SELECT category_name FROM inventory_categories WHERE is_active=1 AND category_name<>'Hardwares' ORDER BY category_name")->fetchAll(PDO::FETCH_COLUMN);
 $successMessage = '';
 $errorMessage = '';
 
@@ -69,6 +70,12 @@ if (isset($_GET['api'])) {
             }
             if (!is_finite($reorderLevel) || $reorderLevel < 0) {
                 echo json_encode(['error' => 'Minimum Stock Level must be a valid non-negative number.']);
+                exit;
+            }
+            $categoryCheck = $pdo->prepare("SELECT 1 FROM inventory_categories WHERE category_name=? AND is_active=1 AND category_name<>'Hardwares'");
+            $categoryCheck->execute([$category]);
+            if (!$categoryCheck->fetchColumn()) {
+                echo json_encode(['error' => 'Choose an active Inventory Category. Hardwares and retired categories cannot be assigned to new items.']);
                 exit;
             }
 
@@ -1249,7 +1256,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/sidebar.css?v=<?= filemtime(__DIR__ . '/css/sidebar.css') ?>">
-    <link rel="stylesheet" href="css/collections.css?v=20261223_01">
+    <link rel="stylesheet" href="css/collections.css?v=<?= filemtime(__DIR__ . '/css/collections.css') ?>">
     <link rel="stylesheet" href="css/purchases.css?v=<?= filemtime(__DIR__ . '/css/purchases.css') ?>">
 </head>
 <body class="purchases-page">
@@ -1266,7 +1273,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 <p>Procurement Orders and Fulfillment Status</p>
             </div>
             <div class="print-meta">
-                <div>Date: <strong><?= pi_date(date('Y-m-d')) ?></strong></div>
                 <div>System: <strong><?= htmlspecialchars(app_general_setting($pdo, 'system_name'), ENT_QUOTES, 'UTF-8') ?></strong></div>
             </div>
         </div>
@@ -1306,7 +1312,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <option value="items">Pending Item Details</option>
                         </select>
                     </div>
-                    <div class="report-generation-error" id="pendingReportError" role="alert" hidden></div>
+                    <div class="validation-note report-generation-error" id="pendingReportError" role="alert" hidden></div>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
@@ -1323,7 +1329,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
         <?php endif; ?>
         <?php if ($errorMessage !== ''): ?>
             <div class="purchase-toast purchase-toast-error" role="alert" data-auto-dismiss>
-                <span><?= pi_h($errorMessage) ?></span>
+                <span class="validation-note"><?= pi_h($errorMessage) ?></span>
                 <button type="button" class="purchase-toast-close" aria-label="Dismiss notification">&times;</button>
             </div>
         <?php endif; ?>
@@ -1560,18 +1566,11 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                     <div class="filter-field">
                         <label for="quickProdCategory">Category *</label>
                         <select id="quickProdCategory" required>
-                            <option value="Food & Kitchen Ingredients">Food &amp; Kitchen Ingredients</option>
-                            <option value="Beverage & Bar">Beverage &amp; Bar</option>
-                            <option value="Room Supplies & Linens">Room Supplies &amp; Linens</option>
-                            <option value="Guest Amenities">Guest Amenities</option>
-                            <option value="Maintenance & Cleaning">Maintenance &amp; Cleaning</option>
-                            <option value="Pool & Grounds">Pool &amp; Grounds</option>
-                            <option value="other">Other</option>
+                            <?php foreach ($purchaseInventoryCategories as $purchaseCategory): ?>
+                                <option value="<?= pi_h($purchaseCategory) ?>"><?= pi_h($purchaseCategory) ?></option>
+                            <?php endforeach; ?>
                         </select>
-                        <div id="quickCustomCategoryWrap" style="display: none; margin-top: 6px;">
-                            <label for="quickCustomCategory">Custom Category *</label>
-                            <input type="text" id="quickCustomCategory" maxlength="100">
-                        </div>
+                        <small class="muted-text">Add or map categories from Inventory Management.</small>
                     </div>
 
                     <div class="filter-field">
@@ -1612,7 +1611,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <p>Are you sure you want to close? Any unsaved changes will be lost.</p>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" id="stayOnModalBtn">Stay / Cancel</button>
+            <button type="button" class="btn btn-secondary" id="stayOnModalBtn">Keep Editing</button>
             <button type="button" class="btn btn-danger" id="discardModalChangesBtn">Discard Changes</button>
         </div>
     </div>

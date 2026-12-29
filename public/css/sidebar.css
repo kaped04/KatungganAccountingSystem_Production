@@ -397,12 +397,13 @@ th.numeric {
 .session-idle-overlay {
   position: fixed;
   inset: 0;
-  z-index: 12000;
+  z-index: 2147483000;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   background: rgb(15 23 42 / 48%);
+  pointer-events: auto;
 }
 
 .session-idle-overlay[hidden] {
@@ -435,6 +436,13 @@ th.numeric {
 .session-idle-dialog p strong {
   color: #1e3a8a;
   font-variant-numeric: tabular-nums;
+}
+
+.session-idle-dialog .session-idle-error {
+  margin-top: 8px;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .session-idle-actions {
