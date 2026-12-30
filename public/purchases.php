@@ -174,7 +174,7 @@ if (isset($_GET['api'])) {
             }
 
             $poStmt = $pdo->prepare("
-                SELECT po.*, COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier
+                SELECT po.*, COALESCE(NULLIF(po.supplier_name, ''), 'â€”') AS display_supplier
                 FROM purchase_orders po
                 WHERE po.id = ?
             ");
@@ -224,6 +224,10 @@ if (isset($_GET['api'])) {
                 JOIN stock_receipts sr ON sr.id = sri.receipt_id
                 WHERE sri.purchase_order_item_id = ?
             ");
+            $poItemHistoryStmt = $pdo->prepare("SELECT
+                (SELECT COUNT(*) FROM stock_receipt_items WHERE purchase_order_item_id=?) AS receipt_lines,
+                (SELECT COUNT(*) FROM supplier_invoice_items WHERE purchase_order_item_id=?) AS invoice_lines,
+                (SELECT COUNT(*) FROM stock_movements WHERE purchase_order_id=? AND inventory_item_id=? AND movement_type='purchase_received') AS stock_movements");
 
             foreach ($items as &$it) {
                 $ordered = $it['quantity_ordered'] !== null ? (float) $it['quantity_ordered'] : null;
@@ -250,17 +254,35 @@ if (isset($_GET['api'])) {
                 $it['total_rejected'] = (float)($sriTot['total_rejected'] ?? 0);
                 $it['total_excess'] = (float)($sriTot['total_excess'] ?? 0);
                 $it['total_pending_excess'] = (float)($sriTot['total_pending_excess'] ?? 0);
-                $isFullyReceived = $dbReceivedQty > 0.0001
-                    || ($ordered === null
-                        ? $cancelled > 0.0001
-                        : $cancelled >= $ordered - 0.0001);
+                $poItemHistoryStmt->execute([(int)$it['id'], (int)$it['id'], (int)$po['id'], (int)$it['inventory_item_id']]);
+                $itemHistory = $poItemHistoryStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+                $it['has_transaction_history'] = (int)($itemHistory['receipt_lines'] ?? 0) > 0
+                    || (int)($itemHistory['invoice_lines'] ?? 0) > 0
+                    || (int)($itemHistory['stock_movements'] ?? 0) > 0
+                    || $dbReceivedQty > 0.0001
+                    || $cancelled > 0.0001;
+                $it['can_delete'] = $canCancelPo
+                    && in_array((string)$po['status'], ['Pending', 'Partially Received', 'Ordered', 'Approved'], true)
+                    && !$it['has_transaction_history'];
+                $hasOrderedQuantity = $ordered !== null;
+                $isResolved = $hasOrderedQuantity
+                    ? $dbReceivedQty + $cancelled >= $ordered - 0.0001
+                    : ($cancelled > 0.0001);
                 $it['remaining_qty'] = $ordered === null
                     ? null
-                    : ($isFullyReceived ? 0.0 : max(0.0, $ordered - $cancelled));
-                $it['is_fully_received'] = $isFullyReceived;
-                $it['is_cancelled'] = $ordered !== null && $cancelled >= $ordered - 0.0001;
-                if ($dbReceivedQty > 0) {
-                    $it['item_status'] = $isFullyReceived ? 'Received' : 'Partially Received';
+                    : max(0.0, $ordered - $dbReceivedQty - $cancelled);
+                $it['is_fully_received'] = $hasOrderedQuantity && $dbReceivedQty >= $ordered - 0.0001;
+                $it['is_resolved'] = $isResolved;
+                $it['is_cancelled'] = $hasOrderedQuantity
+                    && $dbReceivedQty <= 0.0001
+                    && $cancelled >= $ordered - 0.0001;
+                if (!$hasOrderedQuantity) {
+                    $it['item_status'] = $dbReceivedQty > 0.0001 ? 'Receiving Recorded' : ($cancelled > 0.0001 ? 'Cancelled' : 'Pending');
+                    $it['is_received'] = $dbReceivedQty > 0.0001;
+                } elseif ($dbReceivedQty > 0.0001) {
+                    $it['item_status'] = $isResolved
+                        ? ($cancelled > 0.0001 ? 'Partially Received â€“ Cancelled Remaining' : 'Received')
+                        : 'Partially Received';
                     $it['is_received'] = true;
                 } else {
                     $it['item_status'] = $it['is_cancelled'] ? 'Cancelled' : 'Pending';
@@ -295,6 +317,27 @@ if (isset($_GET['api'])) {
                 }
             }
             unset($it);
+
+            $fixedQuantityRequired = 0.0;
+            $fixedQuantityReceived = 0.0;
+            $unresolvedOpenQuantityItems = 0;
+            foreach ($items as $item) {
+                if ($item['quantity_ordered'] === null || trim((string)$item['quantity_ordered']) === '') {
+                    if ((float)($item['quantity_cancelled'] ?? 0) <= 0.0001) {
+                        $unresolvedOpenQuantityItems++;
+                    }
+                    continue;
+                }
+                $adjustedRequired = max(0.0, (float)$item['quantity_ordered'] - (float)($item['quantity_cancelled'] ?? 0));
+                $fixedQuantityRequired += $adjustedRequired;
+                $fixedQuantityReceived += min($adjustedRequired, (float)($item['quantity_received'] ?? 0));
+            }
+            $po['receiving_progress_percent'] = $fixedQuantityRequired > 0.0001
+                ? (int)round(min(100.0, max(0.0, ($fixedQuantityReceived / $fixedQuantityRequired) * 100)))
+                : ($unresolvedOpenQuantityItems === 0 ? 100 : 0);
+            $po['fixed_quantity_required'] = round($fixedQuantityRequired, 3);
+            $po['fixed_quantity_received'] = round($fixedQuantityReceived, 3);
+            $po['unresolved_open_quantity_items'] = $unresolvedOpenQuantityItems;
             if (!in_array((string)$po['status'], ['Cancelled', 'Closed', 'Completed', 'Rejected', 'Pending Excess Approval'], true) && $items !== []) {
                 $po['status'] = pi_calculate_po_receiving_status($items);
             }
@@ -309,7 +352,7 @@ if (isset($_GET['api'])) {
                 FROM stock_receipts r
                 LEFT JOIN chart_of_accounts coa ON coa.id = r.payment_account_id
                 WHERE r.purchase_order_id = ?
-                ORDER BY r.id ASC
+                ORDER BY r.receipt_date DESC, r.id DESC
             ");
             $rcvStmt->execute([$id]);
             $receipts = $rcvStmt->fetchAll(PDO::FETCH_ASSOC);
@@ -384,15 +427,15 @@ if (isset($_GET['api'])) {
                 $po['total_received_cost'] = $totalReceivedCost;
                 $po['valid_receipts_count'] = $validReceiptsCount;
 
-                // When deliveries have been received, display actual total received cost; if no cost entered, display '—' (not 0.00)
+                // When deliveries have been received, display actual total received cost; if no cost entered, display 'â€”' (not 0.00)
                 if ($validReceiptsCount > 0) {
                     $po['grand_total_display'] = $hasValidReceivedCost
                         ? pi_money($totalReceivedCost)
-                        : '—';
+                        : 'â€”';
                 } else {
                     $po['grand_total_display'] = ($pricedSubtotal > 0)
                         ? ($hasUnpriced ? pi_money($pricedSubtotal) . ' (Incomplete)' : pi_money($pricedSubtotal))
-                        : '—';
+                        : 'â€”';
                 }
 
             echo json_encode([
@@ -436,6 +479,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $requiredPermission = [
         'receive_items' => ['Purchase & Payables', 'receive_delivery'],
         'cancel_po_item' => ['Purchase & Payables', 'edit'],
+        'update_po_item_quantity' => ['Purchase & Payables', 'edit'],
+        'delete_po_item' => ['Purchase & Payables', 'edit'],
         'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
         'restore_po' => ['Purchase & Payables', 'edit'],
@@ -455,6 +500,77 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     }
 
     try {
+        if ($action === 'update_po_item_quantity') {
+            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $poiId = filter_var($_POST['po_item_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $quantityRaw = trim((string)($_POST['quantity_ordered'] ?? ''));
+            if ($poId < 1 || $poiId < 1) throw new RuntimeException('Choose a valid Purchase Order item.');
+            $newQuantity = null;
+            if ($quantityRaw !== '') {
+                if (preg_match('/^(?:\d{1,11}(?:\.\d{1,3})?|\.\d{1,3})$/', $quantityRaw) !== 1) {
+                    throw new RuntimeException('Qty Ordered must be a positive number with up to three decimal places, or blank for an open quantity.');
+                }
+                if (str_starts_with($quantityRaw, '.')) $quantityRaw = '0' . $quantityRaw;
+                $newQuantity = round((float)$quantityRaw, 3);
+                if ($newQuantity <= 0) throw new RuntimeException('Qty Ordered must be greater than zero when specified.');
+            }
+            $pdo->beginTransaction();
+            $poLock = $pdo->prepare('SELECT id, po_number, status FROM purchase_orders WHERE id=? FOR UPDATE');
+            $poLock->execute([$poId]);
+            $po = $poLock->fetch(PDO::FETCH_ASSOC);
+            if (!$po || !in_array((string)$po['status'], ['Pending', 'Partially Received', 'Ordered', 'Approved'], true)) {
+                throw new RuntimeException('Ordered quantity can only be changed while the Purchase Order is Pending or Partially Received.');
+            }
+            $itemLock = $pdo->prepare('SELECT * FROM purchase_order_items WHERE id=? AND purchase_order_id=? FOR UPDATE');
+            $itemLock->execute([$poiId, $poId]);
+            $item = $itemLock->fetch(PDO::FETCH_ASSOC);
+            if (!$item) throw new RuntimeException('The selected PO item no longer exists.');
+            $receivedStmt = $pdo->prepare("SELECT COALESCE(SUM(CASE
+                WHEN (sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled'))
+                    AND (sri.approval_status IS NULL OR sri.approval_status <> 'Rejected')
+                THEN COALESCE(sri.quantity_accepted, 0) ELSE 0 END), 0)
+                FROM stock_receipt_items sri JOIN stock_receipts sr ON sr.id=sri.receipt_id
+                WHERE sri.purchase_order_item_id=?");
+            $receivedStmt->execute([$poiId]);
+            $receivedQuantity = (float)$receivedStmt->fetchColumn();
+            $cancelledQuantity = (float)($item['quantity_cancelled'] ?? 0);
+            if ($newQuantity === null && $receivedQuantity + $cancelledQuantity > 0.0001) {
+                throw new RuntimeException('Qty Ordered cannot be cleared after any quantity has been received or cancelled.');
+            }
+            if ($newQuantity !== null && $newQuantity + 0.0001 < $receivedQuantity + $cancelledQuantity) {
+                throw new RuntimeException('Qty Ordered cannot be lower than the confirmed received and cancelled quantity.');
+            }
+            $unitCost = $item['unit_cost'] === null ? null : (float)$item['unit_cost'];
+            $lineTotal = $newQuantity !== null && $unitCost !== null ? round($newQuantity * $unitCost, 2) : null;
+            $update = $pdo->prepare('UPDATE purchase_order_items SET quantity_ordered=?, line_total=?, updated_at=NOW() WHERE id=? AND purchase_order_id=?');
+            $update->execute([$newQuantity, $lineTotal, $poiId, $poId]);
+            pi_audit($pdo, 'Update PO Item Ordered Quantity', 'purchase_order_items', $poiId, [
+                'po_number' => (string)$po['po_number'], 'old_quantity_ordered' => $item['quantity_ordered'],
+                'new_quantity_ordered' => $newQuantity, 'confirmed_received_quantity' => $receivedQuantity,
+                'cancelled_quantity' => $cancelledQuantity,
+            ], (string)$currentUser['name'] . ' [' . (string)$currentUser['role'] . ']');
+            $poStatus = in_array((string)$po['status'], ['Pending', 'Partially Received'], true)
+                ? pi_update_po_status($pdo, $poId)
+                : (string)$po['status'];
+            $progressStmt = $pdo->prepare("SELECT
+                COALESCE(SUM(CASE WHEN quantity_ordered IS NOT NULL THEN GREATEST(quantity_ordered-COALESCE(quantity_cancelled,0),0) ELSE 0 END),0) AS adjusted_required,
+                COALESCE(SUM(CASE WHEN quantity_ordered IS NOT NULL THEN LEAST(GREATEST(quantity_received,0),GREATEST(quantity_ordered-COALESCE(quantity_cancelled,0),0)) ELSE 0 END),0) AS adjusted_received,
+                COALESCE(SUM(CASE WHEN quantity_ordered IS NULL AND COALESCE(quantity_cancelled,0)<=0.0001 THEN 1 ELSE 0 END),0) AS open_quantity_count
+                FROM purchase_order_items WHERE purchase_order_id=?");
+            $progressStmt->execute([$poId]);
+            $progressValues = $progressStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            $adjustedRequired = (float)($progressValues['adjusted_required'] ?? 0);
+            $adjustedReceived = (float)($progressValues['adjusted_received'] ?? 0);
+            $openQuantityCount = (int)($progressValues['open_quantity_count'] ?? 0);
+            $progressPercent = $adjustedRequired > 0.0001
+                ? (int)round(min(100, max(0, ($adjustedReceived / $adjustedRequired) * 100)))
+                : ($openQuantityCount === 0 ? 100 : 0);
+            $pdo->commit();
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode(['success' => true, 'quantity_ordered' => $newQuantity, 'po_status' => $poStatus, 'progress_percent' => $progressPercent]);
+            exit;
+        }
+
         // ==========================================
         // 1. CREATE PURCHASE ORDER (Section 7.1: Directly sets status to 'Pending')
         // ==========================================
@@ -629,6 +745,46 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             }
             pi_set_flash('success', "Purchase Order {$poNumber} created successfully. It is now Pending and ready for receiving goods.");
             header('Location: purchases.php');
+            exit;
+        }
+
+        if ($action === 'delete_po_item') {
+            $poId = filter_var($_POST['po_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $poiId = filter_var($_POST['po_item_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            if ($poId < 1 || $poiId < 1) throw new RuntimeException('Choose a valid Purchase Order item to delete.');
+            $pdo->beginTransaction();
+            $poLock = $pdo->prepare('SELECT id, po_number, status FROM purchase_orders WHERE id=? FOR UPDATE');
+            $poLock->execute([$poId]);
+            $po = $poLock->fetch(PDO::FETCH_ASSOC);
+            if (!$po || !in_array((string)$po['status'], ['Pending', 'Partially Received', 'Ordered', 'Approved'], true)) {
+                throw new RuntimeException('Items can only be deleted from a Pending or Partially Received Purchase Order.');
+            }
+            $itemLock = $pdo->prepare('SELECT poi.*, ii.name AS item_name FROM purchase_order_items poi JOIN inventory_items ii ON ii.id=poi.inventory_item_id WHERE poi.id=? AND poi.purchase_order_id=? FOR UPDATE');
+            $itemLock->execute([$poiId, $poId]);
+            $item = $itemLock->fetch(PDO::FETCH_ASSOC);
+            if (!$item) throw new RuntimeException('The selected PO item no longer exists.');
+            $historyStmt = $pdo->prepare("SELECT
+                (SELECT COUNT(*) FROM stock_receipt_items WHERE purchase_order_item_id=?) AS receipt_lines,
+                (SELECT COUNT(*) FROM supplier_invoice_items WHERE purchase_order_item_id=?) AS invoice_lines,
+                (SELECT COUNT(*) FROM stock_movements WHERE purchase_order_id=? AND inventory_item_id=? AND movement_type='purchase_received') AS stock_movements");
+            $historyStmt->execute([$poiId, $poiId, $poId, (int)$item['inventory_item_id']]);
+            $history = $historyStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            if ((int)($history['receipt_lines'] ?? 0) > 0 || (int)($history['invoice_lines'] ?? 0) > 0
+                || (int)($history['stock_movements'] ?? 0) > 0 || (float)($item['quantity_received'] ?? 0) > 0.0001
+                || (float)($item['quantity_cancelled'] ?? 0) > 0.0001) {
+                throw new RuntimeException('This PO item has receiving, invoice, stock, or cancellation history. Its history is preserved; cancel only its outstanding quantity instead.');
+            }
+            pi_audit($pdo, 'Delete Unreceived PO Item', 'purchase_order_items', $poiId, [
+                'purchase_order_id' => $poId, 'po_number' => (string)$po['po_number'],
+                'item_name' => (string)$item['item_name'], 'quantity_ordered' => $item['quantity_ordered'],
+            ], (string)$currentUser['name'] . ' [' . (string)$currentUser['role'] . ']');
+            $delete = $pdo->prepare('DELETE FROM purchase_order_items WHERE id=? AND purchase_order_id=?');
+            $delete->execute([$poiId, $poId]);
+            if ($delete->rowCount() !== 1) throw new RuntimeException('The PO item could not be deleted. Reload and try again.');
+            if (in_array((string)$po['status'], ['Pending', 'Partially Received'], true)) pi_update_po_status($pdo, $poId);
+            $pdo->commit();
+            pi_set_flash('success', (string)$item['item_name'] . ' was removed from Purchase Order ' . (string)$po['po_number'] . '.');
+            header('Location: purchases.php?view_po=' . $poId);
             exit;
         }
 
@@ -1074,6 +1230,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         if ($poNumberLockAcquired) {
             try { $pdo->prepare('SELECT RELEASE_LOCK(?)')->execute(['katunggan_purchase_order_number']); } catch (Throwable $ignored) {}
         }
+        if ($action === 'update_po_item_quantity') {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode(['success' => false, 'error' => $e->getMessage()]);
+            exit;
+        }
         $errorMessage = $e->getMessage();
     }
 }
@@ -1223,7 +1385,7 @@ $poQuery = "
         po.po_number,
         po.order_date,
         po.expected_delivery_date,
-        COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier,
+        COALESCE(NULLIF(po.supplier_name, ''), 'â€”') AS display_supplier,
         received_suppliers.actual_supplier_names,
         CASE
             WHEN po.status IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Pending Excess Approval', 'Over-Received') THEN po.status
@@ -1481,7 +1643,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                         <div class="description-main"><?= pi_h($supplierDisplay) ?></div>
                                     </td>
                                     <td class="col-product">
-                                        <div class="col-items" title="<?= pi_h($itemNames ?: '—') ?>"><?= pi_h($itemNames ?: '—') ?></div>
+                                        <div class="col-items" title="<?= pi_h($itemNames ?: 'â€”') ?>"><?= pi_h($itemNames ?: 'â€”') ?></div>
                                     </td>
                                     <td class="col-items-count" style="text-align: center;">
                                         <?= number_format($uniqueItemCount) ?>
@@ -1491,7 +1653,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                             <?= pi_h($status) ?>
                                         </span>
                                     </td>
-                                    <td class="col-submitted-by"><?= pi_h((string)($po['created_by'] ?? '—')) ?></td>
+                                    <td class="col-submitted-by"><?= pi_h((string)($po['created_by'] ?? 'â€”')) ?></td>
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="table-actions">
                                             <?php 
@@ -1544,10 +1706,10 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 
             <div class="modal-body">
                 <!-- Top Order Details Grid -->
-                <div class="form-grid-3 po-create-header-fields" style="margin-bottom: 14px;">
+                <div class="form-grid-2" style="margin-bottom: 14px;">
                     <div class="filter-field">
                         <label for="poNumberField">PO Number (Auto-generated)</label>
-                        <input type="text" id="poNumberField" value="<?= pi_h(pi_generate_po_number($pdo)) ?>" disabled aria-describedby="poNumberHelp" style="background: #e2e8f0; color: #475569; font-weight: 600; cursor: not-allowed; opacity: 1;">
+                        <input type="text" id="poNumberField" value="<?= pi_h(pi_generate_po_number($pdo)) ?>" readonly aria-readonly="true" aria-describedby="poNumberHelp" style="background: #f8fafc; font-weight: 600;">
                         <small class="form-help" id="poNumberHelp">Automatically generated. The saved PO number is assigned uniquely when you submit.</small>
                     </div>
 
@@ -1555,10 +1717,12 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         <label for="poOrderDate">Date *</label>
                         <input type="date" id="poOrderDate" name="order_date" value="<?= date('Y-m-d') ?>" required>
                     </div>
-                    <div class="filter-field">
-                        <label for="poSupplierName">Store / Supplier Name</label>
-                        <input type="text" id="poSupplierName" name="supplier_name" placeholder="Enter store or supplier name">
-                    </div>
+
+                </div>
+
+                <div class="filter-field" style="margin-bottom: 14px;">
+                    <label for="poSupplierName">Store / Supplier Name</label>
+                    <input type="text" id="poSupplierName" name="supplier_name" placeholder="Enter store or supplier name">
                 </div>
                 <!-- Line Items Table -->
                 <div style="margin-bottom: 8px;">
@@ -1571,7 +1735,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <tr>
                                 <th style="width: 55%;">Product Name *</th>
                                 <th style="width: 20%;">Unit</th>
-                                <th style="width: 20%;" class="numeric">Qty to order (Optional)</th>
+                                <th style="width: 20%;" class="numeric">Qty Ordered (Optional)</th>
                                 <th style="width: 5%;"></th>
                             </tr>
                         </thead>
@@ -1682,7 +1846,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 <!-- ========================================================================= -->
 <!-- SECTION 9: RECEIPT-GROUP GOODS RECEIVING MODAL                            -->
 <!-- ========================================================================= -->
-<div class="modal" id="receiveItemsModal" aria-hidden="true">
+<div class="modal" id="receiveItemsModal" aria-hidden="true" data-time-zone="<?= pi_h(date_default_timezone_get()) ?>">
     <div class="modal-dialog modal-wide">
         <form method="POST" action="purchases.php" id="receiveItemsForm" enctype="multipart/form-data">
             <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
@@ -1693,7 +1857,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <div class="modal-header">
                 <div>
                     <h2>Receive Items</h2>
-                    <p>Group received items by the supplier and invoice they came from.</p>
+                    <p>Group received items by the supplier, receipt/invoice, and date they came from.</p>
                 </div>
                 <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
             </div>
@@ -1722,7 +1886,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         <h3>Receipt Groups</h3>
                         <p>Each group represents one supplier receipt or invoice. Unselected items remain available for the next group or receiving transaction.</p>
                     </div>
-                    <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn" hidden>+ Add Another Supplier / Receipt</button>
+                    <button type="button" class="btn btn-secondary" id="addReceiptGroupBtn" hidden>+ Add Receipt Group</button>
                 </div>
                 <div id="receiptGroupsContainer" class="rcv-groups-container"></div>
                 <div class="rcv-overall-total">Total <strong id="rcvOverallTotal"><?= htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8') ?>0.00</strong></div>
@@ -1736,6 +1900,20 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
     </div>
 </div>
 
+
+<div class="modal" id="receiptConfirmationModal" aria-hidden="true">
+    <div class="modal-dialog modal-wide">
+        <div class="modal-header">
+            <div><h2>Confirm Goods Receipt</h2><p>Review each supplier receipt group before recording the transaction.</p></div>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </div>
+        <div class="modal-body"><div id="receiptConfirmationDetails" class="rcv-confirmation-details"></div></div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" id="receiptConfirmationBack">Back to Edit</button>
+            <button type="button" class="btn btn-primary" id="receiptConfirmationSave">Confirm &amp; Record</button>
+        </div>
+    </div>
+</div>
 
 
 <div class="modal" id="cancelPoItemModal" aria-hidden="true">
@@ -1751,6 +1929,8 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             </div>
             <div class="modal-body">
                 <p>Item: <strong id="cancelPoItemName">-</strong></p>
+                <p>Ordered quantity: <strong id="cancelPoItemOrdered">-</strong></p>
+                <p>Previously received quantity: <strong id="cancelPoItemReceived">-</strong></p>
                 <p>Remaining quantity to cancel: <strong id="cancelPoItemQuantity">-</strong></p>
                 <label for="cancelPoItemReason">Reason for cancellation</label>
                 <textarea id="cancelPoItemReason" name="cancel_reason" rows="4" maxlength="1000" required placeholder="Enter why the remaining quantity is being cancelled"></textarea>
@@ -1758,6 +1938,29 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Back</button>
                 <button type="submit" class="btn btn-danger" id="confirmCancelPoItemButton">Confirm Item Cancellation</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal" id="deletePoItemModal" aria-hidden="true">
+    <div class="modal-dialog">
+        <form method="POST" action="purchases.php" id="deletePoItemForm">
+            <input type="hidden" name="_csrf" value="<?= pi_csrf_token() ?>">
+            <input type="hidden" name="action" value="delete_po_item">
+            <input type="hidden" name="po_id" id="deletePoItemPoId" value="">
+            <input type="hidden" name="po_item_id" id="deletePoItemId" value="">
+            <div class="modal-header">
+                <div><h2>Delete PO Item?</h2><p>This removes the item from the Purchase Order only when it has no receiving or accounting history.</p></div>
+                <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p>Selected product: <strong id="deletePoItemName">-</strong></p>
+                <p>Continue deleting this PO item? Confirmed receipts and related history cannot be deleted here.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close-modal>Keep Item</button>
+                <button type="submit" class="btn btn-danger">Delete Item</button>
             </div>
         </form>
     </div>
@@ -1838,7 +2041,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 </div>
                 <div class="po-item-search-results" hidden></div>
             <select name="items[__INDEX__][item_id]" class="item-select" hidden>
-                <option value="">— Select Catalog Item —</option>
+                <option value="">â€” Select Catalog Item â€”</option>
                 <?php foreach ($inventoryItems as $it): ?>
                     <option value="<?= (int) $it['id'] ?>" data-unit="<?= pi_h($it['unit']) ?>" data-sku="<?= pi_h($it['item_code']) ?>" data-cost="<?= pi_h($it['last_purchased_cost'] ?? '') ?>"><?= pi_h($it['name']) ?></option>
                 <?php endforeach; ?>

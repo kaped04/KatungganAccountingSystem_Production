@@ -726,17 +726,13 @@ function pi_is_pending_receivable(array $poi): bool
 {
     $received = (float)($poi['quantity_received'] ?? 0);
     $cancelled = (float)($poi['quantity_cancelled'] ?? 0);
-    // A recorded receipt closes this PO line even when the delivered quantity
-    // differs from the ordered quantity. The receipt quantity remains exact in
-    // stock_receipt_items and inventory; the PO is not left in a partial state.
-    if ($received > 0.0001) {
-        return false;
-    }
     if (!array_key_exists('quantity_ordered', $poi) || $poi['quantity_ordered'] === null) {
+        // An open-quantity line remains receivable after a receipt. It is only
+        // resolved when its remaining requirement is explicitly cancelled.
         return $cancelled <= 0.0001;
     }
 
-    return max(0.0, (float)$poi['quantity_ordered'] - $cancelled) > 0.0001;
+    return max(0.0, (float)$poi['quantity_ordered'] - $received - $cancelled) > 0.0001;
 }
 
 /**
@@ -918,11 +914,21 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
+            if (isset($poi['quantity_ordered']) && $poi['quantity_ordered'] !== null && trim((string)$poi['quantity_ordered']) !== '') {
+                $remaining = max(0.0,
+                    (float)$poi['quantity_ordered']
+                    - (float)($poi['quantity_received'] ?? 0)
+                    - (float)($poi['quantity_cancelled'] ?? 0)
+                );
+                if ($quantity > $remaining + 0.0001) {
+                    throw new RuntimeException("Received quantity for '{$poi['item_name']}' exceeds the remaining ordered quantity of " . number_format($remaining, 3, '.', '') . '.');
+                }
+            }
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
-            $costRaw = app_normalize_money_amount($costRaw, true, 12);
-            if ($costRaw === null) {
+            if (preg_match('/^(?:\d{1,12}(?:\.\d{1,2})?|\.\d{1,2})$/', $costRaw) !== 1) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");
             }
+            if (str_starts_with($costRaw, '.')) $costRaw = '0' . $costRaw;
             $totalCost = round((float)$costRaw, 2);
 
             $group['items'][] = [
@@ -941,13 +947,14 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
         if (!in_array($group['payment_method'], ['Cash', 'Card', 'Online'], true)) {
             throw new RuntimeException('Choose Cash, Card, or Online as the payment method for this receipt.');
         }
-        $group['amount_paid'] = $group['total_cost'];
-        $group['payment_status'] = 'Paid';
+        // A receiving record captures the stated payment method; it does not confirm settlement.
+        $group['amount_paid'] = 0.0;
+        $group['payment_status'] = 'Unpaid';
         if ($group['supplier_name'] === '' || mb_strlen($group['supplier_name']) > 180) {
             throw new RuntimeException('Enter an actual supplier/store name (180 characters or fewer) for every receipt group with received items.');
         }
-        if (mb_strlen($group['invoice_number']) > 100) {
-            throw new RuntimeException('Invoice / Receipt Number must be 100 characters or fewer.');
+        if ($group['invoice_number'] === '' || mb_strlen($group['invoice_number']) > 100) {
+            throw new RuntimeException('Enter an Invoice / Receipt Number (100 characters or fewer) for every receipt group with received items.');
         }
         if ($group['invoice_date'] !== '') {
             $invoiceDate = DateTime::createFromFormat('!Y-m-d', $group['invoice_date']);
@@ -1295,15 +1302,13 @@ function pi_calculate_po_receiving_status(array $items): string
 
     $allFulfilled = true;
     $hasReceived = false;
+    $hasCancelled = false;
 
     foreach ($items as $item) {
         $received = (float)($item['quantity_received'] ?? 0);
         $cancelled = (float)($item['quantity_cancelled'] ?? 0);
         $hasReceived = $hasReceived || $received > 0.0001;
-
-        if ($received > 0.0001) {
-            continue;
-        }
+        $hasCancelled = $hasCancelled || $cancelled > 0.0001;
 
         if (!array_key_exists('quantity_ordered', $item) || $item['quantity_ordered'] === null) {
             if ($cancelled <= 0.0001) {
@@ -1312,14 +1317,14 @@ function pi_calculate_po_receiving_status(array $items): string
             continue;
         }
 
-        $remaining = max(0.0, (float)$item['quantity_ordered'] - $cancelled);
+        $remaining = max(0.0, (float)$item['quantity_ordered'] - $received - $cancelled);
         if ($remaining > 0.0001) {
             $allFulfilled = false;
         }
     }
 
     if ($allFulfilled) {
-        return 'Fully Received';
+        return $hasReceived ? 'Fully Received' : ($hasCancelled ? 'Cancelled' : 'Pending');
     }
     return $hasReceived ? 'Partially Received' : 'Pending';
 }
@@ -1331,7 +1336,8 @@ function pi_calculate_po_receiving_status(array $items): string
  * - 'Partially Received': some PO lines have a receipt, while other lines remain pending
  * - 'Fully Received': every PO line has a receipt or was cancelled
  * Closed, Cancelled, and Rejected orders are preserved.
- * Items with unspecified ordered quantities are complete after their first receipt or cancellation.
+ * Items with unspecified ordered quantities remain open after receiving until
+ * an existing explicit completion/cancellation record resolves them.
  */
 function pi_update_po_status(PDO $pdo, int $poId): string
 {
