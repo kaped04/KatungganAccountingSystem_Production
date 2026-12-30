@@ -1544,10 +1544,10 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
 
             <div class="modal-body">
                 <!-- Top Order Details Grid -->
-                <div class="form-grid-2" style="margin-bottom: 14px;">
+                <div class="form-grid-3 po-create-header-fields" style="margin-bottom: 14px;">
                     <div class="filter-field">
                         <label for="poNumberField">PO Number (Auto-generated)</label>
-                        <input type="text" id="poNumberField" value="<?= pi_h(pi_generate_po_number($pdo)) ?>" readonly aria-readonly="true" aria-describedby="poNumberHelp" style="background: #f8fafc; font-weight: 600;">
+                        <input type="text" id="poNumberField" value="<?= pi_h(pi_generate_po_number($pdo)) ?>" disabled aria-describedby="poNumberHelp" style="background: #e2e8f0; color: #475569; font-weight: 600; cursor: not-allowed; opacity: 1;">
                         <small class="form-help" id="poNumberHelp">Automatically generated. The saved PO number is assigned uniquely when you submit.</small>
                     </div>
 
@@ -1555,12 +1555,10 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                         <label for="poOrderDate">Date *</label>
                         <input type="date" id="poOrderDate" name="order_date" value="<?= date('Y-m-d') ?>" required>
                     </div>
-
-                </div>
-
-                <div class="filter-field" style="margin-bottom: 14px;">
-                    <label for="poSupplierName">Store / Supplier Name</label>
-                    <input type="text" id="poSupplierName" name="supplier_name" placeholder="Enter store or supplier name">
+                    <div class="filter-field">
+                        <label for="poSupplierName">Store / Supplier Name</label>
+                        <input type="text" id="poSupplierName" name="supplier_name" placeholder="Enter store or supplier name">
+                    </div>
                 </div>
                 <!-- Line Items Table -->
                 <div style="margin-bottom: 8px;">
@@ -1573,7 +1571,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                             <tr>
                                 <th style="width: 55%;">Product Name *</th>
                                 <th style="width: 20%;">Unit</th>
-                                <th style="width: 20%;" class="numeric">Qty Ordered (Optional)</th>
+                                <th style="width: 20%;" class="numeric">Qty to order (Optional)</th>
                                 <th style="width: 5%;"></th>
                             </tr>
                         </thead>

@@ -2322,6 +2322,13 @@ body.purchases-page .summary-card .summary-note {
     margin-bottom: 20px !important;
   }
 
+  #createPoModal .modal-body > .po-create-header-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;
+    margin-bottom: 20px !important;
+  }
+
   #createPoModal .modal-body > .filter-field {
     margin-bottom: 20px !important;
   }
@@ -2391,6 +2398,11 @@ body.purchases-page .summary-card .summary-note {
 
   @media (max-width: 840px) {
     #createPoModal .modal-body > .form-grid-2 {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    #createPoModal .modal-body > .po-create-header-fields {
       grid-template-columns: minmax(0, 1fr);
       gap: 14px;
     }
@@ -2674,7 +2686,7 @@ body.purchases-page .page-header .header-actions > #openNewPoModal {
 
   #createPoModal #poItemsTable .po-item-row td:nth-child(1)::before { content: "Product Name *"; }
   #createPoModal #poItemsTable .po-item-row td:nth-child(2)::before { content: "Unit"; }
-  #createPoModal #poItemsTable .po-item-row td:nth-child(3)::before { content: "Qty Ordered (Optional)"; }
+  #createPoModal #poItemsTable .po-item-row td:nth-child(3)::before { content: "Qty to order (Optional)"; }
 
   #createPoModal .modal-footer {
     display: flex;
