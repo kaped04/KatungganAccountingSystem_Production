@@ -1733,6 +1733,34 @@ document.addEventListener("DOMContentLoaded", function () {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
 
+    const detailEditLink = target.closest("a.shift-transaction-edit-btn[href]");
+    if (detailEditLink) {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const editUrl = new URL(detailEditLink.href, window.location.href);
+      const currentUrl = new URL(window.location.href);
+      const targetReportId = editUrl.searchParams.get("report_id");
+      const targetCollectionId = editUrl.searchParams.get("collection_id");
+      if (
+        editUrl.searchParams.get("edit") !== "1" ||
+        !targetReportId ||
+        !targetCollectionId
+      ) {
+        window.location.assign(editUrl.href);
+        return;
+      }
+
+      const alreadyOnRequestedEditor =
+        currentUrl.pathname === editUrl.pathname &&
+        currentUrl.searchParams.get("edit") === "1" &&
+        currentUrl.searchParams.get("report_id") === targetReportId &&
+        currentUrl.searchParams.get("collection_id") === targetCollectionId;
+      if (alreadyOnRequestedEditor) window.location.reload();
+      else window.location.assign(editUrl.href);
+      return;
+    }
+
     const editLink = target.closest("a.open-shift-modal-btn[href]");
     if (editLink) {
       event.stopPropagation();

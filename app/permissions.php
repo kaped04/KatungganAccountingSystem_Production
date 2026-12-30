@@ -97,7 +97,7 @@ function auth_shift_access(PDO $pdo, array $user): array
     $check = $manager && !empty($grants['check']);
     $canVerify = ($manager || $admin) && !empty($grants['check'])
         && !empty($permissions['General Ledger']['post']);
-    $adminScope = "(r.created_by_user_id = $id AND r.status IN ('Open','Returned for Correction','Submitted','Submitted for Review'))
+    $adminScope = "(r.created_by_user_id = $id AND r.status IN ('Open','Returned','Returned for Correction','Submitted','Submitted for Review'))
         OR (r.status IN ('Checked','Cash Received') AND EXISTS (
             SELECT 1
             FROM app_users report_owner
@@ -110,7 +110,7 @@ function auth_shift_access(PDO $pdo, array $user): array
         ))";
     $scope = match (true) {
         !$view => '0=1',
-        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned for Correction') AND r.created_by_user_id = $id)",
+        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned','Returned for Correction') AND r.created_by_user_id = $id)",
         $admin => $adminScope,
         $prepare => "r.created_by_user_id = $id OR r.status IN ('Checked','Cash Received')",
         default => "r.status IN ('Checked','Cash Received')",
@@ -125,15 +125,15 @@ function auth_shift_access(PDO $pdo, array $user): array
         'cash' => $check,
         'history' => $view && strcasecmp($role, 'Admin') === 0,
         'scope' => $scope,
-        'statuses' => !$view ? [] : ($manager ? ['Open','Submitted','Checked']
-            : ($prepare ? ['Open','Submitted','Checked'] : ['Checked'])),
+        'statuses' => !$view ? [] : ($manager ? ['Open','Submitted','Returned','Checked']
+            : ($prepare ? ['Open','Submitted','Returned','Checked'] : ['Checked'])),
     ];
 }
 
 function shift_display_status(string $status): string
 {
     return match ($status) {
-        'Returned for Correction' => 'Open',
+        'Returned for Correction' => 'Returned',
         'Submitted for Review' => 'Submitted',
         'Cash Received' => 'Checked',
         default => $status,

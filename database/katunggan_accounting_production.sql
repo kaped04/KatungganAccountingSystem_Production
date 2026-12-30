@@ -255,7 +255,7 @@ CREATE TABLE `daily_sales_reports` (
   `cash_received_at` datetime DEFAULT NULL,
   `cash_handover_amount` decimal(12,2) DEFAULT NULL,
   `remarks` text DEFAULT NULL,
-  `status` enum('Open','Submitted','Checked','Returned for Correction') NOT NULL DEFAULT 'Open',
+  `status` enum('Open','Submitted','Submitted for Review','Checked','Cash Received','Returned for Correction','Returned') NOT NULL DEFAULT 'Open',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
