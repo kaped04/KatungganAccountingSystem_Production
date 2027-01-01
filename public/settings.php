@@ -11,6 +11,12 @@ $currentUser = pi_current_user();
 $isBusinessAdmin = auth_is_designated_business_admin($pdo, $authUser);
 $isItSuperAdmin = auth_is_it_super_admin($pdo, $authUser);
 $isManager = auth_user_is_manager($authUser);
+$isPrivilegedRoleName = static fn(string $name): bool => in_array(strtolower(trim($name)), ['admin', 'manager', 'accounting', 'it super admin'], true);
+$roleHasProtectedAccount = static function (PDO $connection, int $roleId): bool {
+    $check = $connection->prepare('SELECT 1 FROM app_users u JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.role_id=? LIMIT 1');
+    $check->execute([$roleId]);
+    return (bool)$check->fetchColumn();
+};
 $canViewUserAccounts = auth_user_can($pdo, 'User Accounts', 'view');
 $canManagePermissions = auth_user_can($pdo, 'User Accounts', 'manage_permissions');
 $canManageSettings = auth_user_can($pdo, 'Settings', 'view')
@@ -836,12 +842,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             $roleQ->execute([$roleId]);
             $roleName = $roleQ->fetchColumn();
             if (!$roleName) throw new RuntimeException('Choose a valid role.');
+            if ($isManager && ($isPrivilegedRoleName((string)$roleName) || $roleHasProtectedAccount($pdo, $roleId))) {
+                throw new RuntimeException('Managers may only change permissions for ordinary employee roles.');
+            }
             if ($switchToRoleId > 0) {
                 $switchRoleQuery = $pdo->prepare('SELECT name FROM app_roles WHERE id=? LIMIT 1');
                 $switchRoleQuery->execute([$switchToRoleId]);
                 $switchRoleName = $switchRoleQuery->fetchColumn();
                 if (!is_string($switchRoleName) || $switchRoleName === '' || $switchRoleName === 'Staff') {
                     throw new RuntimeException('The selected role is no longer available. Your changes were not saved.');
+                }
+                if ($isManager && ($isPrivilegedRoleName($switchRoleName) || $roleHasProtectedAccount($pdo, $switchToRoleId))) {
+                    throw new RuntimeException('Managers may only switch to ordinary employee roles. Your changes were not saved.');
                 }
             }
             if ($roleName === 'Staff') {
@@ -913,6 +925,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             $roleRename = null;
             if ($requestedRoleName !== null && $requestedRoleName !== $roleName) {
+                if ($isManager && $isPrivilegedRoleName($requestedRoleName)) {
+                    throw new RuntimeException('Managers cannot create or rename a role to a privileged system role.');
+                }
                 if (in_array($roleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)) {
                     throw new RuntimeException('Core system roles cannot be renamed.');
                 }
@@ -1018,7 +1033,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($target['role_name'] === 'Admin' && !$isItSuperAdmin) {
                 throw new RuntimeException('Only the designated IT Super Admin may manage protected Admin access.');
             }
-            if ($isManager && in_array($target['role_name'], ['Manager', 'Admin', 'IT Super Admin'], true)) {
+            if ($isManager && ($isPrivilegedRoleName((string)$target['role_name']) || !empty($target['account_type']))) {
                 throw new RuntimeException('Managers may only manage eligible lower-level accounts.');
             }
             if ($isManager) {
@@ -1064,6 +1079,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
             if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)) {
                 throw new RuntimeException('Core system roles cannot be renamed.');
+            }
+            if ($isManager && $roleHasProtectedAccount($pdo, (int)$roleId)) {
+                throw new RuntimeException('Managers cannot rename a role assigned to a protected account.');
+            }
+            if ($isManager && $isPrivilegedRoleName($newRoleName)) {
+                throw new RuntimeException('Managers cannot rename a role to a privileged system role.');
             }
             if ($isManager) {
                 $verifyManagerRolePin('Manager Role Rename');
@@ -1122,8 +1143,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($roleName === 'Staff' && $id === 0) {
                 throw new RuntimeException('The Staff role is retired and cannot be assigned to new accounts.');
             }
-            if ($isManager && $roleName === 'Admin') {
-                throw new RuntimeException('Managers cannot assign the protected Admin role.');
+            if ($isManager && $isPrivilegedRoleName((string)$roleName)) {
+                throw new RuntimeException('Managers may only assign ordinary employee roles.');
             }
 
             $existing = null;
@@ -1132,6 +1153,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $q->execute([$id]);
                 $existing = $q->fetch(PDO::FETCH_ASSOC);
                 if (!$existing) throw new RuntimeException('User account not found.');
+                if ($isManager && ($isPrivilegedRoleName((string)$existing['role_name']) || !empty($existing['account_type']))) {
+                    throw new RuntimeException('Managers cannot modify privileged or protected accounts.');
+                }
                 if ($existing['role_name'] === 'Admin' && !$isItSuperAdmin) {
                     throw new RuntimeException('Only the designated IT Super Admin may modify a protected Admin account.');
                 }
@@ -1153,10 +1177,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if (!empty($existing['account_type'])) {
                 throw new RuntimeException('Protected administrator accounts cannot be changed through standard user editing.');
             }
-            if ($existing && $isManager && (in_array($existing['role_name'], ['Admin', 'Manager', 'IT Super Admin'], true) || $id === (int)$authUser['id'])) {
+            if ($existing && $isManager && ($isPrivilegedRoleName((string)$existing['role_name']) || !empty($existing['account_type']) || $id === (int)$authUser['id'])) {
                 throw new RuntimeException('Managers cannot edit protected Admin accounts or their own account here.');
             }
-            if ($isManager && in_array($roleName, ['Admin', 'Manager', 'IT Super Admin'], true)) {
+            if ($isManager && $isPrivilegedRoleName((string)$roleName)) {
                 throw new RuntimeException('Managers may only assign eligible lower-level roles.');
             }
             if ($existing && (int)$existing['role_id'] !== $roleId) {
@@ -1232,6 +1256,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 exit;
             }
         } elseif ($action === 'toggle_status') {
+            if ($isManager) throw new RuntimeException('Managers cannot activate or deactivate user accounts.');
             $verifyAdminMutation();
 
             $id = (int)($_POST['id'] ?? 0);
@@ -1337,6 +1362,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             $messages[] = "User account '{$targetUser['username']}' has been unlocked successfully. Failed login attempts reset to 0.";
         } elseif ($action === 'delete_user') {
+            if ($isManager) throw new RuntimeException('Managers cannot delete user accounts.');
             if ((string)($_POST['confirm_delete'] ?? '') !== (string)($_POST['id'] ?? '') || (int)($_POST['id'] ?? 0) <= 0) {
                 throw new RuntimeException('Confirm the selected user account before deleting it.');
             }
@@ -1509,8 +1535,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 }
 
 $roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+$managerVisibleRoles = $isManager ? array_values(array_filter($roles, static function (array $role) use ($isPrivilegedRoleName, $roleHasProtectedAccount, $pdo): bool {
+    return !$isPrivilegedRoleName((string)$role['name'])
+        && !$roleHasProtectedAccount($pdo, (int)$role['id']);
+})) : $roles;
 $postedRoleId = in_array($action, ['rename_role', 'save_permissions'], true) ? (int)($_POST['role_id'] ?? 0) : 0;
 $selectedRoleId = $postedRoleId > 0 ? $postedRoleId : (int)($_GET['role'] ?? ($roles[0]['id'] ?? 0));
+if ($isManager && !in_array($selectedRoleId, array_map(static fn(array $role): int => (int)$role['id'], $managerVisibleRoles), true)) {
+    $selectedRoleId = (int)($managerVisibleRoles[0]['id'] ?? 0);
+}
 $roleStmt = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleStmt->execute([$selectedRoleId]); $selectedRoleName = $roleStmt->fetchColumn() ?: '';
 if ($selectedRoleName === 'Staff') {
     foreach ($roles as $role) {
@@ -1704,6 +1737,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     <link rel="stylesheet" href="css/profile.css?v=<?= filemtime(__DIR__ . '/css/profile.css') ?>">
     <style>
         .settings-section { background: #fff; border: 1px solid #eaedf3; border-radius: 14px; padding: 24px 28px; margin: 0 0 20px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03); }
+        #editUserModal .modal-dialog { width: min(560px, calc(100vw - 32px)); padding: 0; max-height: min(88vh, 720px); }
+        #editUserModal .modal-header { padding: 16px 20px; }
+        #editUserModal .modal-body { padding: 18px 20px; }
+        #editUserModal .form-grid { gap: 14px 16px; }
+        #editUserModal .modal-footer { padding: 13px 20px; }
+        #backupDetailsModal .modal-dialog { width: min(620px, calc(100vw - 32px)); padding: 0; max-height: min(88vh, 720px); }
+        #backupDetailsModal .modal-header { padding: 16px 20px; }
+        #backupDetailsModal .modal-body { padding: 16px 20px; }
+        #backupDetailsModal .modal-footer { padding: 12px 20px; }
+        #backupDetailsModal .backup-details-meta { gap: 10px 14px !important; margin-bottom: 12px !important; }
+        #backupDetailsModal .backup-details-meta > div { min-width: 0; overflow-wrap: anywhere; }
+        @media (max-width: 480px) {
+            #backupDetailsModal .backup-details-meta { grid-template-columns: minmax(0, 1fr) !important; }
+        }
         .settings-section h2, .settings-tab-title { margin: 0 0 6px; color: #1e293b; font-size: 21px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; letter-spacing: -0.01em; }
         .settings-form { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
         .settings-form label { display: flex; flex-direction: column; gap: 6px; color: #64748b; font-size: 13px; font-weight: 500; }
@@ -2077,7 +2124,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <?php foreach ($users as $u):
                             $roleClass = 'role-' . strtolower((string)$u['role_name']);
                             $isTargetAdmin = ($u['role_name'] === 'Admin');
-                            $isTargetProtected = !empty($u['account_type']) || $u['role_name'] === 'IT Super Admin';
+                            $isTargetPrivilegedRole = $isPrivilegedRoleName((string)$u['role_name']);
+                            $isTargetProtected = !empty($u['account_type']) || $isTargetPrivilegedRole;
                             $canResetTarget = $u['role_name'] !== 'IT Super Admin'
                                 && auth_user_can($pdo, 'User Accounts', 'reset_password')
                                 && (!$isManager || (!$isTargetAdmin
@@ -2086,11 +2134,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                             $canManageTarget = auth_user_can($pdo, 'User Accounts', 'edit')
                                 && !$isTargetProtected
                                 && $u['role_name'] !== 'Admin'
-                                && (!$isManager || (!in_array($u['role_name'], ['Admin', 'Manager', 'IT Super Admin'], true) && (int)$u['id'] !== (int)$authUser['id']));
-                            $canDeactivateTarget = auth_user_can($pdo, 'User Accounts', 'deactivate')
+                                && (!$isManager || (int)$u['id'] !== (int)$authUser['id']);
+                            $canDeactivateTarget = !$isManager && auth_user_can($pdo, 'User Accounts', 'deactivate')
                                 && !$isTargetProtected
                                 && !($isTargetAdmin && $u['status'] === 'Active');
-                            $canDeleteTarget = auth_user_can($pdo, 'User Accounts', 'delete')
+                            $canDeleteTarget = !$isManager && auth_user_can($pdo, 'User Accounts', 'delete')
                                 && !$isTargetProtected
                                 && !$isTargetAdmin;
                             $isLocked = auth_is_user_locked_out($u['locked_until'] ?? null);
@@ -2226,7 +2274,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <p>Manage module access and actions for each assigned role.</p>
                     </div>
                     <div class="role-access-pills" role="tablist" aria-label="Select a role">
-                        <?php foreach ($roles as $role): ?>
+                        <?php foreach ($managerVisibleRoles as $role): ?>
                             <?php if ($role['name'] === 'Staff') continue; ?>
                             <?php $roleIsRenamable = !in_array($role['name'], ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true); ?>
                             <button type="button" class="role-access-pill" role="tab"
@@ -2641,7 +2689,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                     <div class="form-field">
                         <label for="addRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="addRoleId" required>
-                            <?php foreach ($roles as $role): ?>
+                            <?php foreach ($managerVisibleRoles as $role): ?>
                                 <?php if (!in_array($role['name'], ['Staff', 'Admin', 'IT Super Admin'], true) && (!$isManager || $role['name'] !== 'Manager')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
@@ -2713,7 +2761,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                     <div class="form-field">
                         <label for="editRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="editRoleId" required>
-                            <?php foreach ($roles as $role): ?>
+                            <?php foreach ($managerVisibleRoles as $role): ?>
                                 <?php if (!in_array($role['name'], ['Staff', 'Admin', 'IT Super Admin'], true) && (!$isManager || $role['name'] !== 'Manager')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
@@ -3065,7 +3113,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 <div id="detailsFileName" style="font-family: monospace; font-size: 12.5px; color: #0f172a; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; word-break: break-all;"></div>
             </div>
 
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; margin-bottom: 16px;">
+            <div class="backup-details-meta" style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; margin-bottom: 16px;">
                 <div><strong>Backup Type:</strong> <span id="detailsType"></span></div>
                 <div><strong>File Size:</strong> <span id="detailsSize"></span></div>
                 <div><strong>Created Date &amp; Time:</strong> <span id="detailsDate"></span></div>
