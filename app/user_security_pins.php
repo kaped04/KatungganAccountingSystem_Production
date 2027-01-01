@@ -73,21 +73,14 @@ function user_security_verify_pin(
             $failure = 'PIN verification is temporarily locked.';
         } elseif (!$allowForcedChange && !empty($row['must_change'])) {
             $failure = 'The initial Security PIN must be changed before protected actions are allowed.';
-        } elseif (($allowForcedChange && !auth_security_pin_is_valid($pin) && !auth_legacy_security_pin_is_valid($pin, 'manager'))
-            || (!$allowForcedChange && !auth_security_pin_is_valid($pin))) {
-            if (auth_legacy_security_pin_is_valid($pin, 'manager') && password_verify($pin, (string)$row['pin_hash'])) {
-                $pdo->prepare('UPDATE app_user_security_pins SET must_change = 1 WHERE user_id = ?')->execute([(int)$actor['id']]);
-                user_security_pin_audit($pdo, $actor, 'Legacy Personal Security PIN Change Required', (int)$actor['id'], 'Required');
-                $failure = 'Your existing Security PIN must be changed to exactly 4 digits before this action.';
-            } else {
-                $attempts = (int)$row['failed_attempts'] + 1;
-                $lockedUntil = $attempts >= 5 ? date('Y-m-d H:i:s', time() + 900) : null;
-                $pdo->prepare('UPDATE app_user_security_pins SET failed_attempts = ?, locked_until = ? WHERE user_id = ?')
-                    ->execute([$attempts, $lockedUntil, (int)$actor['id']]);
-                $failure = $lockedUntil === null
-                    ? ($allowForcedChange ? 'Enter your current Security PIN to continue.' : 'Enter exactly 4 digits for your Security PIN.')
-                    : 'Too many incorrect Security PIN attempts. Verification is locked for 15 minutes.';
-            }
+        } elseif (!auth_security_pin_is_valid($pin)) {
+            $attempts = (int)$row['failed_attempts'] + 1;
+            $lockedUntil = $attempts >= 5 ? date('Y-m-d H:i:s', time() + 900) : null;
+            $pdo->prepare('UPDATE app_user_security_pins SET failed_attempts = ?, locked_until = ? WHERE user_id = ?')
+                ->execute([$attempts, $lockedUntil, (int)$actor['id']]);
+            $failure = $lockedUntil === null
+                ? ($allowForcedChange ? 'Enter your current 4-digit Security PIN to continue.' : 'Enter exactly 4 digits for your Security PIN.')
+                : 'Too many incorrect Security PIN attempts. Verification is locked for 15 minutes.';
         } elseif ($pin !== '' && password_verify($pin, (string)$row['pin_hash'])) {
             $pdo->prepare("
                 UPDATE app_user_security_pins
@@ -127,7 +120,7 @@ function user_security_verify_pin(
     return $verified;
 }
 
-/** Verify the shared Admin PIN with persistent throttling and legacy-PIN transition enforcement. */
+/** Verify the shared Admin PIN with persistent throttling. */
 function user_security_verify_admin_pin(PDO $pdo, array $actor, string $pin, string $auditAction): bool
 {
     $userId = (int)($actor['id'] ?? 0);
@@ -158,12 +151,6 @@ function user_security_verify_admin_pin(PDO $pdo, array $actor, string $pin, str
             user_security_pin_audit($pdo, $actor, $auditAction, $userId, 'Success', 'app_security_settings');
             $pdo->commit();
             return true;
-        }
-        if (auth_legacy_security_pin_is_valid($pin, 'admin') && password_verify($pin, $hash)) {
-            $pdo->prepare("INSERT INTO app_security_settings (setting_key, setting_value) VALUES ('admin_pin_must_change', '1') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
-            user_security_pin_audit($pdo, $actor, 'Legacy Admin Security PIN Change Required', $userId, 'Required', 'app_security_settings');
-            $pdo->commit();
-            throw new RuntimeException('The Admin Security PIN must be changed to exactly 4 digits before protected actions are allowed.');
         }
         auth_login_rate_record_failure($pdo, 'username', $rate, 5, 900);
         user_security_pin_audit($pdo, $actor, $auditAction, $userId, 'Failed', 'app_security_settings');

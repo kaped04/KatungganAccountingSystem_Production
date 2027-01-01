@@ -587,14 +587,14 @@ function settings_admin_pin_change(PDO $pdo, array $user, string $action, bool $
                 throw new DomainException('Too many attempts. Please try again later.');
             }
             $current = (string)($_POST['current_pin'] ?? '');
-            $currentShapeValid = auth_security_pin_is_valid($current) || auth_legacy_security_pin_is_valid($current, 'admin');
+            $currentShapeValid = auth_security_pin_is_valid($current);
             if ($hash !== '' && (!$currentShapeValid || !password_verify($current, $hash))) {
                 auth_login_rate_record_failure($pdo, 'username', $rate, 5, 900);
                 settings_audit_general_settings($pdo, $user, 'Admin PIN verification failed');
                 $pdo->commit();
                 return ['error'=>$currentShapeValid
                     ? 'Incorrect Admin Security PIN. Please try again.'
-                    : 'Enter exactly 4 digits, or the complete 8-digit legacy PIN.'];
+                    : 'Enter exactly 4 digits for the current Admin Security PIN.'];
             }
             $pdo->prepare("DELETE FROM app_login_rate_limits WHERE scope='username' AND identifier_hash=?")
                 ->execute([$rate['hash']]);
@@ -649,8 +649,8 @@ $verifyAdminMutation = static function () use ($requiresAccountPin, $verifyPin, 
 $verifyManagerRolePin = static function (string $purpose) use ($pdo, $authUser, $isManager): void {
     if (!$isManager) throw new RuntimeException('Only a Manager may use this PIN verification path.');
     $pin = (string)($_POST['manager_security_pin'] ?? '');
-    if (!auth_security_pin_is_valid($pin) && !auth_legacy_security_pin_is_valid($pin, 'manager')) {
-        throw new RuntimeException('Enter your registered 4-digit PIN or complete legacy PIN. Legacy PINs must be migrated before this action.');
+    if (!auth_security_pin_is_valid($pin)) {
+        throw new RuntimeException('Enter your registered 4-digit Security PIN.');
     }
     user_security_verify_pin($pdo, $authUser, $pin, $purpose);
 };
@@ -2037,11 +2037,23 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         #backupDetailsModal .modal-footer { padding: 12px 20px; }
         #backupDetailsModal .backup-details-meta { gap: 10px 14px !important; margin-bottom: 12px !important; }
         #backupDetailsModal .backup-details-meta > div { min-width: 0; overflow-wrap: anywhere; }
-        #resetPasswordModal .modal-dialog { width: min(560px, calc(100vw - 32px)); max-width: 560px; padding: 0; max-height: min(88vh, 760px); overflow-y: auto; }
-        #resetPasswordModal .modal-header { padding: 18px 22px; }
-        #resetPasswordModal .modal-body { padding: 20px 22px; }
-        #resetPasswordModal .modal-footer { padding: 14px 22px; }
-        #resetPasswordPinModal .modal-dialog { max-width: 430px; }
+        #resetPasswordModal .modal-dialog { width: min(480px, calc(100vw - 32px)); max-width: 480px; padding: 0; max-height: min(88vh, 760px); overflow-y: auto; }
+        #resetPasswordModal .modal-header { padding: 16px 20px; }
+        #resetPasswordModal .modal-body { display: grid; gap: 12px; padding: 16px 20px; }
+        #resetPasswordModal .modal-body .form-field { margin: 0 !important; }
+        #resetPasswordModal .modal-footer { gap: 8px; padding: 12px 20px 16px; }
+        #resetPasswordPinModal .modal-dialog { width: min(380px, calc(100vw - 32px)); max-width: 380px; padding: 0; overflow-y: visible; }
+        #resetPasswordPinModal .modal-header { padding: 16px 18px 12px; }
+        #resetPasswordPinModal .modal-header h2 { margin-bottom: 4px; }
+        #resetPasswordPinModal .modal-header p { font-size: 13px; line-height: 1.45; }
+        #resetPasswordPinModal .modal-body { padding: 14px 18px 16px; }
+        #resetPasswordPinModal .security-pin-digit-group { margin: 8px 0 6px; }
+        #resetPasswordPinModal .security-pin-digit-group .pin-digit { height: 40px; min-height: 40px; }
+        #resetPasswordPinModal .security-pin-toggle { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 30px; min-height: 30px; margin: 0 0 0 auto; padding: 5px; border: 0; background: transparent; color: #64748b; }
+        #resetPasswordPinModal .security-pin-toggle:hover { background: #f1f5f9; color: #08306B; }
+        #resetPasswordPinModal .security-pin-toggle svg { display: block; width: 18px; height: 18px; }
+        #resetPasswordPinModal .security-pin-toggle svg[hidden] { display: none; }
+        #resetPasswordPinModal .modal-footer { gap: 8px; padding: 12px 18px 16px; }
         @media (max-width: 480px) {
             #backupDetailsModal .backup-details-meta { grid-template-columns: minmax(0, 1fr) !important; }
         }
@@ -2156,11 +2168,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .pin-overlay.open { display: flex; }
         .pin-dialog { background: #fff; border-radius: 14px; padding: 24px; width: min(100%, 420px); box-shadow: 0 25px 60px rgba(0,0,0,0.25); border: 1px solid #eaedf3; }
         .pin-verification-dialog { width: min(100%, 500px); box-sizing: border-box; text-align: center; }
-        :is(.pin-verification-dialog, .admin-pin-change) .pin-digit-row { display: flex; justify-content: center; gap: clamp(3px, 1vw, 8px); margin: 14px auto 0; }
-        :is(.pin-verification-dialog, .admin-pin-change) .pin-digit { flex: 0 1 30px; width: clamp(18px, 5.5vw, 30px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
-        .admin-pin-change .pin-digit-row[data-pin-count="8"] { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); width: min(100%, 320px); gap: 8px; }
-        .admin-pin-change .pin-digit-row[data-pin-count="8"] .pin-digit { width: 100%; box-sizing: border-box; flex: none; }
-        :is(.pin-verification-dialog, .admin-pin-change) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
+        :is(.pin-verification-dialog, .admin-pin-change, .security-pin-digit-group) .pin-digit-row { display: flex; justify-content: center; gap: clamp(5px, 1vw, 8px); margin: 12px auto; }
+        :is(.pin-verification-dialog, .admin-pin-change, .security-pin-digit-group) .pin-digit { flex: 0 1 38px; width: clamp(34px, 8vw, 42px); min-width: 0; height: 44px; min-height: 44px; padding: 0; border: 1.5px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f172a; font-size: 20px; font-weight: 700; letter-spacing: 0; text-align: center; }
+        :is(.pin-verification-dialog, .admin-pin-change, .security-pin-digit-group) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
+        .security-pin-digit-group { display: flex; justify-content: center; gap: 8px; margin: 12px 0; }
+        .security-pin-label { display: block; color: #334155; font-size: 13px; font-weight: 600; }
+        .security-pin-toggle { display: block; margin: 0 auto 10px; }
         .pin-verification-dialog .pin-dialog-actions { justify-content: center; }
         .pin-dialog h2 { margin: 0 0 6px; color: #1e293b; font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
         .pin-dialog p { color: #64748b; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
@@ -2169,6 +2182,15 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .general-settings-confirm-overlay { position: fixed; inset: 0; z-index: 1400; display: none; align-items: center; justify-content: center; padding: 18px; background: rgba(15, 23, 42, .48); }
         .general-settings-confirm-overlay.open { display: flex; }
         .general-settings-confirm-dialog { width: min(100%, 540px); max-height: min(90vh, 720px); overflow-y: auto; padding: 24px; border: 1px solid #dbe3ef; border-radius: 14px; background: #fff; box-shadow: 0 24px 64px rgba(15, 23, 42, .24); }
+        #confirmAddUserModal .confirm-user-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+        #confirmAddUserModal .confirm-user-modal-title { display: flex; min-width: 0; align-items: center; gap: 10px; }
+        #confirmAddUserModal .confirm-user-modal-title h2 { margin: 0; }
+        #confirmAddUserModal .confirm-user-back, #confirmAddUserModal .confirm-user-close { display: inline-flex; flex: 0 0 36px; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid #e2e8f0; border-radius: 9px; background: #fff; color: #08306B; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+        #confirmAddUserModal .confirm-user-back:hover, #confirmAddUserModal .confirm-user-close:hover { border-color: #cbd5e1; background: #f8fafc; }
+        #confirmAddUserModal .confirm-user-back svg { width: 18px; height: 18px; }
+        #confirmAddUserModal .confirm-user-close { color: #64748b; font-size: 22px; line-height: 1; }
+        #confirmAddUserModal #confirmAddUserDescription { margin: 0 0 14px; }
+        #confirmAddUserModal .general-settings-confirm-actions { margin-top: 14px; }
         .general-settings-confirm-dialog h2 { margin: 0 0 6px; color: #08306B; font-size: 20px; }
         .general-settings-confirm-dialog > p { margin: 0 0 16px; color: #64748b; font-size: 13px; line-height: 1.5; }
         .general-settings-change-list { display: grid; gap: 10px; max-height: 240px; overflow-y: auto; margin: 0 0 18px; }
@@ -2332,7 +2354,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                     <div id="manager-pin-section">
                                         <p class="settings-small"><?= $personalPinState === null
                                             ? 'Set your personal Security PIN. It must contain exactly 4 digits.'
-                                            : 'Your Security PIN must contain exactly 4 digits. If you have a legacy PIN, enter it once as the current PIN to migrate.' ?></p>
+                                            : 'Your Security PIN must contain exactly 4 digits.' ?></p>
                                         <button type="button" class="btn btn-primary" id="changeManagerPin" data-open-modal="managerPinChangeModal">Change Security PIN</button>
                                     </div>
                                 <?php endif; ?>
@@ -2734,14 +2756,17 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <h2 id="rolePermissionPinTitle">Verify Security PIN</h2>
                         <p id="rolePermissionPinDescription">Enter your personal Security PIN to edit permissions for this role.</p>
                         <div class="form-field" style="margin-top: 14px;">
-                            <label for="rolePermissionPinInput">Your Security PIN</label>
-                            <input type="password" id="rolePermissionPinInput" inputmode="numeric" pattern="<?= $isManager ? '(?:[0-9]{4}|[0-9]{6,12})' : '[0-9]{4}' ?>" minlength="4" maxlength="<?= $isManager ? '12' : '4' ?>" autocomplete="off" aria-describedby="rolePermissionPinError">
+                            <span class="security-pin-label" id="rolePermissionPinLabel">Security PIN</span>
+                            <div class="pin-digit-row security-pin-digit-group" id="rolePermissionPinDigits" role="group" aria-labelledby="rolePermissionPinLabel">
+                                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+                            </div>
+                            <input type="hidden" id="rolePermissionPinInput" value="">
+                            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="rolePermissionPinDigits" aria-pressed="false">Show</button>
                             <div id="rolePermissionPinError" class="validation-note" role="alert" hidden></div>
                         </div>
                         <div class="general-settings-confirm-actions">
                             <button type="button" class="btn btn-secondary" id="rolePermissionPinCancel">Cancel</button>
-                            <?php if ($isManager): ?><button type="button" class="btn btn-secondary" id="rolePermissionPinChangeLegacy">Change Legacy PIN</button><?php endif; ?>
-                            <button type="button" class="btn btn-primary" id="rolePermissionPinVerify">Verify and Continue</button>
+                            <button type="button" class="btn btn-primary" id="rolePermissionPinVerify" disabled>Verify and Continue</button>
                         </div>
                     </div>
                 </div>
@@ -3085,11 +3110,18 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 <?php if (auth_user_can($pdo, 'User Accounts', 'add')): ?>
 <div class="general-settings-confirm-overlay" id="confirmAddUserModal" role="dialog" aria-modal="true" aria-labelledby="confirmAddUserTitle" aria-describedby="confirmAddUserDescription">
     <div class="general-settings-confirm-dialog">
-        <h2 id="confirmAddUserTitle">Confirm New User Account</h2>
+        <div class="confirm-user-modal-header">
+            <div class="confirm-user-modal-title">
+                <button type="button" class="confirm-user-back" id="cancelAddUserConfirmationBtn" aria-label="Back to Edit Details" title="Back to Edit Details">
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+                </button>
+                <h2 id="confirmAddUserTitle">Confirm New User Account</h2>
+            </div>
+            <button type="button" class="confirm-user-close" id="closeAddUserConfirmationBtn" aria-label="Close dialog" title="Close">&times;</button>
+        </div>
         <p id="confirmAddUserDescription">Review these details before creating the account. The temporary password will not be shown.</p>
         <div class="general-settings-change-list" id="confirmAddUserDetails"></div>
         <div class="general-settings-confirm-actions">
-            <button type="button" class="btn btn-secondary" id="cancelAddUserConfirmationBtn">Back to Details</button>
             <button type="button" class="btn btn-primary" id="confirmAddUserCreationBtn">Confirm and Create User</button>
         </div>
     </div>
@@ -3161,15 +3193,17 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <h2 id="managerRolePinTitle">Verify Manager Security PIN</h2>
         <p id="managerRolePinDescription">Enter your personal 4-digit Security PIN to authorize this role or permission change.</p>
         <div class="form-field" style="margin-top: 14px;">
-            <label for="managerRolePinInput">Your Security PIN</label>
-            <input type="password" id="managerRolePinInput" inputmode="numeric" pattern="(?:[0-9]{4}|[0-9]{6,12})" minlength="4" maxlength="12" autocomplete="current-password" aria-describedby="managerRolePinError">
+            <span class="security-pin-label" id="managerRolePinLabel">Security PIN</span>
+            <div class="pin-digit-row security-pin-digit-group" id="managerRolePinDigits" role="group" aria-labelledby="managerRolePinLabel">
+                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+            </div>
+            <input type="hidden" id="managerRolePinInput" value="">
+            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="managerRolePinDigits" aria-pressed="false">Show</button>
             <div id="managerRolePinError" class="validation-note" role="alert" hidden></div>
-            <small class="muted-text">An existing 8-digit PIN must be changed to 4 digits before this action can continue.</small>
         </div>
         <div class="general-settings-confirm-actions">
             <button type="button" class="btn btn-secondary" id="managerRolePinCancel">Cancel</button>
-            <button type="button" class="btn btn-secondary" id="managerRolePinChangeLegacy">Change Legacy PIN</button>
-            <button type="button" class="btn btn-primary" id="managerRolePinAuthorize">Verify and Continue</button>
+            <button type="button" class="btn btn-primary" id="managerRolePinAuthorize" disabled>Verify and Continue</button>
         </div>
     </div>
 </div>
@@ -3179,22 +3213,25 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 <div class="modal" id="resetPasswordPinModal" role="dialog" aria-modal="true" aria-labelledby="resetPasswordPinTitle">
     <div class="modal-dialog" style="width: min(430px, calc(100vw - 32px));">
         <div class="modal-header">
-            <div><h2 id="resetPasswordPinTitle">Confirm Security PIN</h2><p>Enter your 4-digit PIN. Entering a valid legacy 8-digit PIN starts migration and will not authorize the reset.</p></div>
+            <div><h2 id="resetPasswordPinTitle">Confirm Security PIN</h2><p>Enter your 4-digit Security PIN to authorize this action.</p></div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
         <div class="modal-body">
             <input type="hidden" id="resetPinTargetId" value="">
-            <label for="resetPasswordSecurityPin">Your Security PIN</label>
-            <div class="password-field-wrapper">
-                <input type="password" id="resetPasswordSecurityPin" inputmode="numeric" pattern="<?= $isManager ? '(?:[0-9]{4}|[0-9]{6,12})' : '(?:[0-9]{4}|[0-9]{8})' ?>" minlength="4" maxlength="<?= $isManager ? '12' : '8' ?>" autocomplete="current-password" aria-describedby="resetPasswordPinError" required>
-                <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><span class="password-toggle-label">Show</span></button>
+            <span class="security-pin-label" id="resetPasswordPinLabel">Security PIN</span>
+            <div class="pin-digit-row security-pin-digit-group" id="resetPasswordPinDigits" role="group" aria-labelledby="resetPasswordPinLabel">
+                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
             </div>
+            <input type="hidden" id="resetPasswordSecurityPin" value="">
+            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="resetPasswordPinDigits" aria-label="Show PIN" title="Show PIN" aria-pressed="false">
+                <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+            </button>
             <div id="resetPasswordPinError" class="validation-note" role="alert" hidden></div>
-            <?php if ($isManager || $canChangeAdminPin): ?><button type="button" class="btn btn-secondary btn-sm" id="resetPinChangeLegacy" style="margin-top: 12px;">Change Legacy PIN</button><?php endif; ?>
         </div>
         <div class="modal-footer">
             <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-            <button type="button" class="btn btn-primary" id="verifyResetPasswordPin">Verify PIN</button>
+            <button type="button" class="btn btn-primary" id="verifyResetPasswordPin" disabled>Confirm</button>
         </div>
     </div>
 </div>
@@ -3204,7 +3241,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <div class="modal-header">
             <div>
                 <h2 id="resetPasswordTitle">Reset User Password</h2>
-                <p id="resetPasswordSubtitle">Set a temporary password for this account. The user must change it at next login.</p>
+                <p id="resetPasswordSubtitle">Enter a new temporary password for this account.</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
@@ -3217,30 +3254,21 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <input type="hidden" name="reset_pin_grant" id="resetPasswordPinGrant" value="">
 
             <div class="modal-body">
-                <div class="form-field full-width" style="margin-bottom: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px;">
-                    <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b;">Selected User Account</div>
-                    <div id="resetUsernameDisplay" style="font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px;">—</div>
-                </div>
-
-                <div class="form-field full-width" style="margin-top: 14px;">
+                <div class="form-field full-width">
                     <label for="resetTemporaryPassword">New Temporary Password <span style="color: var(--danger);">*</span></label>
                     <div class="password-field-wrapper">
-                        <input type="password" name="temporary_password" id="resetTemporaryPassword" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="At least <?= AUTH_PASSWORD_MIN_LENGTH ?> characters" disabled>
-                        <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password"><span class="password-toggle-label">Show</span></button>
+                        <input type="password" name="temporary_password" id="resetTemporaryPassword" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" disabled>
+                        <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password"><svg class="eye-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-hide" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18M10.6 6.2A10.8 10.8 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 6 10 6c1.5 0 2.9-.3 4.1-.8"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg></button>
                     </div>
                 </div>
 
-                <div class="form-field full-width" style="margin-top: 14px;">
+                <div class="form-field full-width">
                     <label for="resetTemporaryPasswordConfirm">Confirm Temporary Password <span style="color: var(--danger);">*</span></label>
                     <div class="password-field-wrapper">
-                        <input type="password" name="temporary_password_confirm" id="resetTemporaryPasswordConfirm" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="Re-enter temporary password" disabled>
-                        <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password"><span class="password-toggle-label">Show</span></button>
+                        <input type="password" name="temporary_password_confirm" id="resetTemporaryPasswordConfirm" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" disabled>
+                        <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password"><svg class="eye-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-hide" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18M10.6 6.2A10.8 10.8 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 6 10 6c1.5 0 2.9-.3 4.1-.8"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg></button>
                     </div>
                 </div>
-
-                <p style="font-size: 12px; color: #64748b; margin-top: 12px; line-height: 1.45;">
-                    All active sessions for this account will be invalidated immediately.
-                </p>
             </div>
 
             <div class="modal-footer">
@@ -3265,8 +3293,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             </div>
             <div class="modal-body">
                 <div class="settings-notice settings-error" role="alert" hidden></div>
-                <label>Current Admin Security PIN<?= $pinExists ? ' (4 digits, or exactly 8 digits for a legacy PIN)' : ' (not needed for first-time setup)' ?>
-                    <input type="password" name="current_pin" inputmode="numeric" pattern="(?:[0-9]{4}|[0-9]{8})" minlength="4" maxlength="8" <?= $pinExists ? 'required' : '' ?> autocomplete="off">
+                <label>Current Admin Security PIN<?= $pinExists ? ' (4 digits)' : ' (not needed for first-time setup)' ?>
+                    <input type="password" name="current_pin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" <?= $pinExists ? 'required' : '' ?> autocomplete="off">
                 </label>
                 <label>New 4-Digit Security PIN
                     <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="new-password">
@@ -3306,9 +3334,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             </div>
             <div class="modal-body">
                 <?php if ($personalPinState !== null): ?>
-                <label>Current Security PIN <span class="pin-label-help">(4 digits, or your existing legacy PIN)</span>
+                <label>Current Security PIN <span class="pin-label-help">(4 digits)</span>
                     <div class="password-field-wrapper">
-                        <input type="password" name="current_pin" inputmode="numeric" pattern="(?:[0-9]{4}|[0-9]{6,12})" minlength="4" maxlength="12" required autocomplete="current-password" placeholder="Enter your current PIN" title="Enter a 4-digit PIN or a complete legacy PIN containing 6 to 12 digits.">
+                        <input type="password" name="current_pin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="current-password" placeholder="Enter your current PIN" title="Enter your 4-digit Security PIN.">
                         <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-hide" style="display:none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 3 18 18M10.6 6.2A10.8 10.8 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.7M6.2 6.2C3.5 8 2 12 2 12s3.6 6 10 6c1.5 0 2.9-.3 4.1-.8"></path><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"></path></svg></button>
                     </div>
                 </label>
@@ -3367,10 +3395,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 </div>
                 <input id="verification-pin" type="hidden" value="">
             </label>
-            <?php if ($canChangeAdminPin): ?><p class="muted-text" style="margin: 6px 0 0; font-size: 12px;">If you still have an 8-digit PIN, change it to 4 digits before continuing.</p><?php endif; ?>
             <div class="pin-dialog-actions">
                 <button type="button" class="btn btn-secondary" id="pin-cancel">Cancel</button>
-                <?php if ($canChangeAdminPin): ?><button type="button" class="btn btn-secondary" id="beginAdminLegacyPinChange">Change Legacy PIN</button><?php endif; ?>
                 <button type="button" class="btn btn-primary" id="pin-verify">Confirm &amp; Authorize</button>
             </div>
         <?php endif; ?>
@@ -3503,11 +3529,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 <?php if ($isManager): ?>
                     <div class="form-field full-width" style="margin-bottom: 14px;">
                         <label for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
-                        <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="(?:[0-9]{4}|[0-9]{6,12})" minlength="4" maxlength="12" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
+                        <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
                         <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
                             <small class="settings-notice settings-error validation-note">Set your provisioned one-time PIN to a personal PIN before restoring backups.</small>
                         <?php endif; ?>
-                        <button type="button" class="btn btn-secondary btn-sm js-open-manager-pin-change" style="margin-top: 8px;">Change Legacy PIN</button>
                     </div>
                 <?php endif; ?>
 
@@ -3594,9 +3619,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         inputs.forEach((input, index) => {
             input.addEventListener('focus', () => input.select());
             input.addEventListener('input', () => {
-                input.value = input.value.replace(/[^0-9]/g, '').slice(-1);
+                const digits = input.value.replace(/[^0-9]/g, '');
+                if (digits.length > 1) {
+                    digits.slice(0, inputs.length - index).split('').forEach((digit, offset) => {
+                        inputs[index + offset].value = digit;
+                    });
+                } else {
+                    input.value = digits;
+                }
                 sync();
-                if (input.value) inputs[index + 1]?.focus();
+                if (input.value) inputs[index + Math.max(1, digits.length)]?.focus();
             });
             input.addEventListener('paste', event => {
                 event.preventDefault();
@@ -3622,9 +3654,60 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             });
         });
     }
+    function createSecurityPinWidget(rowId, hiddenId, confirmButtonId) {
+        const row = document.getElementById(rowId);
+        const hidden = document.getElementById(hiddenId);
+        const inputs = Array.from(row?.querySelectorAll('.pin-digit') || []);
+        const confirmButton = document.getElementById(confirmButtonId);
+        const toggle = document.querySelector(`[data-pin-toggle="${rowId}"]`);
+        const showEye = toggle?.querySelector('[data-pin-eye="show"]');
+        const hideEye = toggle?.querySelector('[data-pin-eye="hide"]');
+        const sync = () => {
+            const pin = inputs.map(input => input.value).join('');
+            if (hidden) hidden.value = pin;
+            if (confirmButton) confirmButton.disabled = !/^[0-9]{4}$/.test(pin);
+        };
+        bindDigits(inputs, sync, () => confirmButton?.click());
+        toggle?.addEventListener('click', () => {
+            const reveal = inputs[0]?.type === 'password';
+            inputs.forEach(input => { input.type = reveal ? 'text' : 'password'; });
+            const label = reveal ? 'Hide' : 'Show';
+            if (showEye && hideEye) {
+                showEye.hidden = reveal;
+                hideEye.hidden = !reveal;
+            } else {
+                toggle.textContent = label;
+            }
+            toggle.setAttribute('aria-label', `${label} PIN`);
+            toggle.setAttribute('title', `${label} PIN`);
+            toggle.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+        });
+        sync();
+        return {
+            get value() { return hidden?.value || ''; },
+            clear() {
+                inputs.forEach(input => { input.value = ''; input.type = 'password'; });
+                if (hidden) hidden.value = '';
+                if (toggle) {
+                    if (showEye && hideEye) {
+                        showEye.hidden = false;
+                        hideEye.hidden = true;
+                    } else {
+                        toggle.textContent = 'Show';
+                    }
+                    toggle.setAttribute('aria-label', 'Show PIN');
+                    toggle.setAttribute('title', 'Show PIN');
+                    toggle.setAttribute('aria-pressed', 'false');
+                }
+                sync();
+            },
+            focus() { (inputs.find(input => !input.value) || inputs[0])?.focus(); }
+        };
+    }
+    window.KCRPinWidgetFactory = createSecurityPinWidget;
     bindDigits(pinDigitInputs, syncAdminPinEntry, () => document.getElementById('pin-verify')?.click());
 
-    // Keep the existing field names and PIN lengths, including variable-length personal PINs.
+    // Preserve the existing field names while presenting each Security PIN as four digits.
     document.querySelectorAll('.admin-pin-change input[type=password]').forEach(field => {
         const row = document.createElement('span');
         row.className = 'pin-digit-row';
@@ -3672,7 +3755,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         const closeAddUserConfirmation = () => {
             confirmAddUserModal.classList.remove('open');
             confirmUserCreationInput.value = '0';
-            addUserForm.querySelector('[type="submit"]')?.focus();
+            document.getElementById('addFullName')?.focus();
         };
 
         addUserForm.addEventListener('submit', (event) => {
@@ -3704,6 +3787,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         });
 
         cancelAddUserConfirmationBtn?.addEventListener('click', closeAddUserConfirmation);
+        document.getElementById('closeAddUserConfirmationBtn')?.addEventListener('click', closeAddUserConfirmation);
         confirmAddUserModal.addEventListener('click', (event) => {
             if (event.target === confirmAddUserModal) closeAddUserConfirmation();
         });
@@ -3726,15 +3810,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     };
 
     const deleteModal = document.getElementById('deleteAccountModal');
-    const managerPinChangeModal = document.getElementById('managerPinChangeModal');
-    document.querySelectorAll('.js-open-manager-pin-change').forEach(button => {
-        button.addEventListener('click', () => {
-            const restoreModal = button.closest('.modal');
-            if (restoreModal) closeModal(restoreModal);
-            openModal(managerPinChangeModal);
-            (managerPinChangeModal?.querySelector('[name="current_pin"]') || managerPinChangeModal?.querySelector('[name="new_pin"]'))?.focus();
-        });
-    });
     let resetPasswordPinGrant = '';
     let resetPasswordGrantTarget = '';
     let resetPasswordPinGeneration = 0;
@@ -3820,7 +3895,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     });
 
     const managerPinModal = document.getElementById('managerRolePinModal');
-    const managerPinInput = document.getElementById('managerRolePinInput');
+    const managerPinWidget = createSecurityPinWidget('managerRolePinDigits', 'managerRolePinInput', 'managerRolePinAuthorize');
     const managerPinError = document.getElementById('managerRolePinError');
     let managerPinPendingForm = null;
     let managerPinSubmitting = false;
@@ -3828,17 +3903,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         const returnFocus = managerPinPendingForm?.querySelector('[type="submit"]');
         managerPinModal?.classList.remove('open');
         managerPinModal?.setAttribute('aria-hidden', 'true');
-        if (managerPinInput) managerPinInput.value = '';
+        managerPinWidget.clear();
         if (managerPinError) { managerPinError.hidden = true; managerPinError.textContent = ''; }
         managerPinPendingForm = null;
         managerPinSubmitting = false;
         returnFocus?.focus();
     };
-    document.getElementById('managerRolePinChangeLegacy')?.addEventListener('click', () => {
-        closeManagerPinModal();
-        openModal(managerPinChangeModal);
-        (managerPinChangeModal?.querySelector('[name="current_pin"]') || managerPinChangeModal?.querySelector('[name="new_pin"]'))?.focus();
-    });
     document.querySelectorAll('.js-manager-pin-confirm').forEach(form => {
         form.addEventListener('submit', event => {
             if (event.defaultPrevented || form.dataset.managerPinVerified === 'true') return;
@@ -3848,11 +3918,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             event.preventDefault();
             managerPinPendingForm = form;
             const description = managerPinModal?.querySelector('#managerRolePinDescription');
-            if (description) description.textContent = `Enter your current Security PIN to authorize ${form.dataset.actionDesc || 'this role or permission change'}. A valid legacy PIN must be migrated to exactly 4 digits before this action can continue.`;
+            if (description) description.textContent = `Enter your current 4-digit Security PIN to authorize ${form.dataset.actionDesc || 'this role or permission change'}.`;
             if (managerPinModal) {
                 managerPinModal.classList.add('open');
                 managerPinModal.setAttribute('aria-hidden', 'false');
-                managerPinInput?.focus();
+                managerPinWidget.clear();
+                managerPinWidget.focus();
             }
         });
     });
@@ -3860,19 +3931,19 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     document.getElementById('managerRolePinAuthorize')?.addEventListener('click', () => {
         const form = managerPinPendingForm;
         if (!form || managerPinSubmitting) return;
-        const pin = managerPinInput?.value || '';
-        if (!/^(?:[0-9]{4}|[0-9]{6,12})$/.test(pin)) {
+        const pin = managerPinWidget.value;
+        if (!/^[0-9]{4}$/.test(pin)) {
             if (managerPinError) {
-                managerPinError.textContent = 'Enter your 4-digit PIN or your complete legacy PIN. A legacy PIN will require migration and will not authorize this action.';
+                managerPinError.textContent = 'Enter your 4-digit Security PIN.';
                 managerPinError.hidden = false;
             }
-            managerPinInput?.focus();
+            managerPinWidget.focus();
             return;
         }
         const hiddenPin = form.querySelector('[name="manager_security_pin"]');
         if (!hiddenPin) return;
         hiddenPin.value = pin;
-        if (managerPinInput) managerPinInput.value = '';
+        managerPinWidget.clear();
         form.dataset.managerPinVerified = 'true';
         managerPinSubmitting = true;
         managerPinModal?.classList.remove('open');
@@ -3886,15 +3957,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     managerPinModal?.addEventListener('click', event => {
         if (event.target === managerPinModal) closeManagerPinModal();
     });
-    managerPinInput?.addEventListener('keydown', event => {
-        if (event.key === 'Enter') {
-            event.preventDefault();
-            document.getElementById('managerRolePinAuthorize')?.click();
-        } else if (event.key === 'Escape') {
-            event.preventDefault();
-            closeManagerPinModal();
-        }
-    });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && managerPinModal?.classList.contains('open')) {
             event.preventDefault();
@@ -3906,9 +3968,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     const resetPasswordModal = document.getElementById('resetPasswordModal');
     const resetPasswordForm = document.getElementById('resetPasswordForm');
     const resetPasswordPinModal = document.getElementById('resetPasswordPinModal');
-    const resetPasswordPinInput = document.getElementById('resetPasswordSecurityPin');
     const resetPasswordPinError = document.getElementById('resetPasswordPinError');
     const resetPasswordPinVerifyButton = document.getElementById('verifyResetPasswordPin');
+    const resetPasswordPinWidget = createSecurityPinWidget('resetPasswordPinDigits', 'resetPasswordSecurityPin', 'verifyResetPasswordPin');
+    resetPasswordPinModal?.addEventListener('pin-close', () => resetPasswordPinWidget.clear());
     const resetTemporaryPassword = document.getElementById('resetTemporaryPassword');
     const resetTemporaryPasswordConfirm = document.getElementById('resetTemporaryPasswordConfirm');
     const setResetPasswordEntryEnabled = (enabled) => {
@@ -3939,16 +4002,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     document.querySelectorAll('.js-reset-pass').forEach((btn) => {
         btn.addEventListener('click', () => {
             const uid = btn.dataset.id;
-            const uname = btn.dataset.username || '';
             setResetPasswordEntryEnabled(false);
             resetPasswordPinGeneration++;
             revokeResetPasswordPinGrant();
             resetPasswordGrantTarget = String(uid || '');
             document.getElementById('resetUserId').value = uid;
             document.getElementById('resetPinTargetId').value = uid;
-            if (resetPasswordPinInput) resetPasswordPinInput.value = '';
+            resetPasswordPinWidget.clear();
             if (resetPasswordPinError) { resetPasswordPinError.textContent = ''; resetPasswordPinError.hidden = true; }
-            resetPasswordPinVerifyButton.disabled = false;
             if (resetTemporaryPassword) resetTemporaryPassword.value = '';
             if (resetTemporaryPasswordConfirm) {
                 resetTemporaryPasswordConfirm.value = '';
@@ -3961,16 +4022,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 if (button) {
                     button.setAttribute('aria-label', 'Show password');
                     button.setAttribute('title', 'Show password');
-                    const toggleText = button.querySelector('.password-toggle-label');
-                    if (toggleText) toggleText.textContent = 'Show';
+                    const eyeShow = button.querySelector('.eye-show');
+                    const eyeHide = button.querySelector('.eye-hide');
+                    if (eyeShow && eyeHide) { eyeShow.style.display = 'block'; eyeHide.style.display = 'none'; }
                 }
             });
-            const userDisplay = document.getElementById('resetUsernameDisplay');
-            if (userDisplay) userDisplay.textContent = uname;
-            document.getElementById('resetPasswordSubtitle').textContent = `Set a temporary password for '${uname}'. They must change it at next login.`;
             <?php if ($requiresAccountPin): ?>
             openModal(resetPasswordPinModal);
-            resetPasswordPinInput?.focus();
+            resetPasswordPinWidget.focus();
             <?php else: ?>
             setResetPasswordEntryEnabled(true);
             openModal(resetPasswordModal);
@@ -3981,11 +4040,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 
     resetPasswordPinVerifyButton?.addEventListener('click', async () => {
         const targetId = document.getElementById('resetPinTargetId')?.value || '';
-        const pin = resetPasswordPinInput?.value || '';
-        const validResetPin = <?= json_encode($isManager ? '^(?:[0-9]{4}|[0-9]{6,12})$' : '^(?:[0-9]{4}|[0-9]{8})$') ?>;
-        if (!(new RegExp(validResetPin)).test(pin)) {
-            if (resetPasswordPinError) { resetPasswordPinError.textContent = 'Enter your 4-digit PIN or complete legacy PIN. Legacy PINs must be migrated before this action.'; resetPasswordPinError.hidden = false; }
-            resetPasswordPinInput?.focus();
+        const pin = resetPasswordPinWidget.value;
+        if (!/^[0-9]{4}$/.test(pin)) {
+            if (resetPasswordPinError) { resetPasswordPinError.textContent = 'Enter your 4-digit Security PIN.'; resetPasswordPinError.hidden = false; }
+            resetPasswordPinWidget.focus();
             return;
         }
         resetPasswordPinVerifyButton.disabled = true;
@@ -4026,15 +4084,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 resetPasswordPinError.textContent = error.message || 'Unable to verify the Security PIN.';
                 resetPasswordPinError.hidden = false;
             }
-            resetPasswordPinInput?.focus();
+            resetPasswordPinWidget.focus();
         } finally {
-            if (resetPasswordPinInput) resetPasswordPinInput.value = '';
-            resetPasswordPinVerifyButton.disabled = false;
-            resetPasswordPinVerifyButton.textContent = 'Verify PIN';
+            resetPasswordPinWidget.clear();
+            resetPasswordPinVerifyButton.textContent = 'Confirm';
         }
-    });
-    resetPasswordPinInput?.addEventListener('keydown', event => {
-        if (event.key === 'Enter') { event.preventDefault(); resetPasswordPinVerifyButton?.click(); }
     });
 
     document.querySelectorAll('.js-delete-account').forEach(form => {
@@ -4113,13 +4167,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             notice.hidden = true;
             changeModal.querySelector('[name="current_pin"]')?.focus();
         });
-        document.getElementById('beginAdminLegacyPinChange')?.addEventListener('click', () => {
-            pendingForm = null;
-            resetAdminPinEntry();
-            overlay?.classList.remove('open');
-            overlay?.setAttribute('aria-hidden', 'true');
-            changePinButton.click();
-        });
         changeModal?.addEventListener('pin-close', () => {
             generation++;
             form?.reset();
@@ -4149,8 +4196,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             const currentPin = readPinRow(digitRows[0]);
             const newPin = readPinRow(digitRows[1]);
             const confirmPin = readPinRow(digitRows[2]);
-            if (pinExists && !/^(?:[0-9]{4}|[0-9]{8})$/.test(currentPin)) {
-                showError('Enter exactly 4 digits, or all 8 digits for the legacy PIN.');
+            if (pinExists && !/^[0-9]{4}$/.test(currentPin)) {
+                showError('Enter exactly 4 digits for the current Admin Security PIN.');
                 const currentDigitBoxes = Array.from(digitRows[0]?.querySelectorAll('.pin-digit') || []);
                 currentDigitBoxes[Math.min(currentPin.length, Math.max(0, currentDigitBoxes.length - 1))]?.focus();
                 return;
@@ -4213,16 +4260,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             else changePinButton.focus();
         });
     }
-
-    document.getElementById('resetPinChangeLegacy')?.addEventListener('click', () => {
-        closeModal(resetPasswordPinModal);
-        <?php if ($isManager): ?>
-        openModal(managerPinChangeModal);
-        (managerPinChangeModal?.querySelector('[name="current_pin"]') || managerPinChangeModal?.querySelector('[name="new_pin"]'))?.focus();
-        <?php else: ?>
-        document.getElementById('changeAdminPin')?.click();
-        <?php endif; ?>
-    });
 
     const cancelBtn = document.getElementById('pin-cancel');
     if (cancelBtn) {
@@ -4405,9 +4442,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     const unsavedNotice = document.getElementById('roleAccessUnsaved');
     const grantInput = form?.querySelector('[name="role_edit_grant"]');
     const pinModal = document.getElementById('rolePermissionPinModal');
-    const pinInput = document.getElementById('rolePermissionPinInput');
+    const pinWidget = window.KCRPinWidgetFactory?.('rolePermissionPinDigits', 'rolePermissionPinInput', 'rolePermissionPinVerify');
     const pinError = document.getElementById('rolePermissionPinError');
-    const managerPinChangeModal = document.getElementById('managerPinChangeModal');
     const renameForm = document.getElementById('roleAccessRenameForm');
     const renameInput = document.getElementById('departmentRoleName');
     if (!section || !form || !statesNode || section.dataset.roleAccessBound === 'true') return;
@@ -4475,18 +4511,10 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     const closePinModal = () => {
         pinModal?.classList.remove('open');
         pinModal?.setAttribute('aria-hidden', 'true');
-        if (pinInput) pinInput.value = '';
+        pinWidget?.clear();
         if (pinError) { pinError.hidden = true; pinError.textContent = ''; }
         editButton?.focus();
     };
-    document.getElementById('rolePermissionPinChangeLegacy')?.addEventListener('click', () => {
-        closePinModal();
-        if (managerPinChangeModal) {
-            managerPinChangeModal.classList.add('show');
-            document.body.style.overflow = 'hidden';
-        }
-        (managerPinChangeModal?.querySelector('[name="current_pin"]') || managerPinChangeModal?.querySelector('[name="new_pin"]'))?.focus();
-    });
     const showRole = id => {
         const button = roleButtons.find(item => item.dataset.roleId === String(id));
         if (!button) return;
@@ -4516,28 +4544,26 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     editButton?.addEventListener('click', () => {
         if (form.dataset.roleEditable !== 'true') return;
         if (pinError) { pinError.hidden = true; pinError.textContent = ''; }
-        if (pinInput) pinInput.value = '';
+        pinWidget?.clear();
         pinModal?.classList.add('open');
         pinModal?.setAttribute('aria-hidden', 'false');
-        pinInput?.focus();
+        pinWidget?.focus();
     });
     document.getElementById('rolePermissionPinCancel')?.addEventListener('click', closePinModal);
     pinModal?.addEventListener('click', event => { if (event.target === pinModal) closePinModal(); });
     document.getElementById('rolePermissionPinVerify')?.addEventListener('click', async () => {
-        const pin = pinInput?.value || '';
-        const validPinLength = pinInput?.maxLength > 4
-            ? /^(?:[0-9]{4}|[0-9]{6,12})$/.test(pin)
-            : /^[0-9]{4}$/.test(pin);
+        const pin = pinWidget?.value || '';
+        const validPinLength = /^[0-9]{4}$/.test(pin);
         if (!validPinLength) {
-            if (pinError) { pinError.textContent = pinInput?.maxLength > 4 ? 'Enter your 4-digit PIN or complete legacy PIN. Legacy PINs must be migrated before editing permissions.' : 'Enter your registered 4-digit Security PIN.'; pinError.hidden = false; }
-            pinInput?.focus();
+            if (pinError) { pinError.textContent = 'Enter your registered 4-digit Security PIN.'; pinError.hidden = false; }
+            pinWidget?.focus();
             return;
         }
         const verifyButton = document.getElementById('rolePermissionPinVerify');
         if (!verifyButton || verifyButton.disabled) return;
         verifyButton.disabled = true;
         verifyButton.textContent = 'Verifying…';
-        if (pinInput) pinInput.value = '';
+        pinWidget?.clear();
         try {
             const body = new URLSearchParams({
                 _csrf: form.elements.namedItem('_csrf')?.value || '',
@@ -4558,16 +4584,12 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             setEditorMode(true, true);
         } catch (error) {
             if (pinError) { pinError.textContent = error.message || 'Unable to verify your Security PIN.'; pinError.hidden = false; }
-            pinInput?.focus();
+            pinWidget?.focus();
         } finally {
-            if (pinInput) pinInput.value = '';
-            verifyButton.disabled = false;
+            pinWidget?.clear();
+            verifyButton.disabled = true;
             verifyButton.textContent = 'Verify and Continue';
         }
-    });
-    pinInput?.addEventListener('keydown', event => {
-        if (event.key === 'Enter') { event.preventDefault(); document.getElementById('rolePermissionPinVerify')?.click(); }
-        if (event.key === 'Escape') { event.preventDefault(); closePinModal(); }
     });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && pinModal?.classList.contains('open')) { event.preventDefault(); closePinModal(); }
@@ -4869,7 +4891,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         const closeConfirmation = () => {
             addUserConfirmModal.classList.remove('open');
             addUserConfirmFlag.value = '0';
-            addUserForm.querySelector('[type="submit"]')?.focus();
+            document.getElementById('addFullName')?.focus();
         };
         addUserForm.addEventListener('submit', event => {
             if (addUserConfirmFlag.value === '1') return;
@@ -4895,6 +4917,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             addUserConfirmButton?.focus();
         });
         addUserBackButton?.addEventListener('click', closeConfirmation);
+        document.getElementById('closeAddUserConfirmationBtn')?.addEventListener('click', closeConfirmation);
         addUserConfirmModal.addEventListener('click', event => {
             if (event.target === addUserConfirmModal) closeConfirmation();
         });

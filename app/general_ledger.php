@@ -1187,29 +1187,36 @@ function gl_source_lines(PDO $pdo, array $entry): array
     throw new RuntimeException('This journal entry is not linked to a supported source transaction.');
 }
 
-/** Resolve the uniquely mapped, active leaf accounts for revolving cash movements. */
+/** Resolve mapped active leaf accounts, with a unique eligible COA fallback when no valid fund map exists. */
 function gl_revolving_account_pair(PDO $pdo): array
 {
-    $fundMappingCountStmt = $pdo->prepare("SELECT COUNT(*) FROM accounting_category_mappings
-        WHERE module_name='Revolving Petty Cash' AND transaction_category='Fund Account'");
-    $fundMappingCountStmt->execute();
-    $fundMappingCount = (int)$fundMappingCountStmt->fetchColumn();
-    $fundActiveMappingCountStmt = $pdo->prepare("SELECT COUNT(*) FROM accounting_category_mappings
-        WHERE module_name='Revolving Petty Cash' AND transaction_category='Fund Account' AND is_active=1");
-    $fundActiveMappingCountStmt->execute();
-    $fundActiveMappingCount = (int)$fundActiveMappingCountStmt->fetchColumn();
-
-    $fundStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
+    $fundMapStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
         FROM accounting_category_mappings m
         JOIN chart_of_accounts c ON c.id=m.account_id
         WHERE m.module_name='Revolving Petty Cash' AND m.transaction_category='Fund Account'
           AND m.account_role='ASSET' AND m.is_active=1 AND c.is_active=1
           AND c.account_type='Asset' AND c.report_group='Balance Sheet' AND c.normal_balance='Debit'
           AND NOT EXISTS (SELECT 1 FROM chart_of_accounts child WHERE child.parent_account_id=c.id)");
-    $fundStmt->execute();
-    $fundRows = $fundStmt->fetchAll(PDO::FETCH_ASSOC);
-    if ($fundMappingCount !== 1 || $fundActiveMappingCount !== 1 || count($fundRows) !== 1) {
-        throw new RuntimeException('The active Revolving Petty Cash Fund Account mapping is missing, invalid, or ambiguous. An authorized administrator must correct the mapping before posting.');
+    $fundMapStmt->execute();
+    $mappedFundRows = $fundMapStmt->fetchAll(PDO::FETCH_ASSOC);
+    if (count($mappedFundRows) > 1) {
+        throw new RuntimeException('The Revolving Petty Cash account mapping is ambiguous. Review the existing mapping before posting.');
+    }
+    if (count($mappedFundRows) === 1) {
+        $fund = $mappedFundRows[0];
+    } else {
+        $fundStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
+            FROM chart_of_accounts c
+            WHERE c.is_active=1 AND c.account_type='Asset' AND c.report_group='Balance Sheet'
+              AND c.normal_balance='Debit'
+              AND LOWER(TRIM(c.account_name)) LIKE '%revolving petty cash%'
+              AND NOT EXISTS (SELECT 1 FROM chart_of_accounts child WHERE child.parent_account_id=c.id)");
+        $fundStmt->execute();
+        $fundCandidates = $fundStmt->fetchAll(PDO::FETCH_ASSOC);
+        if (count($fundCandidates) !== 1) {
+            throw new RuntimeException('The Revolving Petty Cash posting account could not be resolved uniquely from its existing active Asset account.');
+        }
+        $fund = $fundCandidates[0];
     }
 
     $cashStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
@@ -1226,7 +1233,6 @@ function gl_revolving_account_pair(PDO $pdo): array
         throw new RuntimeException('The active Cash payment mapping is missing, ambiguous, or points to a non-posting account. Review the Expenses Payment / Cash mapping before continuing.');
     }
 
-    $fund = $fundRows[0];
     $cash = $cashRows[0];
     if ((int)$fund['id'] === (int)$cash['id']) {
         throw new RuntimeException('Cash on Hand and Revolving Petty Cash must use different posting accounts.');

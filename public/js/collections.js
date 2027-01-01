@@ -2557,6 +2557,11 @@ document.addEventListener("DOMContentLoaded", function () {
     return window.KatungganSettings.formatCurrency(amount);
   }
 
+  function reportAmountCents(value) {
+    const amount = Number(String(value ?? "0").replace(/[^0-9.-]+/g, ""));
+    return Number.isFinite(amount) ? Math.round(amount * 100) : 0;
+  }
+
   function formatReportDate(value) {
     const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (!match) return String(value || "");
@@ -2649,16 +2654,22 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         return cell.innerText.trim().replace(/\s+/g, " ");
       });
+      const isUnlinkedRow = row.hasAttribute("data-unlinked-row");
+      const paymentColumnOffset = isUnlinkedRow ? 3 : 2;
+      const cashCents = reportAmountCents(cells[paymentColumnOffset]);
+      const cardCents = reportAmountCents(cells[paymentColumnOffset + 1]);
+      const onlineCents = reportAmountCents(cells[paymentColumnOffset + 2]);
+      const totalCents = cashCents + cardCents + onlineCents;
       if (row.hasAttribute("data-unlinked-row")) {
         // [Date, Ctrl, Description, Cash, Card, Online, Total, Remarks, Status]
         return [
           formatReportDate(row.dataset.date || cells[0] || ""),
           formatReportControlNumber(row, cells[1] || ""),
           cells[2] || "",
-          formatReportCurrency(cells[3]),
-          formatReportCurrency(cells[4]),
-          formatReportCurrency(cells[5]),
-          formatReportCurrency(cells[6]),
+          formatReportCurrency(cashCents / 100),
+          formatReportCurrency(cardCents / 100),
+          formatReportCurrency(onlineCents / 100),
+          formatReportCurrency(totalCents / 100),
           cells[7] || "",
         ];
       }
@@ -2667,10 +2678,10 @@ document.addEventListener("DOMContentLoaded", function () {
         formatReportDate(row.dataset.date || ""),
         formatReportControlNumber(row, cells[0] || ""),
         cells[1] || "",
-        formatReportCurrency(cells[2]),
-        formatReportCurrency(cells[3]),
-        formatReportCurrency(cells[4]),
-        formatReportCurrency(cells[5]),
+        formatReportCurrency(cashCents / 100),
+        formatReportCurrency(cardCents / 100),
+        formatReportCurrency(onlineCents / 100),
+        formatReportCurrency(totalCents / 100),
         cells[6] || "",
       ];
     });
@@ -2682,11 +2693,11 @@ document.addEventListener("DOMContentLoaded", function () {
     if (reportOutput) reportOutput.hidden = false;
     reportBody.replaceChildren();
 
-    let receiptSum = 0;
+    let receiptSumCents = 0;
     let receiptCount = 0;
-    let sumCash = 0;
-    let sumCard = 0;
-    let sumOnline = 0;
+    let sumCashCents = 0;
+    let sumCardCents = 0;
+    let sumOnlineCents = 0;
 
     generatedRows.forEach(function (values, index) {
       const tr = document.createElement("tr");
@@ -2712,17 +2723,17 @@ document.addEventListener("DOMContentLoaded", function () {
       reportBody.appendChild(tr);
 
       if (filteredSourceRows[index]?.dataset.recognized === "1") {
-        sumCash +=
-          Number(String(values[3] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        sumCard +=
-          Number(String(values[4] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        sumOnline +=
-          Number(String(values[5] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        receiptSum +=
-          Number(String(values[6] || "0").replace(/[^0-9.-]+/g, "")) || 0;
+        sumCashCents += reportAmountCents(values[3]);
+        sumCardCents += reportAmountCents(values[4]);
+        sumOnlineCents += reportAmountCents(values[5]);
+        receiptSumCents += reportAmountCents(values[6]);
         receiptCount++;
       }
     });
+    const sumCash = sumCashCents / 100;
+    const sumCard = sumCardCents / 100;
+    const sumOnline = sumOnlineCents / 100;
+    const receiptSum = receiptSumCents / 100;
 
     // Ensure clean tfoot with bold totals
     let reportFoot = document.getElementById("reportTableFoot");

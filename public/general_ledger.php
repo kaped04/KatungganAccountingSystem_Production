@@ -61,13 +61,17 @@ if ($isPostingMappingsTab && !$canManageMappings) {
 $currentTab = $isPostingMappingsTab ? 'general-ledger' : match($rawTab) {
     'financial_reports', 'financial-reports' => 'financial-reports',
     'chart_of_accounts', 'chart-of-accounts' => 'chart-of-accounts',
+    'revolving-petty-cash' => 'revolving-petty-cash',
     default => 'general-ledger'
 };
+$canViewRevolving = $canViewGL || $canViewReports;
+$revolvingHistoryRequested = $currentTab === 'revolving-petty-cash';
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && !in_array((string)($_GET['export'] ?? ''), ['gl_csv', 'coa_csv', 'fr_csv'], true)) {
     $canViewRequestedTab = match($currentTab) {
         'financial-reports' => $canViewReports,
         'chart-of-accounts' => $canViewCOA,
+        'revolving-petty-cash' => $canViewRevolving,
         default => $canViewGL,
     };
     if (!$canViewRequestedTab) {
@@ -108,7 +112,7 @@ try {
             $date = DateTime::createFromFormat('!Y-m-d', $entryDate);
             if (!$date || $date->format('Y-m-d') !== $entryDate) throw new RuntimeException('Choose a valid transaction date.');
             if ($reason === '' || mb_strlen($reason) > 300) throw new RuntimeException('Enter a description or reason of 300 characters or fewer.');
-            if (mb_strlen($userReference) > 50) throw new RuntimeException('Reference Number must be 50 characters or fewer.');
+            if ($userReference === '' || mb_strlen($userReference) > 50) throw new RuntimeException('Enter a Reference Number of 50 characters or fewer.');
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
             $token = (string)($_POST['manual_token'] ?? '');
             if (!preg_match('/^[a-f0-9]{32}$/D', $token) || !isset($_SESSION['manual_tokens'][$token])) {
@@ -117,9 +121,7 @@ try {
 
             $actionLabel = 'Return Excess Cash';
             $description = "{$actionLabel}: {$reason}";
-            $reference = $userReference !== ''
-                ? $userReference
-                : 'REV-' . $date->format('Ymd') . '-' . strtoupper(substr($token, 0, 12));
+            $reference = $userReference;
 
             $pdo->beginTransaction();
             $sourceKey = 'fund:Return:' . $token;
@@ -681,21 +683,42 @@ if ($canViewGL || $canViewReports || $canAddGL) {
     try {
         $revolvingAccounts = gl_revolving_account_pair($pdo);
         if ($canViewGL || $canViewReports) {
-            $historyQuery = $pdo->prepare("SELECT je.id,je.entry_number,je.entry_date,je.description,je.status,je.created_by,
+            $historyQuery = $pdo->prepare("SELECT je.id,je.entry_number,je.entry_date,je.description,je.source_module,je.source_key,je.status,je.created_by,
                     CASE WHEN EXISTS (SELECT 1 FROM journal_entries reversal
                         WHERE reversal.reversal_of_id=je.id AND reversal.status='Posted')
                         THEN 'Reversed' ELSE je.status END AS history_status,
-                    SUM(fund_line.credit_amount) AS return_amount
+                    SUM(fund_line.credit_amount) AS transaction_amount,
+                    (SELECT COALESCE(SUM(detail.debit_amount),0) FROM journal_entry_lines detail WHERE detail.journal_entry_id=je.id) AS total_debit,
+                    (SELECT COALESCE(SUM(detail.credit_amount),0) FROM journal_entry_lines detail WHERE detail.journal_entry_id=je.id) AS total_credit
                 FROM journal_entries je
                 JOIN journal_entry_lines fund_line ON fund_line.journal_entry_id=je.id
                 WHERE je.source_table='manual_revolving'
                   AND je.source_key LIKE 'fund:Return:%'
+                  AND je.status='Posted'
                   AND fund_line.account_id=?
                   AND fund_line.credit_amount>0 AND fund_line.debit_amount=0
-                GROUP BY je.id,je.entry_number,je.entry_date,je.description,je.status,je.created_by
+                GROUP BY je.id,je.entry_number,je.entry_date,je.description,je.source_module,je.source_key,je.status,je.created_by
                 ORDER BY je.entry_date DESC,je.id DESC LIMIT 50");
             $historyQuery->execute([(int)$revolvingAccounts['fund']['id']]);
             $revolvingCashHistory = $historyQuery->fetchAll(PDO::FETCH_ASSOC);
+            $historyEntryIds = array_values(array_unique(array_map('intval', array_column($revolvingCashHistory, 'id'))));
+            if ($historyEntryIds) {
+                foreach ($historyEntryIds as $historyEntryId) $entriesLinesMap[$historyEntryId] = [];
+                $historyLineMarks = implode(',', array_fill(0, count($historyEntryIds), '?'));
+                $historyLinesQuery = $pdo->prepare("SELECT l.journal_entry_id,l.account_id,c.account_code,c.account_name,l.line_description,l.debit_amount,l.credit_amount
+                    FROM journal_entry_lines l JOIN chart_of_accounts c ON c.id=l.account_id
+                    WHERE l.journal_entry_id IN ({$historyLineMarks}) ORDER BY l.journal_entry_id,l.id");
+                $historyLinesQuery->execute($historyEntryIds);
+                foreach ($historyLinesQuery->fetchAll(PDO::FETCH_ASSOC) as $line) {
+                    $entriesLinesMap[(int)$line['journal_entry_id']][] = [
+                        'account_code' => (string)$line['account_code'],
+                        'account_name' => (string)$line['account_name'],
+                        'description' => (string)$line['line_description'],
+                        'debit' => (float)$line['debit_amount'],
+                        'credit' => (float)$line['credit_amount'],
+                    ];
+                }
+            }
             $revolvingCashHistoryAvailable = true;
         }
     } catch (Throwable) {
@@ -1145,7 +1168,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <h3><?= $currentTab === 'chart-of-accounts' ? 'CHART OF ACCOUNTS CATALOG' : ($currentTab === 'financial-reports' ? gl_h(strtoupper($reportTitle)) : 'GENERAL LEDGER AUDIT REPORT') ?></h3>
             <?php if ($currentTab !== 'financial-reports'): ?>
                 <div class="print-meta">
-                    <span>Active Tab: <strong id="printActiveTab"><?= match($currentTab) {'chart-of-accounts'=>'Chart of Accounts',default=>'General Ledger'} ?></strong></span>
+                    <span>Active Tab: <strong id="printActiveTab"><?= match($currentTab) {'chart-of-accounts'=>'Chart of Accounts','revolving-petty-cash'=>'Revolving Petty Cash',default=>'General Ledger'} ?></strong></span>
                 </div>
             <?php endif; ?>
         </div>
@@ -1169,6 +1192,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         <?php if ($currentTab !== 'financial-reports'): ?>
         <div class="accounting-slider-container">
             <div class="accounting-slider" role="tablist" id="accountingSlider">
+                <?php if ($canViewGL): ?>
                 <a href="general_ledger.php?tab=general-ledger" class="accounting-slider-btn <?= $currentTab === 'general-ledger' ? 'active' : '' ?>" data-tab="general-ledger" role="tab" aria-selected="<?= $currentTab === 'general-ledger' ? 'true' : 'false' ?>" aria-controls="pane-general-ledger">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -1176,7 +1200,18 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     </svg>
                     <span>General Ledger</span>
                 </a>
+                <?php endif; ?>
 
+                <?php if ($canViewRevolving): ?>
+                <a href="general_ledger.php?tab=revolving-petty-cash" class="accounting-slider-btn <?= $currentTab === 'revolving-petty-cash' ? 'active' : '' ?>" data-tab="revolving-petty-cash" role="tab" aria-selected="<?= $currentTab === 'revolving-petty-cash' ? 'true' : 'false' ?>" aria-controls="pane-revolving-petty-cash">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="6" width="18" height="14" rx="2"></rect><path d="M3 10h18M16 15h2M7 6V4h10v2"></path>
+                    </svg>
+                    <span>Revolving Petty Cash</span>
+                </a>
+                <?php endif; ?>
+
+                <?php if ($canViewCOA): ?>
                 <a href="general_ledger.php?tab=chart-of-accounts" class="accounting-slider-btn <?= $currentTab === 'chart-of-accounts' ? 'active' : '' ?>" data-tab="chart-of-accounts" role="tab" aria-selected="<?= $currentTab === 'chart-of-accounts' ? 'true' : 'false' ?>" aria-controls="pane-chart-of-accounts">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <line x1="18" y1="20" x2="18" y2="10"></line>
@@ -1185,6 +1220,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     </svg>
                     <span>Chart of Accounts</span>
                 </a>
+                <?php endif; ?>
 
                 <span class="accounting-slider-pill" id="sliderPill"></span>
             </div>
@@ -1756,7 +1792,69 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
         </div>
 
         <!-- ============================================================== -->
-        <!-- PANE 3: FINANCIAL REPORTS                                      -->
+        <!-- PANE 3: REVOLVING PETTY CASH                                  -->
+        <!-- ============================================================== -->
+        <div id="pane-revolving-petty-cash" class="accounting-pane <?= $currentTab === 'revolving-petty-cash' ? 'active' : '' ?>">
+            <section class="panel financial-revolving-history" id="revolving-cash-history" style="scroll-margin-top: 80px; margin-bottom: 18px;">
+                    <div class="panel-header">
+                    <div>
+                        <h2 class="panel-title">Revolving Petty Cash History</h2>
+                            <p class="panel-subtitle">Posted Return Excess Cash transactions. Select a row to inspect its journal lines.</p>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Transaction Date</th>
+                                <th>Reference Number</th>
+                                <th>Description / Reason</th>
+                                <th class="numeric">Amount</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        <?php if (!$revolvingCashHistoryAvailable): ?>
+                            <tr><td colspan="5" class="empty-state">Return history could not be loaded. Please refresh the page or ask an administrator to check the ledger configuration.</td></tr>
+                        <?php elseif (!$revolvingCashHistory): ?>
+                            <tr><td colspan="5" class="empty-state">No Return Excess Cash transactions have been recorded.</td></tr>
+                        <?php else: ?>
+                            <?php foreach ($revolvingCashHistory as $movement):
+                                $movementStatus = (string)$movement['history_status'];
+                                $movementStatusClass = match ($movementStatus) {
+                                    'Posted' => 'status-posted',
+                                    'Reversed', 'Cancelled' => 'status-cancelled',
+                                    default => 'status-draft',
+                                };
+                            ?>
+                                <tr class="journal-entry-row" data-entry-id="<?= (int)$movement['id'] ?>" title="Click to view journal entry details for <?= gl_h((string)$movement['entry_number']) ?>">
+                                    <td><?= gl_h(pi_date((string)$movement['entry_date'])) ?></td>
+                                    <td>
+                                        <strong><?= gl_h((string)$movement['entry_number']) ?></strong>
+                                        <button type="button" class="js-view-lines" hidden
+                                            data-entry-id="<?= (int)$movement['id'] ?>"
+                                            data-entry-number="<?= gl_h((string)$movement['entry_number']) ?>"
+                                            data-entry-date="<?= gl_h((string)$movement['entry_date']) ?>"
+                                            data-entry-status="<?= gl_h((string)$movement['status']) ?>"
+                                            data-entry-desc="<?= gl_h((string)$movement['description']) ?>"
+                                            data-entry-source="<?= gl_h((string)($movement['source_module'] ?: 'General Ledger') . ' · ' . (string)$movement['entry_number']) ?>"
+                                            data-entry-debit="<?= gl_money((float)$movement['total_debit']) ?>"
+                                            data-entry-credit="<?= gl_money((float)$movement['total_credit']) ?>">View journal entry details</button>
+                                    </td>
+                                    <td><?= gl_h((string)$movement['description']) ?></td>
+                                    <td class="numeric"><?= gl_money((float)$movement['transaction_amount']) ?></td>
+                                    <td><span class="status-pill <?= gl_h($movementStatusClass) ?>"><?= gl_h($movementStatus) ?></span></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+
+        <!-- ============================================================== -->
+        <!-- PANE 4: FINANCIAL REPORTS                                      -->
         <!-- ============================================================== -->
         <div id="pane-financial-reports" class="accounting-pane <?= $currentTab === 'financial-reports' ? 'active' : '' ?>">
             <!-- Financial Reports Filter Section -->
@@ -1822,59 +1920,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <div class="summary-label">Operating Expenses (OPEX)</div>
                     <div class="summary-value"><?= gl_money($totalOPEX) ?></div>
                 </a>
-                <a href="#revolving-cash-history" class="summary-card is-clickable js-report-jump financial-kpi-card financial-revolving-card" title="View Revolving Petty Cash history" aria-expanded="false">
-                    <span class="accounting-fund-card-icon financial-kpi-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2"/><path d="M7 6V4h10v2"/></svg>
-                    </span>
-                    <div class="summary-label">Revolving Petty Cash</div>
-                    <div class="summary-value">View return history</div>
-                </a>
             </div>
-                                <section class="panel financial-revolving-history" id="revolving-cash-history" hidden aria-hidden="true" style="scroll-margin-top: 80px; margin-bottom: 18px;">
-                    <div class="panel-header">
-                        <div>
-                            <h2 class="panel-title">Revolving Petty Cash History</h2>
-                            <p class="panel-subtitle">Recorded Return Excess Cash transactions from the General Ledger.</p>
-                        </div>
-                    </div>
-                    <div class="table-wrap">
-                        <table class="data-table">
-                            <thead>
-                                <tr>
-                                    <th>Transaction Date</th>
-                                    <th>Reference Number</th>
-                                    <th>Description / Reason</th>
-                                    <th class="numeric">Return Amount</th>
-                                    <th>Status</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                            <?php if (!$revolvingCashHistoryAvailable): ?>
-                                <tr><td colspan="5" class="empty-state">Return history could not be loaded. Please refresh the page or ask an administrator to check the ledger configuration.</td></tr>
-                            <?php elseif (!$revolvingCashHistory): ?>
-                                <tr><td colspan="5" class="empty-state">No Return Excess Cash transactions have been recorded.</td></tr>
-                            <?php else: ?>
-                                <?php foreach ($revolvingCashHistory as $movement):
-                                    $movementStatus = (string)$movement['history_status'];
-                                    $movementStatusClass = match ($movementStatus) {
-                                        'Posted' => 'status-posted',
-                                        'Reversed', 'Cancelled' => 'status-cancelled',
-                                        default => 'status-draft',
-                                    };
-                                ?>
-                                    <tr>
-                                        <td><?= gl_h(pi_date((string)$movement['entry_date'])) ?></td>
-                                        <td><strong><?= gl_h((string)$movement['entry_number']) ?></strong></td>
-                                        <td><?= gl_h((string)$movement['description']) ?></td>
-                                        <td class="numeric"><?= gl_money((float)$movement['return_amount']) ?></td>
-                                        <td><span class="status-pill <?= gl_h($movementStatusClass) ?>"><?= gl_h($movementStatus) ?></span></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                            </tbody>
-                        </table>
-                    </div>
-                </section>
             <?php if ((int)$activityStats['entry_count'] === 0): ?>
                 <section class="panel">
                     <div class="accounting-empty">
@@ -2235,8 +2281,8 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <input type="text" name="amount" inputmode="decimal" maxlength="13" pattern="[0-9]{1,10}([.][0-9]{1,2})?" autocomplete="off" required>
                         <small class="validation-note" id="manualEntryAmountNote" hidden>Amount must be greater than zero and contain no more than two decimal places.</small>
                     </label>
-                    <label>Optional Reference Number
-                        <input type="text" name="reference_number" maxlength="50" value="<?= gl_h($defaultReturnReference) ?>" placeholder="Auto-generated reference; editable">
+                    <label>Reference Number
+                        <input type="text" name="reference_number" maxlength="50" value="<?= gl_h($defaultReturnReference) ?>" placeholder="Auto-generated reference; editable" required>
                     </label>
                     <label class="manual-description-field" style="grid-column:1/-1;"><span id="manualReasonLabel">Description / Reason</span>
                         <textarea name="description" rows="3" maxlength="300" required placeholder="Explain this cash return"></textarea>
@@ -2659,14 +2705,15 @@ window.accountingReportConfig = {
     }
 
     function updateAccountingExports(targetTab) {
+        const isRevolvingTab = targetTab === 'revolving-petty-cash';
         placeAccountingExportMenu(targetTab);
         const permissions = window.accountingReportConfig?.permissions || {};
-        const exportKey = targetTab === 'chart-of-accounts' ? 'exportCoa' :
-                         (targetTab === 'financial-reports' ? 'exportReports' : 'exportGl');
-        const viewKey = targetTab === 'chart-of-accounts' ? 'viewCoa' :
-                       (targetTab === 'financial-reports' ? 'viewReports' : 'viewGl');
+        const exportKey = isRevolvingTab ? null : (targetTab === 'chart-of-accounts' ? 'exportCoa' :
+                         (targetTab === 'financial-reports' ? 'exportReports' : 'exportGl'));
+        const viewKey = isRevolvingTab ? null : (targetTab === 'chart-of-accounts' ? 'viewCoa' :
+                       (targetTab === 'financial-reports' ? 'viewReports' : 'viewGl'));
         if (exportCsvBtn) {
-            exportCsvBtn.hidden = !permissions[exportKey];
+            exportCsvBtn.hidden = isRevolvingTab || !permissions[exportKey];
             if (targetTab === 'general-ledger' && glFilterForm) {
                 const params = new URLSearchParams(new FormData(glFilterForm));
                 params.set('tab', targetTab);
@@ -2678,9 +2725,9 @@ window.accountingReportConfig = {
                 updateFinancialReportExport();
             }
         }
-        if (pdfMenuItem) pdfMenuItem.hidden = !permissions[viewKey];
+        if (pdfMenuItem) pdfMenuItem.hidden = isRevolvingTab || !permissions[viewKey];
         if (accountingExportWrap) {
-            accountingExportWrap.hidden = !(permissions[exportKey] || permissions[viewKey]);
+            accountingExportWrap.hidden = isRevolvingTab || !(permissions[exportKey] || permissions[viewKey]);
         }
     }
 
@@ -2726,11 +2773,13 @@ window.accountingReportConfig = {
 
         if (printActiveTab) {
             printActiveTab.textContent = targetTab === 'chart-of-accounts' ? 'Chart of Accounts' :
-                                        (targetTab === 'financial-reports' ? selectedFinancialReportTitle() : 'General Ledger');
+                                        (targetTab === 'revolving-petty-cash' ? 'Revolving Petty Cash' :
+                                        (targetTab === 'financial-reports' ? selectedFinancialReportTitle() : 'General Ledger'));
         }
 
         const url = new URL(window.location.href);
         url.searchParams.set('tab', targetTab);
+        url.searchParams.delete('focus');
         window.history.replaceState(null, '', url.toString());
     }
 
@@ -3146,22 +3195,6 @@ window.accountingReportConfig = {
             const targetId = href.slice(1);
             const targetEl = document.getElementById(targetId);
             if (targetEl) {
-                if (this.classList.contains('financial-revolving-card') && targetId === 'revolving-cash-history') {
-                    e.preventDefault();
-                    const shouldShow = targetEl.hidden;
-                    targetEl.hidden = !shouldShow;
-                    targetEl.setAttribute('aria-hidden', String(!shouldShow));
-                    this.setAttribute('aria-expanded', String(shouldShow));
-                    if (shouldShow) {
-                        requestAnimationFrame(() => {
-                            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                            targetEl.classList.remove('gl-card-target-flash');
-                            void targetEl.offsetWidth;
-                            targetEl.classList.add('gl-card-target-flash');
-                        });
-                    }
-                    return;
-                }
                 e.preventDefault();
                 targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 targetEl.classList.remove('gl-card-target-flash');
@@ -3179,6 +3212,12 @@ window.accountingReportConfig = {
                 hashTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 hashTarget.classList.add('gl-card-target-flash');
             }, 150);
+        }
+    }
+    if (<?= $revolvingHistoryRequested ? 'true' : 'false' ?>) {
+        const revolvingHistoryTarget = document.getElementById('revolving-cash-history');
+        if (revolvingHistoryTarget) {
+            setTimeout(() => revolvingHistoryTarget.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
         }
     }
 
