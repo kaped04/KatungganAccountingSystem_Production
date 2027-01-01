@@ -485,14 +485,6 @@ if (!$canManageSettings) {
 
 $modules = ['Dashboard','Collections & Revenue','Daily Sales / Shift Summary','Guest Deposits','Purchase & Payables','Inventory','Expenses','General Ledger','Chart of Accounts','Financial Reports','Audit Log','Reports','Payroll','User Accounts','Settings','Database Backup & Restore'];
 $permissions = ['view','add','edit','delete','export'];
-$accessLevels = [
-    'none' => [],
-    'view' => ['view'],
-    'add' => ['view','add'],
-    'edit' => ['view','add','edit'],
-    'export' => ['view','export'],
-    'full' => ['view','add','edit','delete','export'],
-];
 $additionalPermissionChoices = [
     'Daily Sales / Shift Summary' => ['submit' => 'Submit', 'check' => 'Check', 'return' => 'Return for correction'],
     'Inventory' => ['stock_in' => 'Record stock in', 'stock_out' => 'Record stock out', 'adjust_stock' => 'Adjust stock', 'manage_catalog' => 'Manage inventory catalog'],
@@ -622,6 +614,14 @@ $verifyAdminMutation = static function () use ($requiresAccountPin, $verifyPin, 
         $verifyPin();
     }
 };
+$verifyManagerRolePin = static function (string $purpose) use ($pdo, $authUser, $isManager): void {
+    if (!$isManager) throw new RuntimeException('Only a Manager may use this PIN verification path.');
+    $pin = (string)($_POST['manager_security_pin'] ?? '');
+    if (!preg_match('/\A[0-9]{8}\z/', $pin)) {
+        throw new RuntimeException('Enter your registered 8-digit Manager Security PIN.');
+    }
+    user_security_verify_pin($pdo, $authUser, $pin, $purpose);
+};
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     pi_verify_csrf();
@@ -667,7 +667,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     } elseif ($action === 'recover_manager_pin') {
         if (!$isItSuperAdmin) {
             http_response_code(403);
-            exit('Only the designated IT Super Admin may recover Tin’s Security PIN.');
+            exit('Only the designated IT Super Admin may recover a Manager Security PIN.');
         }
     } elseif ($action === 'recover_admin_pin') {
         if (!$isItSuperAdmin) {
@@ -828,54 +828,172 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
             $messages[] = 'One-time Admin Security PIN: ' . $temporaryAdminPin . '. It must be changed by the Business Administrator before protected account actions can continue.';
         } elseif ($action === 'save_permissions') {
-            $verifyAdminMutation();
             $roleId = (int)($_POST['role_id'] ?? 0);
-            $roleQ = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleQ->execute([$roleId]); $roleName = $roleQ->fetchColumn();
+            $switchToRoleId = filter_var($_POST['switch_to_role_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+            $requestedRoleName = array_key_exists('role_name', $_POST) ? trim((string)$_POST['role_name']) : null;
+            if ($roleId < 1) throw new RuntimeException('Choose a valid role.');
+            $roleQ = $pdo->prepare('SELECT name FROM app_roles WHERE id=? LIMIT 1');
+            $roleQ->execute([$roleId]);
+            $roleName = $roleQ->fetchColumn();
             if (!$roleName) throw new RuntimeException('Choose a valid role.');
-            if ($roleName === 'IT Super Admin' || ($roleName === 'Admin' && !$isBusinessAdmin && !$isItSuperAdmin)) {
-                throw new RuntimeException('Protected system role permissions cannot be edited here.');
-            }
-            $pdo->beginTransaction();
-            $pdo->prepare('DELETE FROM app_role_permissions WHERE role_id=?')->execute([$roleId]);
-            $insert = $pdo->prepare('INSERT INTO app_role_permissions (role_id,module_name,permission_name) VALUES (?,?,?)');
-            foreach ((array)($_POST['access'] ?? []) as $module => $level) {
-                if (!in_array($module, $modules, true) || !is_string($level) || !isset($accessLevels[$level])) continue;
-                foreach ($accessLevels[$level] as $permission) {
-                    if ($module === 'User Accounts' && $permission === 'delete' && ($isManager || $roleName === 'Manager')) continue;
-                    if ($isManager && !auth_user_has_permission($pdo, $authUser, $module, $permission)) {
-                        throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
-                    }
-                    $insert->execute([$roleId,$module,$permission]);
+            if ($switchToRoleId > 0) {
+                $switchRoleQuery = $pdo->prepare('SELECT name FROM app_roles WHERE id=? LIMIT 1');
+                $switchRoleQuery->execute([$switchToRoleId]);
+                $switchRoleName = $switchRoleQuery->fetchColumn();
+                if (!is_string($switchRoleName) || $switchRoleName === '' || $switchRoleName === 'Staff') {
+                    throw new RuntimeException('The selected role is no longer available. Your changes were not saved.');
                 }
             }
-            foreach ((array)($_POST['extra_permissions'] ?? []) as $module => $submitted) {
-                if (!isset($additionalPermissionChoices[$module]) || !is_array($submitted)) continue;
-                foreach (array_keys($additionalPermissionChoices[$module]) as $permission) {
-                    if (in_array($permission, $submitted, true)) {
-                        if ($isManager && ($permission === 'deactivate' || !auth_user_has_permission($pdo, $authUser, $module, $permission))) {
-                            throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
-                        }
-                        $insert->execute([$roleId, $module, $permission]);
+            if ($roleName === 'Staff') {
+                throw new RuntimeException('The Staff role is retired and cannot receive permission changes.');
+            }
+            if ($roleName === 'IT Super Admin') {
+                throw new RuntimeException('IT Super Admin permissions are managed through the protected IT workflow.');
+            }
+            if ($roleName === 'Admin' && !$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may change Admin role permissions.');
+            }
+            if ($isManager && in_array($roleName, ['Admin', 'Manager'], true)) {
+                throw new RuntimeException('Managers cannot change Admin or Manager role permissions.');
+            }
+            if ($isManager) {
+                if ((int)$authUser['role_id'] === $roleId) {
+                    throw new RuntimeException('Managers cannot change their own role permissions.');
+                }
+            } elseif ($roleId === (int)$authUser['role_id'] && !$isItSuperAdmin) {
+                throw new RuntimeException('You cannot change your own role permissions.');
+            }
+            $submittedAccess = $_POST['access'] ?? [];
+            $submittedExtras = $_POST['extra_permissions'] ?? [];
+            if (!is_array($submittedAccess) || !is_array($submittedExtras)) {
+                throw new RuntimeException('The submitted permission matrix is invalid. Please reload and try again.');
+            }
+
+            $requested = [];
+            foreach ($submittedAccess as $module => $submitted) {
+                if (!is_string($module) || !in_array($module, $modules, true) || !is_array($submitted)) {
+                    throw new RuntimeException('An unsupported module was submitted. Please reload and try again.');
+                }
+                foreach ($submitted as $permission) {
+                    if (!is_string($permission) || !in_array($permission, $permissions, true)) {
+                        throw new RuntimeException('An unsupported permission was submitted. Please reload and try again.');
+                    }
+                    $requested[$module][$permission] = true;
+                }
+            }
+            foreach ($submittedExtras as $module => $submitted) {
+                if (!is_string($module) || !isset($additionalPermissionChoices[$module]) || !is_array($submitted)) {
+                    throw new RuntimeException('An unsupported additional permission was submitted. Please reload and try again.');
+                }
+                foreach ($submitted as $permission) {
+                    if (!is_string($permission) || !array_key_exists($permission, $additionalPermissionChoices[$module])) {
+                        throw new RuntimeException('An unsupported additional permission was submitted. Please reload and try again.');
+                    }
+                    $requested[$module][$permission] = true;
+                }
+            }
+            $actorRolePermissions = $isManager ? auth_effective_permissions($pdo, $authUser) : [];
+            foreach ($requested as $module => $grants) {
+                if (array_intersect(['add', 'edit', 'delete', 'export'], array_keys($grants)) !== []) {
+                    $requested[$module]['view'] = true;
+                }
+                foreach (array_keys($requested[$module]) as $permission) {
+                    if ($isManager && $permission === 'delete' && $module === 'User Accounts') {
+                        unset($requested[$module][$permission]);
+                        continue;
+                    }
+                    if ($isManager && ($permission === 'deactivate' || empty($actorRolePermissions[$module][$permission]))) {
+                        throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
                     }
                 }
             }
             if ($roleName === 'Manager') {
-                $pdo->prepare("DELETE FROM app_role_permissions WHERE role_id = ? AND module_name = 'User Accounts' AND permission_name IN ('delete', 'deactivate')")->execute([$roleId]);
+                unset($requested['User Accounts']['delete'], $requested['User Accounts']['deactivate']);
             }
-            $grantCountQuery = $pdo->prepare('SELECT COUNT(*) FROM app_role_permissions WHERE role_id = ?');
-            $grantCountQuery->execute([$roleId]);
+
+            $roleRename = null;
+            if ($requestedRoleName !== null && $requestedRoleName !== $roleName) {
+                if (in_array($roleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)) {
+                    throw new RuntimeException('Core system roles cannot be renamed.');
+                }
+                if ($requestedRoleName === '' || mb_strlen($requestedRoleName, 'UTF-8') > 40
+                    || !preg_match('/\A[\p{L}\p{N}][\p{L}\p{N} &._-]*\z/u', $requestedRoleName)) {
+                    throw new RuntimeException('Enter a role name of up to 40 letters, numbers, spaces, dots, dashes, or underscores.');
+                }
+                $duplicateRole = $pdo->prepare('SELECT 1 FROM app_roles WHERE name=? AND id<>? LIMIT 1');
+                $duplicateRole->execute([$requestedRoleName, $roleId]);
+                if ($duplicateRole->fetchColumn()) throw new RuntimeException('That role name is already in use.');
+                $roleRename = $requestedRoleName;
+            }
+
+            if ($isManager) {
+                $verifyManagerRolePin('Manager Role Permission Change');
+            } elseif (!$isItSuperAdmin) {
+                $verifyAdminMutation();
+            }
+
+            $pdo->beginTransaction();
+            $actorRolePermissions = $isManager ? auth_effective_permissions($pdo, $authUser) : [];
+            $existingGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+            $existingGrants->execute([$roleId]);
+            $preservedGrants = [];
+            $beforeGrants = [];
+            foreach ($existingGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
+                $module = (string)$grant['module_name'];
+                $permission = (string)$grant['permission_name'];
+                $beforeGrants[$module][] = $permission;
+                $knownForModule = in_array($permission, $permissions, true)
+                    || array_key_exists($permission, $additionalPermissionChoices[$module] ?? []);
+                $managerCannotChange = $isManager
+                    && empty($actorRolePermissions[$module][$permission]);
+                if (!$knownForModule || $managerCannotChange) $preservedGrants[$module][$permission] = true;
+            }
+
+            $pdo->prepare('DELETE FROM app_role_permissions WHERE role_id=?')->execute([$roleId]);
+            $insert = $pdo->prepare('INSERT INTO app_role_permissions (role_id,module_name,permission_name) VALUES (?,?,?)');
+            foreach ($requested as $module => $grants) {
+                foreach (array_keys($grants) as $permission) {
+                    $insert->execute([$roleId, $module, $permission]);
+                }
+            }
+            foreach ($preservedGrants as $module => $grants) {
+                foreach (array_keys($grants) as $permission) {
+                    $insert->execute([$roleId, $module, $permission]);
+                }
+            }
+            if ($roleRename !== null) {
+                $pdo->prepare('UPDATE app_roles SET name=? WHERE id=?')->execute([$roleRename, $roleId]);
+                pi_audit($pdo, 'Role Renamed', 'app_roles', $roleId, [
+                    'old_name' => $roleName,
+                    'new_name' => $roleRename,
+                ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+            }
+            $afterQuery = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ? ORDER BY module_name, permission_name');
+            $afterQuery->execute([$roleId]);
+            $afterGrants = [];
+            foreach ($afterQuery->fetchAll(PDO::FETCH_ASSOC) as $grant) $afterGrants[(string)$grant['module_name']][] = (string)$grant['permission_name'];
+            foreach ([$beforeGrants, $afterGrants] as &$grantState) {
+                ksort($grantState);
+                foreach ($grantState as &$grantNames) sort($grantNames, SORT_STRING);
+                unset($grantNames);
+            }
+            unset($grantState);
             pi_audit($pdo, 'Role Permissions Updated', 'app_role_permissions', $roleId, [
                 'role' => $roleName,
-                'grant_count' => (int)$grantCountQuery->fetchColumn(),
+                'before' => $beforeGrants,
+                'after' => $afterGrants,
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
             $pdo->commit();
+            if ($switchToRoleId > 0) {
+                header('Location: settings.php?tab=roles&role=' . $switchToRoleId, true, 303);
+                exit;
+            }
             $messages[] = 'Role permissions updated.';
         } elseif ($action === 'save_user_permissions') {
-            $verifyAdminMutation();
             $targetId = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT);
             $mode = (string)($_POST['permission_mode'] ?? '');
-            if (!$targetId || $targetId < 1 || !in_array($mode, ['inherit', 'custom'], true)) {
-                throw new RuntimeException('Choose a valid user and permission mode.');
+            if (!$targetId || $targetId < 1 || $mode !== 'inherit') {
+                throw new RuntimeException('Individual permission overrides are disabled. Users inherit permissions from their assigned role.');
             }
             if ($targetId === (int)$authUser['id']) {
                 throw new RuntimeException('You cannot change your own permission override.');
@@ -897,39 +1015,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if (!empty($target['account_type']) || $target['role_name'] === 'IT Super Admin') {
                 throw new RuntimeException('Protected administrator permissions cannot be changed here.');
             }
-
-            $requested = [];
-            if ($mode === 'custom') {
-                foreach ((array)($_POST['user_permissions'] ?? []) as $module => $submitted) {
-                    if (!in_array($module, $modules, true) || !is_array($submitted)) {
-                        continue;
-                    }
-                    $knownPermissions = array_merge($permissions, array_keys($additionalPermissionChoices[$module] ?? []));
-                    foreach ($submitted as $permission) {
-                        if (!is_string($permission) || !in_array($permission, $knownPermissions, true)) {
-                            throw new RuntimeException('An unsupported permission was submitted.');
-                        }
-                        if ($isManager && !auth_user_has_permission($pdo, $authUser, $module, $permission)) {
-                            throw new RuntimeException('Managers cannot grant permissions they do not have themselves.');
-                        }
-                        if (
-                            $module === 'User Accounts'
-                            && in_array($permission, ['delete', 'deactivate'], true)
-                            && ($isManager || $target['role_name'] === 'Manager')
-                        ) {
-                            throw new RuntimeException('Manager accounts cannot receive user deactivation or deletion permissions.');
-                        }
-                        $requested[$module][$permission] = true;
-                    }
-                }
-            } elseif ($isManager) {
-                $roleGrants = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
-                $roleGrants->execute([(int)$target['role_id']]);
-                foreach ($roleGrants->fetchAll(PDO::FETCH_ASSOC) as $grant) {
-                    if (!auth_user_has_permission($pdo, $authUser, (string)$grant['module_name'], (string)$grant['permission_name'])) {
-                        throw new RuntimeException('Managers cannot assign a role that grants permissions they do not have themselves.');
-                    }
-                }
+            if ($target['role_name'] === 'Admin' && !$isItSuperAdmin) {
+                throw new RuntimeException('Only the designated IT Super Admin may manage protected Admin access.');
+            }
+            if ($isManager && in_array($target['role_name'], ['Manager', 'Admin', 'IT Super Admin'], true)) {
+                throw new RuntimeException('Managers may only manage eligible lower-level accounts.');
+            }
+            if ($isManager) {
+                $verifyManagerRolePin('Manager Role Permission Change');
+            } elseif (!$isItSuperAdmin) {
+                $verifyAdminMutation();
             }
 
             $pdo->beginTransaction();
@@ -938,23 +1033,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 VALUES (?, ?, ?, NOW())
                 ON DUPLICATE KEY UPDATE mode = VALUES(mode), updated_by = VALUES(updated_by), updated_at = NOW()
             ")->execute([$targetId, $mode, (int)$authUser['id']]);
-            $pdo->prepare('DELETE FROM app_user_permissions WHERE user_id = ?')->execute([$targetId]);
-            $insertGrant = $pdo->prepare('INSERT INTO app_user_permissions (user_id, module_name, permission_name) VALUES (?, ?, ?)');
-            foreach ($requested as $module => $grants) {
-                foreach (array_keys($grants) as $permission) {
-                    $insertGrant->execute([$targetId, $module, $permission]);
-                }
-            }
-            pi_audit($pdo, 'User Permissions Updated', 'app_user_permissions', $targetId, [
-                'permission_mode' => $mode,
-                'grant_count' => array_sum(array_map('count', $requested)),
+            pi_audit($pdo, 'User Permission Overrides Disabled', 'app_user_permission_modes', $targetId, [
+                'permission_mode' => 'inherit',
+                'custom_history_preserved' => true,
                 'role' => $target['role_name'],
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
             $pdo->commit();
-            $messages[] = 'User-specific permission settings updated.';
+            $messages[] = 'The account now inherits its assigned role permissions. Historical custom grants were preserved.';
         } elseif ($action === 'rename_role') {
-            $verifyAdminMutation();
             $roleId = filter_var($_POST['role_id'] ?? null, FILTER_VALIDATE_INT);
+            $switchToRoleId = filter_var($_POST['switch_to_role_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
             $newRoleName = trim((string)($_POST['role_name'] ?? ''));
             if (!$roleId || $roleId < 1) {
                 throw new RuntimeException('Choose a valid role.');
@@ -966,8 +1054,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if (!is_string($oldRoleName) || $oldRoleName === '') {
                 throw new RuntimeException('Choose a valid role.');
             }
+            if ($switchToRoleId > 0) {
+                $switchRoleQuery = $pdo->prepare('SELECT name FROM app_roles WHERE id=? LIMIT 1');
+                $switchRoleQuery->execute([$switchToRoleId]);
+                $switchRoleName = $switchRoleQuery->fetchColumn();
+                if (!is_string($switchRoleName) || $switchRoleName === '' || $switchRoleName === 'Staff') {
+                    throw new RuntimeException('The selected role is no longer available. Your changes were not saved.');
+                }
+            }
             if (in_array($oldRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)) {
                 throw new RuntimeException('Core system roles cannot be renamed.');
+            }
+            if ($isManager) {
+                $verifyManagerRolePin('Manager Role Rename');
+            } elseif (!$isItSuperAdmin) {
+                $verifyAdminMutation();
             }
             if (
                 $newRoleName === ''
@@ -990,13 +1091,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 'new_name' => $newRoleName,
             ], $authUser['name'] . ' [' . $authUser['role'] . ']');
             $pdo->commit();
+            if ($switchToRoleId > 0) {
+                header('Location: settings.php?tab=roles&role=' . $switchToRoleId, true, 303);
+                exit;
+            }
             $messages[] = "Role '{$oldRoleName}' renamed to '{$newRoleName}'. Historical transaction attribution is unchanged.";
         } elseif ($action === 'save_user') {
             $id = (int)($_POST['id'] ?? 0);
             if ($id === 0 && (string)($_POST['confirm_user_creation'] ?? '') !== '1') {
                 throw new RuntimeException('Review and confirm the new user account details before creating the account.');
             }
-            $verifyAdminMutation();
+            if (!$isManager && !$isItSuperAdmin) $verifyAdminMutation();
 
             $name = trim((string)($_POST['full_name'] ?? ''));
             $username = trim((string)($_POST['username'] ?? ''));
@@ -1011,16 +1116,34 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($roleName === 'IT Super Admin') {
                 throw new RuntimeException('IT Super Admin accounts can only be provisioned or transferred through the protected IT workflow.');
             }
+            if ($roleName === 'Admin') {
+                throw new RuntimeException('Admin accounts can only be assigned through the protected IT account workflow.');
+            }
+            if ($roleName === 'Staff' && $id === 0) {
+                throw new RuntimeException('The Staff role is retired and cannot be assigned to new accounts.');
+            }
             if ($isManager && $roleName === 'Admin') {
                 throw new RuntimeException('Managers cannot assign the protected Admin role.');
             }
 
             $existing = null;
             if ($id) {
-                $q = $pdo->prepare('SELECT u.id,u.full_name AS name,u.username,u.role_id,u.status,r.name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
+                $q = $pdo->prepare('SELECT u.id,u.full_name,u.username,u.role_id,u.status,r.name AS role_name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id WHERE u.id=?');
                 $q->execute([$id]);
                 $existing = $q->fetch(PDO::FETCH_ASSOC);
                 if (!$existing) throw new RuntimeException('User account not found.');
+                if ($existing['role_name'] === 'Admin' && !$isItSuperAdmin) {
+                    throw new RuntimeException('Only the designated IT Super Admin may modify a protected Admin account.');
+                }
+                if ($roleName === 'Staff' && $existing['role_name'] !== 'Staff') {
+                    throw new RuntimeException('The Staff role is retired and cannot be assigned to another account.');
+                }
+                if ($existing['role_name'] === 'Staff' && (int)$existing['role_id'] !== $roleId) {
+                    throw new RuntimeException('This legacy Staff account requires an approved reassignment before its role can change.');
+                }
+                if ($id === (int)$authUser['id'] && (int)$existing['role_id'] !== $roleId) {
+                    throw new RuntimeException('You cannot change your own assigned role.');
+                }
                 if (isset($_POST['status']) && (string)$_POST['status'] !== (string)$existing['status']) {
                     throw new RuntimeException('Account status must be changed using the separately authorized activate/deactivate action.');
                 }
@@ -1030,8 +1153,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if (!empty($existing['account_type'])) {
                 throw new RuntimeException('Protected administrator accounts cannot be changed through standard user editing.');
             }
-            if ($existing && $isManager && ($existing['name'] === 'Admin' || $id === (int)$authUser['id'])) {
+            if ($existing && $isManager && (in_array($existing['role_name'], ['Admin', 'Manager', 'IT Super Admin'], true) || $id === (int)$authUser['id'])) {
                 throw new RuntimeException('Managers cannot edit protected Admin accounts or their own account here.');
+            }
+            if ($isManager && in_array($roleName, ['Admin', 'Manager', 'IT Super Admin'], true)) {
+                throw new RuntimeException('Managers may only assign eligible lower-level roles.');
             }
             if ($existing && (int)$existing['role_id'] !== $roleId) {
                 auth_require_permission($pdo, 'User Accounts', 'manage_permissions');
@@ -1047,15 +1173,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             }
 
             if ($existing) {
+                if ($isManager && (int)$existing['role_id'] !== $roleId) {
+                    $verifyManagerRolePin('Manager Account Role Assignment');
+                }
                 $pdo->beginTransaction();
                 $pdo->prepare('UPDATE app_users SET full_name=?,username=?,role_id=? WHERE id=?')->execute([$name,$username,$roleId,$id]);
                 if (
-                    $existing['name'] !== $name
+                    $existing['full_name'] !== $name
                     || (string)$existing['username'] !== $username
                     || (int)$existing['role_id'] !== $roleId
                 ) {
                     pi_audit($pdo, 'User Account Updated', 'app_users', $id, [
-                        'old_full_name' => $existing['name'],
+                        'old_full_name' => $existing['full_name'],
                         'new_full_name' => $name,
                         'old_username' => $existing['username'],
                         'new_username' => $username,
@@ -1081,6 +1210,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 }
                 if ($password !== $passwordConfirm) {
                     throw new RuntimeException('Temporary password and confirm password do not match.');
+                }
+                if ($isManager) {
+                    $verifyManagerRolePin('Manager Account Role Assignment');
                 }
                 $newHash = password_hash($password, PASSWORD_DEFAULT);
                 $pdo->beginTransaction();
@@ -1377,40 +1509,72 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 }
 
 $roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
-$postedRoleId = $action === 'rename_role' ? (int)($_POST['role_id'] ?? 0) : 0;
-$selectedRoleId = (int)($_GET['role'] ?? ($postedRoleId ?: ($roles[0]['id'] ?? 0)));
+$postedRoleId = in_array($action, ['rename_role', 'save_permissions'], true) ? (int)($_POST['role_id'] ?? 0) : 0;
+$selectedRoleId = $postedRoleId > 0 ? $postedRoleId : (int)($_GET['role'] ?? ($roles[0]['id'] ?? 0));
 $roleStmt = $pdo->prepare('SELECT name FROM app_roles WHERE id=?'); $roleStmt->execute([$selectedRoleId]); $selectedRoleName = $roleStmt->fetchColumn() ?: '';
-$savedPermissions = [];
-if ($selectedRoleId) {
-    $q = $pdo->prepare('SELECT module_name,permission_name FROM app_role_permissions WHERE role_id=?');
-    $q->execute([$selectedRoleId]);
-    foreach ($q as $row) $savedPermissions[$row['module_name']][$row['permission_name']] = true;
-}
-$users = $canViewUserAccounts
-    ? $pdo->query("SELECT u.id,u.full_name,u.username,u.role_id,u.status,u.failed_login_attempts,u.locked_until,r.name AS role_name,p.account_type,pm.mode AS permission_mode FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id LEFT JOIN app_user_permission_modes pm ON pm.user_id=u.id ORDER BY u.id DESC")->fetchAll(PDO::FETCH_ASSOC)
-    : [];
-$userPermissionGrants = [];
-$rolePermissionGrants = [];
-$userPermissionGrantsForUi = [];
-if ($canViewUserAccounts) {
-    $userGrantQuery = $pdo->query('SELECT user_id, module_name, permission_name FROM app_user_permissions');
-    foreach ($userGrantQuery->fetchAll(PDO::FETCH_ASSOC) as $grant) {
-        $userPermissionGrants[(int)$grant['user_id']][(string)$grant['module_name']][] = (string)$grant['permission_name'];
+if ($selectedRoleName === 'Staff') {
+    foreach ($roles as $role) {
+        if ($role['name'] !== 'Staff') {
+            $selectedRoleId = (int)$role['id'];
+            $selectedRoleName = (string)$role['name'];
+            break;
+        }
     }
+}
+$canEditRoleAccess = static function (string $roleName, int $roleId) use ($authUser, $isManager, $isItSuperAdmin): bool {
+    if ($roleName === '' || $roleName === 'Staff' || $roleName === 'IT Super Admin') return false;
+    if ($roleName === 'Admin') return $isItSuperAdmin;
+    if ($isItSuperAdmin) return true;
+    if ($roleId === (int)($authUser['role_id'] ?? 0)) return false;
+    if ($isManager && $roleName === 'Manager') return false;
+    return true;
+};
+$selectedRoleCanEdit = $canEditRoleAccess((string)$selectedRoleName, $selectedRoleId);
+$users = $canViewUserAccounts
+    ? $pdo->query("SELECT u.id,u.full_name,u.username,u.role_id,u.status,u.failed_login_attempts,u.locked_until,r.name AS role_name,p.account_type FROM app_users u JOIN app_roles r ON r.id=u.role_id LEFT JOIN app_protected_accounts p ON p.user_id=u.id ORDER BY u.id DESC")->fetchAll(PDO::FETCH_ASSOC)
+    : [];
+$rolePermissionGrants = [];
+if ($canManagePermissions || $canViewUserAccounts) {
     $roleGrantQuery = $pdo->query('SELECT role_id, module_name, permission_name FROM app_role_permissions');
     foreach ($roleGrantQuery->fetchAll(PDO::FETCH_ASSOC) as $grant) {
         $rolePermissionGrants[(int)$grant['role_id']][(string)$grant['module_name']][] = (string)$grant['permission_name'];
     }
-    foreach ($users as &$listedUser) {
-        $listedId = (int)$listedUser['id'];
-        if (!in_array($listedUser['permission_mode'], ['inherit', 'custom'], true)) {
-            $listedUser['permission_mode'] = isset($userPermissionGrants[$listedId]) ? 'custom' : 'inherit';
+}
+$savedPermissions = [];
+foreach ($rolePermissionGrants[$selectedRoleId] ?? [] as $module => $grants) {
+    foreach ($grants as $permission) $savedPermissions[$module][$permission] = true;
+}
+$roleAccessStates = [];
+foreach ($roles as $role) {
+    $roleAccessStates[(int)$role['id']] = [];
+    foreach ($rolePermissionGrants[(int)$role['id']] ?? [] as $module => $grants) {
+        foreach (array_unique($grants) as $permission) {
+            if (in_array($permission, $permissions, true) || array_key_exists($permission, $additionalPermissionChoices[$module] ?? [])) {
+                $roleAccessStates[(int)$role['id']][$module][] = $permission;
+            }
         }
-        $userPermissionGrantsForUi[$listedId] = $listedUser['permission_mode'] === 'custom'
-            ? ($userPermissionGrants[$listedId] ?? [])
-            : ($rolePermissionGrants[(int)$listedUser['role_id']] ?? []);
     }
-    unset($listedUser);
+}
+$roleEditorPermissions = $isManager ? auth_effective_permissions($pdo, $authUser) : [];
+$roleAccessDisplayState = $roleAccessStates[$selectedRoleId] ?? [];
+if ($action === 'save_permissions' && $error !== '' && $selectedRoleId > 0) {
+    $roleAccessDisplayState = [];
+    foreach ((array)($_POST['access'] ?? []) as $module => $grants) {
+        if (!is_string($module) || !in_array($module, $modules, true) || !is_array($grants)) continue;
+        foreach ($grants as $permission) {
+            if (is_string($permission) && in_array($permission, $permissions, true)) {
+                $roleAccessDisplayState[$module][] = $permission;
+            }
+        }
+    }
+    foreach ((array)($_POST['extra_permissions'] ?? []) as $module => $grants) {
+        if (!is_string($module) || !isset($additionalPermissionChoices[$module]) || !is_array($grants)) continue;
+        foreach ($grants as $permission) {
+            if (is_string($permission) && array_key_exists($permission, $additionalPermissionChoices[$module])) {
+                $roleAccessDisplayState[$module][] = $permission;
+            }
+        }
+    }
 }
 $maintenanceEnabled = (string)$pdo->query("
     SELECT setting_value FROM app_security_settings
@@ -1491,19 +1655,6 @@ $availableSuccessfulBackups = array_values(array_filter(
 ));
 $lastSuccessfulBackup = $availableSuccessfulBackups[0] ?? null;
 
-function settings_access_level(array $saved, string $module): string {
-    $values = array_values(array_intersect(array_keys($saved[$module] ?? []), ['view','add','edit','delete','export']));
-    sort($values);
-    $map = [
-        '[]'=>'none', '["view"]'=>'view', '["add","view"]'=>'add',
-        '["add","edit","view"]'=>'edit', '["export","view"]'=>'export',
-        '["add","delete","edit","export","view"]'=>'full',
-        '["add","edit","export","view"]'=>'full'
-    ];
-    $key = json_encode($values);
-    return $map[$key] ?? 'none';
-}
-
 $requestedSectionParam = strtolower(trim((string)($_GET['section'] ?? $_GET['tab'] ?? '')));
 if (
     !$canManagePermissions
@@ -1579,6 +1730,40 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         .settings-table { width: 100%; border-collapse: collapse; font-size: 13px; }
         .settings-table th, .settings-table td { padding: 12px 14px; border-bottom: 1px solid #f1f5f9; text-align: left; }
         .settings-table th { white-space: nowrap; font-size: 12px; font-weight: 600; color: #64748b; background: #f8fafc; text-transform: uppercase; letter-spacing: 0.03em; border-bottom: 1px solid #e2e8f0; }
+        #section-roles .role-access-card { box-sizing: border-box; background: #fff; border: 1px solid #eaedf3; border-radius: 14px; padding: 24px 28px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03); font-family: Poppins, 'Segoe UI', sans-serif; }
+        #section-roles .role-access-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; flex-wrap: wrap; margin-bottom: 18px; }
+        #section-roles .role-access-heading h2 { margin: 0 0 5px; color: #1e293b; font-size: 16px; font-weight: 700; }
+        #section-roles .role-access-heading p { margin: 0; color: #64748b; font-size: 13px; line-height: 1.5; }
+        #section-roles .role-access-pills { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
+        #section-roles .role-access-pill { border: 1px solid #e2e8f0; border-radius: 9999px; padding: 6px 14px; background: #fff; color: #475569; font: 400 12.5px/1.35 Poppins, 'Segoe UI', sans-serif; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+        #section-roles .role-access-pill:hover { border-color: #cbd5e1; background: #f8fafc; }
+        #section-roles .role-access-pill[aria-selected="true"] { background: #08306b; border-color: #08306b; color: #fff; font-weight: 600; }
+        #section-roles .role-access-pill:focus-visible, #section-roles .role-access-check:focus-visible { outline: 3px solid rgba(8, 48, 107, .22); outline-offset: 2px; }
+        #section-roles .role-access-rename { display: flex; align-items: flex-end; gap: 9px; flex-wrap: wrap; margin: 0 0 16px; }
+        #section-roles .role-access-rename[hidden], #section-roles [data-role-panel][hidden] { display: none !important; }
+        #section-roles .role-access-rename label { display: flex; flex-direction: column; gap: 5px; color: #64748b; font-size: 12px; font-weight: 500; }
+        #section-roles .role-access-rename input { box-sizing: border-box; min-height: 36px; min-width: min(280px, 70vw); padding: 7px 11px; border: 1px solid #e2e8f0; border-radius: 8px; color: #1e293b; font: inherit; }
+        #section-roles .role-access-table-wrap { overflow-x: auto; }
+        #section-roles .role-access-table { width: 100%; min-width: 740px; border-collapse: collapse; font-size: 13px; }
+        #section-roles .role-access-table th { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; color: #64748b; background: #fff; font-size: 11.5px; font-weight: 600; text-align: center; text-transform: uppercase; letter-spacing: .035em; white-space: nowrap; }
+        #section-roles .role-access-table th:first-child { width: 34%; text-align: left; }
+        #section-roles .role-access-table td { padding: 11px 8px; border-bottom: 1px solid #f1f5f9; color: #1e293b; text-align: center; vertical-align: middle; }
+        #section-roles .role-access-table td:first-child { width: 34%; text-align: left; font-weight: 600; }
+        #section-roles .role-access-table tbody tr:hover > td { background: #f8fafc; }
+        #section-roles .role-access-table .role-extra-row td { padding-top: 7px; padding-bottom: 9px; }
+        #section-roles .role-access-table .role-extra-row:hover > td { background: #fff; }
+        #section-roles .role-access-check { width: 17px; height: 17px; margin: 0; accent-color: #08306b; cursor: pointer; vertical-align: middle; }
+        #section-roles .role-extra-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 16px; }
+        #section-roles .role-extra-controls > span { color: #64748b; font-size: 11.5px; font-weight: 600; }
+        #section-roles .role-extra-controls label { display: inline-flex; align-items: center; gap: 6px; color: #475569; font-size: 12px; font-weight: 400; cursor: pointer; }
+        #section-roles .role-access-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid #eef2f7; }
+        #section-roles .role-access-reset { min-height: 36px; padding: 7px 16px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; color: #475569; font: 500 13px Poppins, 'Segoe UI', sans-serif; cursor: pointer; }
+        #section-roles .role-access-reset:hover { background: #f8fafc; }
+        #section-roles .role-access-save { min-height: 36px; padding: 8px 18px; border: 0; border-radius: 8px; background: #08306b; color: #fff; font: 600 13px Poppins, 'Segoe UI', sans-serif; cursor: pointer; }
+        #section-roles .role-access-save:hover { background: #06234f; }
+        #section-roles .role-access-save:disabled, #section-roles .role-access-reset:disabled { opacity: .65; cursor: wait; }
+        #section-roles .role-access-unsaved { margin: 10px 0 0; color: #a16207; font-size: 12px; }
+        @media (max-width: 700px) { #section-roles .role-access-card { padding: 18px 16px; } #section-roles .role-access-pills { justify-content: flex-start; } }
         .settings-notice { padding: 12px 16px; margin-bottom: 16px; border-radius: 10px; background: #ecfdf5; color: #166534; border: 1px solid #bbf7d0; font-size: 13px; }
         .settings-error { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
         .settings-small { font-size: 13px; color: #64748b; margin: 0 0 18px; line-height: 1.5; }
@@ -1900,16 +2085,14 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                     && (int)$u['id'] !== (int)$authUser['id']));
                             $canManageTarget = auth_user_can($pdo, 'User Accounts', 'edit')
                                 && !$isTargetProtected
-                                && (!$isManager || ($u['role_name'] !== 'Admin' && (int)$u['id'] !== (int)$authUser['id']));
+                                && $u['role_name'] !== 'Admin'
+                                && (!$isManager || (!in_array($u['role_name'], ['Admin', 'Manager', 'IT Super Admin'], true) && (int)$u['id'] !== (int)$authUser['id']));
                             $canDeactivateTarget = auth_user_can($pdo, 'User Accounts', 'deactivate')
                                 && !$isTargetProtected
                                 && !($isTargetAdmin && $u['status'] === 'Active');
                             $canDeleteTarget = auth_user_can($pdo, 'User Accounts', 'delete')
                                 && !$isTargetProtected
                                 && !$isTargetAdmin;
-                            $canEditPermissionsTarget = $canManagePermissions
-                                && !$isTargetProtected
-                                && (int)$u['id'] !== (int)$authUser['id'];
                             $isLocked = auth_is_user_locked_out($u['locked_until'] ?? null);
                             $lockRemaining = $isLocked ? auth_lockout_remaining_minutes($u['locked_until'] ?? null) : 0;
                         ?>
@@ -1929,9 +2112,9 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                     <?php endif; ?>
                                 </td>
                                 <td style="text-align: right;">
-                                    <?php if ($canResetTarget || $canManageTarget || ($canManageTarget && $isLocked) || $canDeactivateTarget || $canDeleteTarget || $canEditPermissionsTarget): ?>
+                            <?php if ($canResetTarget || $canManageTarget || ($canManageTarget && $isLocked) || $canDeactivateTarget || $canDeleteTarget): ?>
                                     <div class="user-action-dropdown">
-                                        <button type="button" class="btn btn-secondary btn-sm user-action-trigger" aria-haspopup="true" aria-expanded="false">
+                                        <button type="button" class="btn btn-secondary btn-sm user-action-trigger" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
                                             <span>Options</span>
                                             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                                 <polyline points="6 9 12 15 18 9"></polyline>
@@ -1963,15 +2146,6 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                                     data-status="<?= settings_h($u['status']) ?>">
                                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                                                 <span>Edit</span>
-                                            </button>
-                                            <?php endif; ?>
-
-                                            <?php if ($canEditPermissionsTarget): ?>
-                                            <button type="button" class="user-action-item js-edit-user-permissions"
-                                                    data-id="<?= (int)$u['id'] ?>"
-                                                    data-mode="<?= settings_h($u['permission_mode']) ?>"
-                                                    data-permissions="<?= settings_h(json_encode($userPermissionGrantsForUi[(int)$u['id']] ?? [], JSON_UNESCAPED_UNICODE)) ?>">
-                                                <span>Permissions</span>
                                             </button>
                                             <?php endif; ?>
 
@@ -2041,97 +2215,122 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <section class="settings-page-section" id="section-roles" <?= $activeTab !== 'roles' ? 'hidden' : '' ?>>
             <div class="settings-tab-header-row">
                 <div>
-                    <h2 class="settings-tab-title">Roles &amp; Module Permissions</h2>
-                    <p class="settings-small" style="margin: 0;">Configure fine-grained module access levels and specific operational capabilities.</p>
+                    <h2 class="settings-tab-title">Users &amp; Roles</h2>
+                    <p class="settings-small" style="margin: 0;">Manage role access while preserving each role’s saved permissions.</p>
                 </div>
-                <form method="get" action="settings.php#section-roles" class="settings-inline" id="roleSelectForm">
-                    <label style="font-size: 13px; font-weight: 500; color: #64748b;">
-                        Select Role:
-                        <select name="role" onchange="this.form.submit()" style="min-width: 140px; padding: 6px 12px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                            <?php foreach ($roles as $role): ?>
-                                <option value="<?= $role['id'] ?>" <?= $selectedRoleId == (int)$role['id'] ? 'selected' : '' ?>>
-                                    <?= settings_h($role['name']) ?>
-                                </option>
-                            <?php endforeach; ?>
-                        </select>
-                    </label>
-                </form>
             </div>
-            <?php if ($selectedRoleName !== '' && !in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true)): ?>
-                <form method="post" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?> settings-inline" data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" style="margin: 0 0 14px;">
+            <div class="role-access-card" id="roles-permissions-section">
+                <div class="role-access-header">
+                    <div class="role-access-heading">
+                        <h2>Role Access Permissions</h2>
+                        <p>Manage module access and actions for each assigned role.</p>
+                    </div>
+                    <div class="role-access-pills" role="tablist" aria-label="Select a role">
+                        <?php foreach ($roles as $role): ?>
+                            <?php if ($role['name'] === 'Staff') continue; ?>
+                            <?php $roleIsRenamable = !in_array($role['name'], ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true); ?>
+                            <button type="button" class="role-access-pill" role="tab"
+                                    aria-selected="<?= (int)$role['id'] === $selectedRoleId ? 'true' : 'false' ?>"
+                                    aria-controls="rolePermissionEditor" data-role-id="<?= (int)$role['id'] ?>"
+                                    data-role-name="<?= settings_h($role['name']) ?>"
+                                    data-role-editable="<?= $canEditRoleAccess((string)$role['name'], (int)$role['id']) ? 'true' : 'false' ?>"
+                                    data-role-renamable="<?= $roleIsRenamable ? 'true' : 'false' ?>">
+                                <?= settings_h($role['name']) ?>
+                            </button>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+
+                <form method="post" id="roleAccessRenameForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?><?= $isManager ? ' js-manager-pin-confirm' : '' ?> role-access-rename"
+                      data-action-desc="renaming role <?= settings_h($selectedRoleName) ?>" <?= $selectedRoleName === '' || in_array($selectedRoleName, ['Admin', 'Manager', 'Staff', 'Accounting', 'IT Super Admin', 'Receptionist', 'Encoder', 'Pantry'], true) ? 'hidden' : '' ?>>
                     <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
                     <input type="hidden" name="action" value="rename_role">
                     <input type="hidden" name="tab" value="roles">
                     <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
-                    <label for="departmentRoleName" style="font-size: 13px; font-weight: 500; color: #64748b;">
-                        Department role name:
-                        <input type="text" name="role_name" id="departmentRoleName" value="<?= settings_h($selectedRoleName) ?>" maxlength="40" required style="min-width: 220px; padding: 6px 12px; border: 1px solid #e2e8f0; border-radius: 8px;">
+                    <input type="hidden" name="switch_to_role_id" value="">
+                    <?php if ($isManager): ?><input type="hidden" name="manager_security_pin" value=""><?php endif; ?>
+                    <label for="departmentRoleName">Department role name
+                        <input type="text" name="role_name" id="departmentRoleName" value="<?= in_array($action, ['save_permissions', 'rename_role'], true) && $error !== '' ? settings_h((string)($_POST['role_name'] ?? $selectedRoleName)) : settings_h($selectedRoleName) ?>" maxlength="40" required>
                     </label>
                     <button class="btn btn-secondary" type="submit">Update Role Name</button>
                 </form>
-            <?php endif; ?>
-            <div class="settings-section" id="roles-permissions-section">
 
-                <?php if ($selectedRoleName === 'Admin'): ?>
-                    <div class="settings-notice">
-                        <strong>Business Administrator:</strong> Has comprehensive business access. IT maintenance, diagnostics, and backup controls remain exclusive to the IT Super Admin.
-                    </div>
-                <?php elseif ($selectedRoleName === 'IT Super Admin'): ?>
-                    <div class="settings-notice">
-                        <strong>IT Super Admin:</strong> Protected technical role. Its capabilities are fixed and cannot be edited in this matrix.
-                    </div>
-                <?php else: ?>
-                    <form method="post" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>">
-                        <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-                        <input type="hidden" name="action" value="save_permissions">
-                        <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
+                <div class="settings-notice" data-role-panel="admin" <?= $selectedRoleName !== 'Admin' ? 'hidden' : '' ?>>
+                    <strong>Business Administrator:</strong> Has comprehensive business access. IT maintenance, diagnostics, and backup controls remain exclusive to the IT Super Admin.
+                </div>
+                <div class="settings-notice" data-role-panel="it-super-admin" <?= $selectedRoleName !== 'IT Super Admin' ? 'hidden' : '' ?>>
+                    <strong>IT Super Admin:</strong> Protected technical role. Its capabilities are fixed and cannot be edited in this matrix.
+                </div>
 
-                        <div class="settings-table-wrap">
-                            <table class="settings-table">
-                                <thead>
-                                    <tr>
-                                        <th>Module</th>
-                                        <th>Access Level &amp; Capabilities</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
+                <form method="post" id="rolePermissionEditor" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?><?= $isManager ? ' js-manager-pin-confirm' : '' ?>"
+                      data-action-desc="updating permissions for role <?= settings_h($selectedRoleName) ?>"
+                      data-role-editable="<?= $selectedRoleCanEdit ? 'true' : 'false' ?>"
+                      <?= !$selectedRoleCanEdit ? 'hidden' : '' ?>>
+                    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
+                    <input type="hidden" name="action" value="save_permissions">
+                    <input type="hidden" name="tab" value="roles">
+                    <input type="hidden" name="role_id" value="<?= $selectedRoleId ?>">
+                    <input type="hidden" name="switch_to_role_id" value="">
+                    <?php if ($isManager): ?><input type="hidden" name="manager_security_pin" value=""><?php endif; ?>
+
+                    <div class="role-access-table-wrap">
+                        <table class="role-access-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Module</th>
+                                    <?php foreach ($permissions as $permission): ?>
+                                        <th scope="col"><?= settings_h($permission) ?></th>
+                                    <?php endforeach; ?>
+                                </tr>
+                            </thead>
+                            <tbody>
                                 <?php foreach ($modules as $module): ?>
                                     <tr>
-                                        <td><strong><?= settings_h($module) ?></strong></td>
-                                        <td>
-                                            <select name="access[<?= settings_h($module) ?>]" style="min-width: 160px;">
-                                                <?php foreach (['none'=>'No Access','view'=>'View Only','add'=>'View & Add','edit'=>'View & Edit','export'=>'View & Export','full'=>'Full Access'] as $value => $label): ?>
-                                                    <option value="<?= $value ?>" <?= settings_access_level($savedPermissions, $module) === $value ? 'selected' : '' ?>>
-                                                        <?= $label ?>
-                                                    </option>
-                                                <?php endforeach; ?>
-                                            </select>
-                                            <?php if (isset($additionalPermissionChoices[$module])): ?>
-                                                <div class="settings-extra-permissions">
-                                                    <span>Additional operational permissions:</span>
+                                        <td><?= settings_h($module) ?></td>
+                                        <?php foreach ($permissions as $permission): ?>
+                                            <?php $checked = in_array($permission, $roleAccessDisplayState[$module] ?? [], true); ?>
+                                            <td>
+                                                <input class="role-access-check" type="checkbox"
+                                                       name="access[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>"
+                                                       data-role-permission data-module="<?= settings_h($module) ?>" data-permission="<?= settings_h($permission) ?>"
+                                                       aria-label="<?= settings_h($module . ' ' . ucfirst($permission)) ?>" <?= $checked ? 'checked' : '' ?>
+                                                       <?= ($isManager && empty($roleEditorPermissions[$module][$permission])) ? 'disabled' : '' ?>>
+                                            </td>
+                                        <?php endforeach; ?>
+                                    </tr>
+                                    <?php if (isset($additionalPermissionChoices[$module])): ?>
+                                        <tr class="role-extra-row">
+                                            <td colspan="<?= count($permissions) + 1 ?>">
+                                                <div class="role-extra-controls">
+                                                    <span>Additional permissions:</span>
                                                     <?php foreach ($additionalPermissionChoices[$module] as $permission => $label): ?>
+                                                        <?php $checked = in_array($permission, $roleAccessDisplayState[$module] ?? [], true); ?>
                                                         <label>
-                                                            <input type="checkbox" name="extra_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>"
-                                                                <?= isset($savedPermissions[$module][$permission]) ? 'checked' : '' ?>
-                                                                <?= ($isManager && $module === 'User Accounts' && $permission === 'deactivate') ? 'disabled' : '' ?>>
+                                                            <input class="role-access-check" type="checkbox" name="extra_permissions[<?= settings_h($module) ?>][]"
+                                                                   value="<?= settings_h($permission) ?>" data-role-permission
+                                                                   data-module="<?= settings_h($module) ?>" data-permission="<?= settings_h($permission) ?>"
+                                                                   aria-label="<?= settings_h($module . ' ' . $label) ?>" <?= $checked ? 'checked' : '' ?>
+                                                                   <?= ($isManager && empty($roleEditorPermissions[$module][$permission])) ? 'disabled' : '' ?>>
                                                             <?= settings_h($label) ?>
                                                         </label>
                                                     <?php endforeach; ?>
                                                 </div>
-                                            <?php endif; ?>
-                                        </td>
-                                    </tr>
+                                            </td>
+                                        </tr>
+                                    <?php endif; ?>
                                 <?php endforeach; ?>
-                                </tbody>
-                            </table>
-                        </div>
-
-                        <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
-                            <button class="btn btn-primary" type="submit">Save Permissions</button>
-                        </div>
-                    </form>
-                <?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="role-access-unsaved" id="roleAccessUnsaved" role="status" hidden>Unsaved permission changes</p>
+                    <div class="role-access-actions">
+                        <button class="role-access-reset" type="button" id="roleAccessReset">Reset</button>
+                        <button class="role-access-save" type="submit" id="roleAccessSave">Save Access</button>
+                    </div>
+                </form>
             </div>
+            <script type="application/json" id="roleAccessStates"><?= json_encode($roleAccessStates, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+            <script type="application/json" id="roleAccessDisplayState"><?= json_encode($roleAccessDisplayState, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
         </section>
         <?php endif; ?>
 
@@ -2387,10 +2586,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="addUserForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="creating a new user account">
+        <form method="post" id="addUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?><?= $isManager ? ' js-manager-pin-confirm' : '' ?>" data-action-desc="creating a new user account">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
             <input type="hidden" name="confirm_user_creation" id="confirmUserCreationInput" value="0">
+            <?php if ($isManager): ?><input type="hidden" name="manager_security_pin" value=""><?php endif; ?>
 
             <div class="modal-body">
                 <div class="form-grid">
@@ -2442,7 +2642,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <label for="addRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="addRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <?php if ($role['name'] !== 'IT Super Admin' && (!$isManager || $role['name'] !== 'Admin')): ?>
+                                <?php if (!in_array($role['name'], ['Staff', 'Admin', 'IT Super Admin'], true) && (!$isManager || $role['name'] !== 'Manager')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
                             <?php endforeach; ?>
@@ -2492,10 +2692,11 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
         </div>
 
-        <form method="post" id="editUserForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating user account details">
+        <form method="post" id="editUserForm" class="<?= $isBusinessAdmin ? 'js-pin-protected-form' : '' ?><?= $isManager ? ' js-manager-pin-confirm' : '' ?>" data-action-desc="updating user account details">
             <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
             <input type="hidden" name="action" value="save_user">
             <input type="hidden" name="id" id="editUserId" value="">
+            <?php if ($isManager): ?><input type="hidden" name="manager_security_pin" value=""><?php endif; ?>
 
             <div class="modal-body">
                 <div class="form-grid">
@@ -2513,11 +2714,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <label for="editRoleId">Role <span style="color: var(--danger);">*</span></label>
                         <select name="role_id" id="editRoleId" required>
                             <?php foreach ($roles as $role): ?>
-                                <?php if ($role['name'] !== 'IT Super Admin' && (!$isManager || $role['name'] !== 'Admin')): ?>
+                                <?php if (!in_array($role['name'], ['Staff', 'Admin', 'IT Super Admin'], true) && (!$isManager || $role['name'] !== 'Manager')): ?>
                                     <option value="<?= $role['id'] ?>"><?= settings_h($role['name']) ?></option>
                                 <?php endif; ?>
                             <?php endforeach; ?>
                         </select>
+                        <span id="editLegacyStaffRole" class="settings-small" hidden>Existing Staff assignment is retained pending an approved reassignment.</span>
+                        <input type="hidden" id="editLegacyStaffRoleId" value="" disabled>
                     </div>
 
                     <div class="form-field full-width">
@@ -2539,59 +2742,20 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 </div>
 <?php endif; ?>
 
-<?php if ($canManagePermissions): ?>
-<div class="modal" id="userPermissionsModal" role="dialog" aria-modal="true" aria-labelledby="userPermissionsTitle">
-    <div class="modal-dialog" style="max-width: 900px;">
-<div class="modal-header">
-    <div>
-        <h2 id="userPermissionsTitle">User Permission Overrides</h2>
-        <p id="userPermissionsSubtitle">Choose whether this account inherits its role permissions or uses a custom allowlist.</p>
-    </div>
-    <button type="button" class="modal-close" data-close-modal aria-label="Close dialog">&times;</button>
-</div>
-<form method="post" id="userPermissionsForm" class="<?= $requiresAccountPin ? 'js-pin-protected-form' : '' ?>" data-action-desc="updating a user permission override">
-    <input type="hidden" name="_csrf" value="<?= settings_h($csrf) ?>">
-    <input type="hidden" name="action" value="save_user_permissions">
-    <input type="hidden" name="tab" value="users">
-    <input type="hidden" name="user_id" id="permissionUserId" value="">
-    <div class="modal-body">
-        <div class="form-field" style="max-width: 360px; margin-bottom: 16px;">
-            <label for="permissionMode">Permission source</label>
-            <select name="permission_mode" id="permissionMode">
-                <option value="inherit">Inherit role permissions</option>
-                <option value="custom">Custom user permissions</option>
-            </select>
+<?php if ($isManager): ?>
+<div class="general-settings-confirm-overlay" id="managerRolePinModal" role="dialog" aria-modal="true" aria-labelledby="managerRolePinTitle" aria-describedby="managerRolePinDescription" aria-hidden="true">
+    <div class="general-settings-confirm-dialog">
+        <h2 id="managerRolePinTitle">Verify Manager Security PIN</h2>
+        <p id="managerRolePinDescription">Enter your personal 8-digit Security PIN to authorize this role or permission change.</p>
+        <div class="form-field" style="margin-top: 14px;">
+            <label for="managerRolePinInput">Your Security PIN</label>
+            <input type="password" id="managerRolePinInput" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="current-password" aria-describedby="managerRolePinError">
+            <div id="managerRolePinError" class="validation-note" role="alert" hidden></div>
         </div>
-        <div class="settings-notice" id="permissionModeHint">Inherited users receive the current permissions assigned to their role.</div>
-        <div id="userPermissionControls" class="settings-table-wrap" style="max-height: 52vh; overflow: auto;">
-            <?php foreach ($modules as $module): ?>
-                <fieldset style="border: 1px solid #e2e8f0; border-radius: 8px; margin: 0 0 10px; padding: 10px 12px;">
-                    <legend style="padding: 0 6px; font-weight: 700; color: #1e293b;"><?= settings_h($module) ?></legend>
-                    <div class="settings-extra-permissions" style="margin: 0; border: 0; padding: 0; background: transparent;">
-                        <?php foreach ($permissions as $permission): ?>
-                            <label>
-                                <input type="checkbox" name="user_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>">
-                                <?= settings_h(ucfirst($permission)) ?>
-                            </label>
-                        <?php endforeach; ?>
-                        <?php foreach ($additionalPermissionChoices[$module] ?? [] as $permission => $label): ?>
-                            <label>
-                                <input type="checkbox" name="user_permissions[<?= settings_h($module) ?>][]" value="<?= settings_h($permission) ?>"
-                                    data-permission-locked="<?= ($isManager && $module === 'User Accounts' && in_array($permission, ['delete', 'deactivate'], true)) ? '1' : '0' ?>"
-                                    <?= ($isManager && $module === 'User Accounts' && in_array($permission, ['delete', 'deactivate'], true)) ? 'disabled' : '' ?>>
-                                <?= settings_h($label) ?>
-                            </label>
-                        <?php endforeach; ?>
-                    </div>
-                </fieldset>
-            <?php endforeach; ?>
+        <div class="general-settings-confirm-actions">
+            <button type="button" class="btn btn-secondary" id="managerRolePinCancel">Cancel</button>
+            <button type="button" class="btn btn-primary" id="managerRolePinAuthorize">Verify and Continue</button>
         </div>
-    </div>
-    <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save User Permissions</button>
-    </div>
-</form>
     </div>
 </div>
 <?php endif; ?>
@@ -3123,7 +3287,26 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             document.getElementById('editUserId').value = btn.dataset.id;
             document.getElementById('editFullName').value = btn.dataset.fullname;
             document.getElementById('editUsername').value = btn.dataset.username;
-            document.getElementById('editRoleId').value = btn.dataset.roleId;
+            const roleSelect = document.getElementById('editRoleId');
+            const legacyRoleHint = document.getElementById('editLegacyStaffRole');
+            const legacyRoleId = document.getElementById('editLegacyStaffRoleId');
+            const isLegacyStaff = btn.dataset.roleName === 'Staff';
+            roleSelect.disabled = isLegacyStaff;
+            roleSelect.dataset.initialRoleId = btn.dataset.roleId || '';
+            if (isLegacyStaff) {
+                roleSelect.removeAttribute('name');
+                legacyRoleId.name = 'role_id';
+                legacyRoleId.value = btn.dataset.roleId || '';
+                legacyRoleId.dataset.initialRoleId = btn.dataset.roleId || '';
+                legacyRoleId.disabled = false;
+                legacyRoleHint.hidden = false;
+            } else {
+                roleSelect.name = 'role_id';
+                roleSelect.value = btn.dataset.roleId;
+                legacyRoleId.removeAttribute('name');
+                legacyRoleId.disabled = true;
+                legacyRoleHint.hidden = true;
+            }
             document.getElementById('editStatus').value = btn.dataset.status;
 
             const statusSelect = document.getElementById('editStatus');
@@ -3133,39 +3316,82 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         });
     });
 
-    const userPermissionsModal = document.getElementById('userPermissionsModal');
-    const permissionMode = document.getElementById('permissionMode');
-    const permissionControls = document.getElementById('userPermissionControls');
-    const permissionModeHint = document.getElementById('permissionModeHint');
-    const updatePermissionMode = () => {
-        const inherited = !permissionMode || permissionMode.value === 'inherit';
-        if (permissionControls) {
-            permissionControls.querySelectorAll('input[type="checkbox"]').forEach((input) => {
-                input.disabled = inherited || input.dataset.permissionLocked === '1';
-            });
-        }
-        if (permissionModeHint) {
-            permissionModeHint.textContent = inherited
-                ? 'Inherited users receive the current permissions assigned to their role.'
-                : 'Custom permissions replace the role grants. Unchecked permissions will be denied.';
-        }
+    const managerPinModal = document.getElementById('managerRolePinModal');
+    const managerPinInput = document.getElementById('managerRolePinInput');
+    const managerPinError = document.getElementById('managerRolePinError');
+    let managerPinPendingForm = null;
+    let managerPinSubmitting = false;
+    const closeManagerPinModal = () => {
+        const returnFocus = managerPinPendingForm?.querySelector('[type="submit"]');
+        managerPinModal?.classList.remove('open');
+        managerPinModal?.setAttribute('aria-hidden', 'true');
+        if (managerPinInput) managerPinInput.value = '';
+        if (managerPinError) { managerPinError.hidden = true; managerPinError.textContent = ''; }
+        managerPinPendingForm = null;
+        managerPinSubmitting = false;
+        returnFocus?.focus();
     };
-    if (permissionMode) permissionMode.addEventListener('change', updatePermissionMode);
-    document.querySelectorAll('.js-edit-user-permissions').forEach((button) => {
-        button.addEventListener('click', () => {
-            const form = document.getElementById('userPermissionsForm');
-            if (!form || !permissionMode || !permissionControls) return;
-            document.getElementById('permissionUserId').value = button.dataset.id || '';
-            permissionMode.value = button.dataset.mode === 'custom' ? 'custom' : 'inherit';
-            const selected = JSON.parse(button.dataset.permissions || '{}');
-            permissionControls.querySelectorAll('input[type="checkbox"]').forEach((input) => {
-                const module = input.name.match(/^user_permissions\[([^\]]+)\]/);
-                const grants = module ? selected[module[1]] || [] : [];
-                input.checked = Array.isArray(grants) && grants.includes(input.value);
-            });
-            updatePermissionMode();
-            openModal(userPermissionsModal);
+    document.querySelectorAll('.js-manager-pin-confirm').forEach(form => {
+        form.addEventListener('submit', event => {
+            if (event.defaultPrevented || form.dataset.managerPinVerified === 'true') return;
+            const needsPin = form.id !== 'editUserForm'
+                || String(form.elements.role_id?.value || '') !== String(form.elements.role_id?.dataset.initialRoleId || '');
+            if (!needsPin) return;
+            event.preventDefault();
+            managerPinPendingForm = form;
+            const description = managerPinModal?.querySelector('#managerRolePinDescription');
+            if (description) description.textContent = `Enter your personal 8-digit Security PIN to authorize ${form.dataset.actionDesc || 'this role or permission change'}.`;
+            if (managerPinModal) {
+                managerPinModal.classList.add('open');
+                managerPinModal.setAttribute('aria-hidden', 'false');
+                managerPinInput?.focus();
+            }
         });
+    });
+    document.getElementById('managerRolePinCancel')?.addEventListener('click', closeManagerPinModal);
+    document.getElementById('managerRolePinAuthorize')?.addEventListener('click', () => {
+        const form = managerPinPendingForm;
+        if (!form || managerPinSubmitting) return;
+        const pin = managerPinInput?.value || '';
+        if (!/^[0-9]{8}$/.test(pin)) {
+            if (managerPinError) {
+                managerPinError.textContent = 'Enter your registered 8-digit Security PIN.';
+                managerPinError.hidden = false;
+            }
+            managerPinInput?.focus();
+            return;
+        }
+        const hiddenPin = form.querySelector('[name="manager_security_pin"]');
+        if (!hiddenPin) return;
+        hiddenPin.value = pin;
+        if (managerPinInput) managerPinInput.value = '';
+        form.dataset.managerPinVerified = 'true';
+        managerPinSubmitting = true;
+        managerPinModal?.classList.remove('open');
+        managerPinModal?.setAttribute('aria-hidden', 'true');
+        if (form.id === 'rolePermissionEditor') {
+            const saveButton = document.getElementById('roleAccessSave');
+            if (saveButton) { saveButton.disabled = true; saveButton.textContent = 'Saving…'; }
+        }
+        form.requestSubmit();
+    });
+    managerPinModal?.addEventListener('click', event => {
+        if (event.target === managerPinModal) closeManagerPinModal();
+    });
+    managerPinInput?.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            document.getElementById('managerRolePinAuthorize')?.click();
+        } else if (event.key === 'Escape') {
+            event.preventDefault();
+            closeManagerPinModal();
+        }
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && managerPinModal?.classList.contains('open')) {
+            event.preventDefault();
+            closeManagerPinModal();
+        }
     });
 
     // Reset Password Modal Trigger
@@ -3475,6 +3701,185 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     overlay.addEventListener('click', (e) => {
         if (e.target === overlay && cancelBtn) cancelBtn.click();
     });
+})();
+</script>
+<script>
+(() => {
+    const section = document.getElementById('section-roles');
+    const form = document.getElementById('rolePermissionEditor');
+    const statesNode = document.getElementById('roleAccessStates');
+    const roleButtons = Array.from(section?.querySelectorAll('.role-access-pill') || []);
+    const resetButton = document.getElementById('roleAccessReset');
+    const unsavedNotice = document.getElementById('roleAccessUnsaved');
+    const renameForm = document.getElementById('roleAccessRenameForm');
+    const renameInput = document.getElementById('departmentRoleName');
+    if (!section || !form || !statesNode || section.dataset.roleAccessBound === 'true') return;
+    section.dataset.roleAccessBound = 'true';
+
+    let savedStates = {};
+    try { savedStates = JSON.parse(statesNode.textContent || '{}'); } catch (_) { savedStates = {}; }
+    let currentRoleId = String(form.elements.role_id.value || roleButtons.find(button => button.getAttribute('aria-selected') === 'true')?.dataset.roleId || '');
+    const permissionInputs = Array.from(form.querySelectorAll('[data-role-permission]'));
+    const roleNameById = Object.fromEntries(roleButtons.map(button => [button.dataset.roleId, button.dataset.roleName || '']));
+    const roleCanRename = id => roleButtons.find(button => button.dataset.roleId === String(id))?.dataset.roleRenamable === 'true';
+    const roleNameInput = () => renameForm?.querySelector('[name="role_name"]');
+
+    const setRoleChecks = state => {
+        for (const input of permissionInputs) {
+            input.checked = (state?.[input.dataset.module] || []).includes(input.dataset.permission);
+        }
+    };
+    const collectState = () => {
+        const state = {};
+        for (const input of permissionInputs) {
+            if (!input.checked) continue;
+            (state[input.dataset.module] ||= []).push(input.dataset.permission);
+        }
+        for (const values of Object.values(state)) values.sort();
+        return state;
+    };
+    const normalizedState = state => {
+        const normalized = {};
+        for (const [module, values] of Object.entries(state || {})) {
+            if (values?.length) normalized[module] = [...new Set(values)].sort();
+        }
+        return JSON.stringify(normalized);
+    };
+    const hasPermissionChanges = () => normalizedState(collectState()) !== normalizedState(savedStates[currentRoleId]);
+    const updateUnsaved = () => {
+        const permissionsChanged = hasPermissionChanges();
+        const nameChanged = !!roleCanRename(currentRoleId) && !!roleNameInput() && roleNameInput().value.trim() !== (roleNameById[currentRoleId] || '');
+        if (unsavedNotice) unsavedNotice.hidden = !(permissionsChanged || nameChanged);
+        return permissionsChanged || nameChanged;
+    };
+    const showRole = id => {
+        const button = roleButtons.find(item => item.dataset.roleId === String(id));
+        if (!button) return;
+        currentRoleId = String(id);
+        roleButtons.forEach(item => {
+            const selected = item === button;
+            item.setAttribute('aria-selected', selected ? 'true' : 'false');
+            item.tabIndex = selected ? 0 : -1;
+        });
+        form.elements.role_id.value = currentRoleId;
+        form.dataset.roleEditable = button.dataset.roleEditable || 'false';
+        form.dataset.actionDesc = `updating permissions for role ${button.dataset.roleName || ''}`;
+        form.hidden = button.dataset.roleEditable !== 'true';
+        section.querySelector('[data-role-panel="admin"]').hidden = button.dataset.roleName !== 'Admin';
+        section.querySelector('[data-role-panel="it-super-admin"]').hidden = button.dataset.roleName !== 'IT Super Admin';
+        if (renameForm) {
+            renameForm.hidden = !roleCanRename(currentRoleId);
+            renameForm.elements.role_id.value = currentRoleId;
+            renameForm.dataset.actionDesc = `renaming role ${button.dataset.roleName || ''}`;
+            if (roleNameInput()) roleNameInput().value = button.dataset.roleName || '';
+        }
+        setRoleChecks(savedStates[currentRoleId] || {});
+        updateUnsaved();
+    };
+
+    let roleDecisionOpen = false;
+    roleButtons.forEach(button => {
+        button.tabIndex = button.getAttribute('aria-selected') === 'true' ? 0 : -1;
+        button.addEventListener('click', () => {
+            const nextId = String(button.dataset.roleId || '');
+            if (!nextId || nextId === currentRoleId) return;
+            if (!updateUnsaved()) {
+                showRole(nextId);
+                return;
+            }
+            if (roleDecisionOpen || !window.KatungganMessage?.choose) return;
+            roleDecisionOpen = true;
+            window.KatungganMessage.choose({
+                title: 'Unsaved Role Changes',
+                message: 'Save your current role changes before switching, discard them, or stay on this role.',
+                actions: [
+                    { label: 'Save Changes', value: 'save', primary: true },
+                    { label: 'Discard Changes', value: 'discard', danger: true },
+                    { label: 'Cancel', value: 'cancel' }
+                ]
+            }).then(choice => {
+                roleDecisionOpen = false;
+                if (choice === 'discard') {
+                    showRole(nextId);
+                    return;
+                }
+                if (choice !== 'save') return;
+                const permissionsChanged = hasPermissionChanges();
+                const editedName = roleNameInput()?.value.trim() || '';
+                const nameChanged = !!roleCanRename(currentRoleId) && editedName !== (roleNameById[currentRoleId] || '');
+                if (nameChanged && !permissionsChanged && renameForm) {
+                    const renameTarget = renameForm.elements.namedItem('switch_to_role_id');
+                    if (renameTarget) renameTarget.value = nextId;
+                    renameForm.requestSubmit();
+                    return;
+                }
+                const switchTarget = form.elements.namedItem('switch_to_role_id');
+                if (switchTarget) switchTarget.value = nextId;
+                let roleNameField = form.querySelector('[name="role_name"]');
+                if (roleNameField) roleNameField.remove();
+                if (nameChanged) {
+                    roleNameField = document.createElement('input');
+                    roleNameField.type = 'hidden';
+                    roleNameField.name = 'role_name';
+                    roleNameField.value = editedName;
+                    form.appendChild(roleNameField);
+                }
+                form.requestSubmit();
+            });
+        });
+        button.addEventListener('keydown', event => {
+            const index = roleButtons.indexOf(button);
+            let nextIndex = null;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (index + 1) % roleButtons.length;
+            if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (index - 1 + roleButtons.length) % roleButtons.length;
+            if (event.key === 'Home') nextIndex = 0;
+            if (event.key === 'End') nextIndex = roleButtons.length - 1;
+            if (nextIndex !== null) {
+                event.preventDefault();
+                roleButtons[nextIndex].click();
+                roleButtons[nextIndex].focus();
+            }
+        });
+    });
+
+    permissionInputs.forEach(input => input.addEventListener('change', () => {
+        if (['add', 'edit', 'delete', 'export'].includes(input.dataset.permission) && input.checked) {
+            const viewInput = permissionInputs.find(item => item.dataset.module === input.dataset.module && item.dataset.permission === 'view');
+            if (viewInput) viewInput.checked = true;
+        } else if (input.dataset.permission === 'view' && !input.checked) {
+            for (const dependent of permissionInputs) {
+                if (dependent.dataset.module === input.dataset.module && ['add', 'edit', 'delete', 'export'].includes(dependent.dataset.permission)) {
+                    dependent.checked = false;
+                }
+            }
+        }
+        updateUnsaved();
+    }));
+    if (roleNameInput()) roleNameInput().addEventListener('input', updateUnsaved);
+
+    resetButton?.addEventListener('click', () => {
+        setRoleChecks(savedStates[currentRoleId] || {});
+        if (roleNameInput()) roleNameInput().value = roleNameById[currentRoleId] || '';
+        updateUnsaved();
+    });
+    form.addEventListener('submit', event => {
+        if (event.defaultPrevented) {
+            if (form.dataset.rolePinRequired === 'true') form.dataset.awaitingPin = 'true';
+            return;
+        }
+        if (form.dataset.submitting === 'true') {
+            event.preventDefault();
+            return;
+        }
+        form.dataset.submitting = 'true';
+        const saveButton = document.getElementById('roleAccessSave');
+        if (saveButton) {
+            saveButton.disabled = true;
+            saveButton.textContent = 'Saving…';
+        }
+    });
+    setRoleChecks(JSON.parse(document.getElementById('roleAccessDisplayState')?.textContent || '{}'));
+    updateUnsaved();
 })();
 </script>
 <script src="js/settings-tabs.js?v=20261224_05" defer></script>

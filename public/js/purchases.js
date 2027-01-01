@@ -4,6 +4,106 @@
  */
 
 document.addEventListener('DOMContentLoaded', function () {
+    // Delegated PO row overflow controller supports rows that are later replaced.
+    let openPoRowMenu = null;
+    function closePoRowMenu(restoreFocus) {
+        if (!openPoRowMenu) return;
+        const state = openPoRowMenu;
+        state.menu.hidden = true;
+        state.menu.classList.remove('is-portaled');
+        state.menu.style.removeProperty('left');
+        state.menu.style.removeProperty('top');
+        if (state.home && state.menu.parentNode !== state.home) {
+            state.home.insertBefore(state.menu, state.nextSibling?.parentNode === state.home ? state.nextSibling : null);
+        }
+        state.trigger.setAttribute('aria-expanded', 'false');
+        openPoRowMenu = null;
+        if (restoreFocus) state.trigger.focus();
+    }
+
+    function openPoRowOverflow(trigger) {
+        const wrapper = trigger.closest('.po-row-overflow');
+        const menu = wrapper?.querySelector('.po-row-overflow-menu');
+        if (!wrapper || !menu) return;
+        const home = menu.parentNode;
+        const nextSibling = menu.nextSibling;
+        document.body.appendChild(menu);
+        menu.hidden = false;
+        menu.classList.add('is-portaled');
+        const triggerRect = trigger.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, triggerRect.right - menuRect.width));
+        const below = window.innerHeight - triggerRect.bottom;
+        const top = below >= menuRect.height + 8 || triggerRect.top < menuRect.height
+            ? Math.min(window.innerHeight - menuRect.height - 8, triggerRect.bottom + 6)
+            : Math.max(8, triggerRect.top - menuRect.height - 6);
+        menu.style.left = left + 'px';
+        menu.style.top = top + 'px';
+        trigger.setAttribute('aria-expanded', 'true');
+        openPoRowMenu = { trigger, menu, home, nextSibling };
+        menu.querySelector('.open-cancel-btn')?.focus({ preventScroll: true });
+    }
+
+    document.addEventListener('click', function (event) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        const trigger = target.closest('.po-row-overflow-trigger');
+        if (trigger) {
+            event.preventDefault();
+            if (openPoRowMenu?.trigger === trigger) closePoRowMenu(false);
+            else {
+                closePoRowMenu(false);
+                openPoRowOverflow(trigger);
+            }
+            return;
+        }
+        if (openPoRowMenu && !openPoRowMenu.menu.contains(target)) closePoRowMenu(false);
+        else if (openPoRowMenu && target.closest('.open-cancel-btn')) closePoRowMenu(false);
+    });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && openPoRowMenu) {
+            event.preventDefault();
+            closePoRowMenu(true);
+            return;
+        }
+        const trigger = event.target instanceof Element ? event.target.closest('.po-row-overflow-trigger') : null;
+        if (trigger && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            event.preventDefault();
+            if (openPoRowMenu?.trigger !== trigger) {
+                closePoRowMenu(false);
+                openPoRowOverflow(trigger);
+            }
+            openPoRowMenu?.menu.querySelector('.open-cancel-btn')?.focus();
+        }
+    });
+
+    window.addEventListener('resize', function () {
+        if (openPoRowMenu) closePoRowMenu(false);
+    });
+    window.addEventListener('scroll', function () {
+        if (openPoRowMenu) closePoRowMenu(false);
+    }, true);
+
+    function activatePurchaseOrderRow(row) {
+        row.querySelector('.view-po-btn')?.click();
+    }
+
+    document.addEventListener('click', function (event) {
+        const target = event.target instanceof Element ? event.target : null;
+        const row = target?.closest('#poTable tbody tr.po-clickable-row');
+        if (!target || !row || target.closest('button, a, input, select, textarea, label, summary, [role="button"], [contenteditable="true"], .po-row-overflow')) return;
+        activatePurchaseOrderRow(row);
+    });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const row = event.target instanceof Element ? event.target.closest('#poTable tbody tr.po-clickable-row') : null;
+        if (!row || event.target !== row) return;
+        event.preventDefault();
+        activatePurchaseOrderRow(row);
+    });
+
     const poSearchForm = document.getElementById('poSearchForm');
     const poSearchInput = poSearchForm?.querySelector('input[name="search"]');
     if (poSearchForm && poSearchInput) {
@@ -873,7 +973,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const table = document.createElement('table');
         table.className = 'rcv-items-table';
         const colgroup = document.createElement('colgroup');
-        ['28%', '10%', '13%', '15%', '15%', '19%'].forEach(function (width) {
+        ['34%', '12%', '18%', '18%', '18%'].forEach(function (width) {
             const col = document.createElement('col');
             col.style.width = width;
             colgroup.appendChild(col);
@@ -892,7 +992,7 @@ document.addEventListener('DOMContentLoaded', function () {
         itemHeadingLabel.textContent = 'Item';
         itemHeadingContent.append(selectAll, itemHeadingLabel);
         itemColumnHeading.appendChild(itemHeadingContent);
-        const headings = ['Status', 'Qty Ordered', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
+        const headings = ['Status', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
         headingRow.appendChild(itemColumnHeading);
         headings.forEach(function (text) {
             const th = document.createElement('th');
@@ -927,8 +1027,9 @@ document.addEventListener('DOMContentLoaded', function () {
             status.className = 'status-pill ' + (item.item_status === 'Partially Received' ? 'status-partially-received' : 'status-pending-approval');
             status.textContent = item.item_status || 'Pending';
 
-            const orderedCell = document.createElement('td');
+            const orderedCell = document.createElement('div');
             orderedCell.className = 'rcv-ordered-cell';
+            orderedCell.hidden = true;
             const orderedInput = field('number', key + '_ordered_' + itemId, '', item.quantity_ordered ?? '');
             orderedInput.className = 'rcv-ordered-quantity';
             orderedInput.step = '0.001';
@@ -991,7 +1092,7 @@ document.addEventListener('DOMContentLoaded', function () {
             itemCell.className = 'rcv-item-cell';
             const itemContent = document.createElement('div');
             itemContent.className = 'rcv-item-content';
-            itemContent.append(checkbox, itemTitle);
+            itemContent.append(checkbox, itemTitle, orderedCell);
             itemCell.appendChild(itemContent);
             const quantityCell = document.createElement('td');
             quantityCell.appendChild(quantityInput);
@@ -1027,7 +1128,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 actionCell.appendChild(deleteButton);
             }
             if (!actionCell.hasChildNodes()) actionCell.textContent = formatQty(null);
-            row.append(itemCell, statusCell, orderedCell, quantityCell, costCell, actionCell);
+            row.append(itemCell, statusCell, quantityCell, costCell, actionCell);
 
             checkbox.addEventListener('change', function () {
                 if (checkbox.checked) {
@@ -1337,7 +1438,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const submitButton = this.querySelector('button[type="submit"]');
         if (submitButton) {
             submitButton.disabled = true;
-            submitButton.textContent = 'Cancellingâ€¦';
+            submitButton.textContent = 'Cancelling…';
         }
     });
     deletePoItemForm?.addEventListener('submit', function (event) {
@@ -1624,7 +1725,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             html += '<section class="receipt-history-group">';
                             html += '<div class="receipt-history-group-header">';
                             html += '<div><strong>' + escapeHtml(r.receipt_reference || 'Receipt') + '</strong>';
-                            html += '<div class="description-sub">' + escapeHtml(formatDisplayDate(r.receipt_date)) + ' Â· ' + escapeHtml(r.supplier_name || 'Supplier not recorded') + '</div></div>';
+                            html += '<div class="description-sub">' + escapeHtml(formatDisplayDate(r.receipt_date)) + ' · ' + escapeHtml(r.supplier_name || '—') + '</div></div>';
                             html += '<div>';
                             if (appStatus === 'Pending' || appStatus === 'Pending Excess Approval') {
                                 html += '<span class="status-pill status-pending-approval">Pending Approval</span> ';
@@ -1687,7 +1788,7 @@ document.addEventListener('DOMContentLoaded', function () {
                                     html += '<button type="submit" class="btn btn-primary btn-sm" style="min-height: 26px; padding: 3px 8px; font-size: 11px;">Approve</button>';
                                     html += '</form>';
 
-                                    html += '<form method="POST" action="purchases.php" style="margin: 0;" onsubmit="var re=prompt(\'Reason for rejecting excess:\'); if(!re) return false; this.rejection_reason.value=re;">';
+                                    html += '<form method="POST" action="purchases.php" class="js-reject-excess-form" style="margin: 0;">';
                                     html += '<input type="hidden" name="_csrf" value="' + csrfToken + '">';
                                     html += '<input type="hidden" name="action" value="reject_excess">';
                                     html += '<input type="hidden" name="receipt_id" value="' + r.id + '">';
@@ -1730,6 +1831,45 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
         });
     });
+
+    if (poDetailsBody && poDetailsBody.dataset.rejectReasonBound !== 'true') {
+        poDetailsBody.dataset.rejectReasonBound = 'true';
+        poDetailsBody.addEventListener('submit', function (event) {
+            const form = event.target;
+            if (!(form instanceof HTMLFormElement) || !form.matches('.js-reject-excess-form')) return;
+            if (form.dataset.reasonConfirmed === 'true') {
+                delete form.dataset.reasonConfirmed;
+                return;
+            }
+            event.preventDefault();
+            if (form.dataset.reasonPending === 'true') return;
+            form.dataset.reasonPending = 'true';
+            if (!window.KatungganMessage?.requestText) {
+                delete form.dataset.reasonPending;
+                return;
+            }
+            window.KatungganMessage.requestText({
+                title: 'Reject Excess Delivery',
+                message: 'Enter the reason for rejecting the pending excess delivery.',
+                label: 'Rejection reason',
+                confirmLabel: 'Reject Delivery',
+                requiredMessage: 'A rejection reason is required.'
+            }).then(function (reason) {
+                delete form.dataset.reasonPending;
+                if (reason === null || !form.isConnected) return;
+                const reasonInput = form.elements.namedItem('rejection_reason');
+                if (!(reasonInput instanceof HTMLInputElement)) return;
+                reasonInput.value = reason;
+                form.dataset.reasonConfirmed = 'true';
+                const submitButton = form.querySelector('button[type="submit"]');
+                if (submitButton) {
+                    submitButton.disabled = true;
+                    submitButton.textContent = 'Processing…';
+                }
+                form.requestSubmit();
+            });
+        });
+    }
 
     const refreshedPoId = new URLSearchParams(window.location.search).get('view_po');
     if (/^\d+$/.test(refreshedPoId || '')) {
@@ -1860,7 +2000,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const section = pendingReportSection?.value || 'checklist';
             const originalLabel = generatePendingItemsPrint.textContent;
             generatePendingItemsPrint.disabled = true;
-            generatePendingItemsPrint.textContent = 'Preparingâ€¦';
+            generatePendingItemsPrint.textContent = 'Preparing…';
 
             fetch('purchases.php?api=pending_purchase_items', {
                 method: 'GET',

@@ -14,6 +14,21 @@ function app_general_setting_keys(): array
     ];
 }
 
+/**
+ * Escape a value for visible HTML text and use one placeholder for absent values.
+ * Numeric zero and non-empty Unicode text are preserved as supplied.
+ */
+function app_display_value(mixed $value): string
+{
+    if ($value === null || (is_string($value) && trim($value) === '')) {
+        return "\u{2014}";
+    }
+    if (is_bool($value)) {
+        $value = $value ? '1' : '0';
+    }
+    return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
 function app_general_settings(PDO $pdo, bool $refresh = false): array
 {
     static $cache = [];
@@ -58,12 +73,13 @@ function app_currency_symbol(?PDO $pdo = null): string
     $settings = app_general_settings($pdo);
     $code = strtoupper(trim((string)($settings['currency_code'] ?? '')));
     $symbol = trim((string)($settings['currency_symbol'] ?? ''));
-    return $symbol !== '' ? $symbol : (app_currency_symbols()[$code] ?? '');
+    $knownSymbol = app_currency_symbols()[$code] ?? '';
+    return $knownSymbol !== '' ? $knownSymbol : $symbol;
 }
 
 function app_money(float|int|string|null $amount, ?PDO $pdo = null, int $decimals = 2): string
 {
-    if ($amount === null || $amount === '') return '—';
+    if ($amount === null || (is_string($amount) && trim($amount) === '')) return app_display_value(null);
     $pdo ??= $GLOBALS['pdo'] ?? null;
     $number = number_format((float)$amount, max(0, min(6, $decimals)));
     $symbol = app_currency_symbol($pdo);
@@ -95,7 +111,7 @@ function app_date_format(?PDO $pdo = null): string
 
 function app_format_date(string|null $value, ?PDO $pdo = null, bool $includeTime = false): string
 {
-    if ($value === null || trim($value) === '') return '—';
+    if ($value === null || trim($value) === '') return app_display_value(null);
     try {
         $date = new DateTimeImmutable($value, app_time_zone($pdo));
     } catch (Throwable) {
