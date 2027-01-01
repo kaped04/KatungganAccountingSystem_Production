@@ -81,20 +81,24 @@ try {
         if ($action === 'create_manual_entry') {
             auth_require_permission($pdo, 'General Ledger', 'add');
             $entryType = trim((string)($_POST['entry_type'] ?? ''));
+            $fundAction = trim((string)($_POST['fund_action'] ?? ''));
             $entryDate = trim((string)($_POST['entry_date'] ?? date('Y-m-d')));
             $description = trim((string)($_POST['description'] ?? ''));
             $amountRaw = trim((string)($_POST['amount'] ?? ''));
             $debitAccountId = filter_var($_POST['debit_account_id'] ?? null, FILTER_VALIDATE_INT);
             $creditAccountId = filter_var($_POST['credit_account_id'] ?? null, FILTER_VALIDATE_INT);
 
-            if (!in_array($entryType, ['Advance','Return','Liquidation','Refund','Bank Transfer'], true)) throw new RuntimeException('Choose a valid journal-entry type.');
-            $isBankTransfer = $entryType === 'Bank Transfer';
+            if ($entryType !== 'Revolving Petty Cash') throw new RuntimeException('Choose the Revolving Petty Cash journal type.');
+            $entryType = match ($fundAction) {
+                'issue' => 'Advance',
+                'return' => 'Return',
+                default => throw new RuntimeException('Choose a valid Revolving Petty Cash action.'),
+            };
             $date = DateTime::createFromFormat('!Y-m-d', $entryDate);
             if (!$date || $date->format('Y-m-d') !== $entryDate) throw new RuntimeException('Choose a valid transaction date.');
             if ($description === '' || mb_strlen($description) > 500) throw new RuntimeException('Enter a description of 500 characters or fewer.');
             if (!preg_match('/^\d{1,10}(?:\.\d{1,2})?$/', $amountRaw) || (float)$amountRaw <= 0) throw new RuntimeException('Enter a positive amount with up to two decimal places.');
-            $parent = in_array($entryType, ['Return','Liquidation','Refund'], true)
-                ? (int)($_POST['advance_id'] ?? 0) : null;
+            $parent = $entryType === 'Return' ? (int)($_POST['advance_id'] ?? 0) : null;
             $token = (string)($_POST['manual_token'] ?? '');
             if (!preg_match('/^[a-f0-9]{32}$/D', $token) || !isset($_SESSION['manual_tokens'][$token])) {
                 throw new RuntimeException('This form has expired or was already submitted.');
@@ -103,23 +107,20 @@ try {
             if ($entryType !== 'Return' && $debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
 
             $reference = '';
-            $sourceTable = $isBankTransfer ? 'manual_bank_transfer' : 'manual_revolving';
-            $referencePrefix = $isBankTransfer ? 'TRF' : 'REV';
+            $sourceTable = 'manual_revolving';
             $pdo->beginTransaction();
-            $sourceKey = ($isBankTransfer ? 'transfer:' : 'fund:' . $entryType . ':') . $token;
-            $reference = $referencePrefix . '-' . date('Ymd') . '-' . strtoupper(substr($token,0,12));
-            if (!$isBankTransfer) {
-                if ($entryType === 'Return') {
-                    if (!$parent) throw new RuntimeException('Choose the original revolving fund advance for this cash return.');
-                    $returnAccounts = gl_fund_return_accounts($pdo, (int)$parent);
-                    $debitAccountId = $returnAccounts['debit_account_id'];
-                    $creditAccountId = $returnAccounts['credit_account_id'];
-                }
-                if (!$debitAccountId || !$creditAccountId) throw new RuntimeException('Choose valid debit and credit accounts.');
-                if ($debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
-                gl_validate_fund($pdo,$entryType,(int)$parent,$entryDate,$debitAccountId,$creditAccountId,(float)$amountRaw);
-                $description = mb_substr($entryType . ' · ' . $description,0,500);
+            $sourceKey = 'fund:' . $entryType . ':' . $token;
+            $reference = 'REV-' . date('Ymd') . '-' . strtoupper(substr($token,0,12));
+            if ($entryType === 'Return') {
+                if (!$parent) throw new RuntimeException('Choose the original revolving fund advance for this cash return.');
+                $returnAccounts = gl_fund_return_accounts($pdo, (int)$parent);
+                $debitAccountId = $returnAccounts['debit_account_id'];
+                $creditAccountId = $returnAccounts['credit_account_id'];
             }
+            if (!$debitAccountId || !$creditAccountId) throw new RuntimeException('Choose valid debit and credit accounts.');
+            if ($debitAccountId === $creditAccountId) throw new RuntimeException('Debit and credit accounts must be different accounts.');
+            gl_validate_fund($pdo,$entryType,(int)$parent,$entryDate,$debitAccountId,$creditAccountId,(float)$amountRaw);
+                $description = mb_substr($entryType . ' · ' . $description,0,500);
             $accountQuery = $pdo->prepare('SELECT id,account_code,account_name,account_type FROM chart_of_accounts WHERE id IN (?,?) AND is_active=1');
             $accountQuery->execute([$debitAccountId,$creditAccountId]);
             $activeAccountsById = [];
@@ -129,10 +130,6 @@ try {
             if (!isset($activeAccountsById[$debitAccountId]) || !isset($activeAccountsById[$creditAccountId])) {
                 throw new RuntimeException('Choose two active accounts.');
             }
-            if ($isBankTransfer && ($activeAccountsById[$debitAccountId]['account_type'] !== 'Asset' || $activeAccountsById[$creditAccountId]['account_type'] !== 'Asset')) {
-                throw new RuntimeException('A bank transfer must move value between two active Asset accounts.');
-            }
-
             $amount = number_format((float)$amountRaw, 2, '.', '');
             $canPost = auth_user_can($pdo, 'General Ledger', 'post');
             $status = $canPost ? 'Posted' : 'Draft';
@@ -156,8 +153,9 @@ try {
             $lineInsert->execute([$entryId,$creditAccountId,$description,'0.00',$amount]);
 
             if ($canPost) gl_post_source_entry($pdo,$entryId,$user);
-            pi_audit($pdo,$isBankTransfer ? 'Create Bank Transfer Journal Entry' : 'Create Revolving Journal Entry','journal_entries',$entryId,[
-                'entry_type'=>$entryType,
+            pi_audit($pdo,'Create Revolving Petty Cash Entry','journal_entries',$entryId,[
+                'entry_type'=>'Revolving Petty Cash',
+                'action'=>$fundAction,
                 'reference'=>$reference,
                 'debit_account'=>$activeAccountsById[$debitAccountId]['account_code'].' - '.$activeAccountsById[$debitAccountId]['account_name'],
                 'credit_account'=>$activeAccountsById[$creditAccountId]['account_code'].' - '.$activeAccountsById[$creditAccountId]['account_name'],
@@ -168,8 +166,8 @@ try {
             $pdo->commit();
             unset($_SESSION['manual_tokens'][$token]);
             $message = $status === 'Posted'
-                ? ($isBankTransfer ? "Bank transfer {$reference} posted successfully." : "Revolving journal entry {$reference} posted successfully.")
-                : ($isBankTransfer ? "Bank transfer {$reference} saved as Draft. It requires authorized posting." : "Revolving journal entry {$reference} saved as Draft. It requires authorized posting.");
+                ? "Revolving Petty Cash {$fundAction} {$reference} posted successfully."
+                : "Revolving Petty Cash {$fundAction} {$reference} saved as Draft. It requires authorized posting.";
             $currentTab = 'general-ledger';
         } elseif ($action === 'post_source') {
             auth_require_permission($pdo, 'General Ledger', 'post');
@@ -609,7 +607,7 @@ if (!empty($entryIds)) {
 // Chart of Accounts Data Query
 // ---------------------------------------------------------
 $searchCOA = trim((string)($_GET['coa_search'] ?? ''));
-$typeCOA = (string)($_GET['coa_type'] ?? 'Asset');
+$typeCOA = (string)($_GET['coa_type'] ?? '');
 $groupCOA = (string)($_GET['coa_group'] ?? '');
 $activeCOA = (string)($_GET['coa_active'] ?? '');
 $clausesCOA = []; $paramsCOA = [];
@@ -1325,7 +1323,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </section>
 
                 <div class="table-wrap">
-                    <table class="data-table">
+                    <table class="data-table journal-entry-table">
                         <thead>
                             <tr>
                                 <th style="width: 130px;">Entry #</th>
@@ -1333,21 +1331,31 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                 <th>Description</th>
                                 <th>Source / Reference</th>
                                 <th style="width: 120px;">Status</th>
-                                <th class="numeric" style="width: 110px;">Debit</th>
-                                <th class="numeric" style="width: 110px;">Credit</th>
-                                    <th style="width: 130px;" class="action-column">Journal Lines</th>
-                                    <th style="width: 120px;" class="action-column">Actions</th>
+                                <th class="numeric journal-entry-amount" style="width: 130px;">Debit</th>
+                                <th class="numeric journal-entry-amount" style="width: 130px;">Credit</th>
+                                <th style="width: 120px;" class="action-column journal-entry-actions-heading">Actions</th>
                             </tr>
                         </thead>
                         <tbody>
                         <?php if (!$entries): ?>
                             <tr>
-                                <td colspan="9" class="empty-state">No journal entries match these filters.</td>
+                                <td colspan="8" class="empty-state">No journal entries match these filters.</td>
                             </tr>
                         <?php else: ?>
                             <?php foreach ($entries as $entry): ?>
                                 <tr class="journal-entry-row" data-entry-id="<?= (int)$entry['id'] ?>" title="Click row to view details for Entry #<?= gl_h($entry['entry_number']) ?>">
-                                    <td><strong style="color: var(--primary);"><?= gl_h($entry['entry_number']) ?></strong></td>
+                                    <td>
+                                        <strong style="color: var(--primary);"><?= gl_h($entry['entry_number']) ?></strong>
+                                        <button type="button" class="js-view-lines" hidden
+                                                data-entry-id="<?= (int)$entry['id'] ?>"
+                                                data-entry-number="<?= gl_h($entry['entry_number']) ?>"
+                                                data-entry-date="<?= gl_h($entry['entry_date']) ?>"
+                                                data-entry-status="<?= gl_h($entry['status']) ?>"
+                                                data-entry-desc="<?= gl_h($entry['description']) ?>"
+                                                data-entry-source="<?= gl_h(($entry['source_module'] ?? '') . ($entry['source_reference'] ? ' · ' . $entry['source_reference'] : '')) ?>"
+                                                data-entry-debit="<?= gl_money($entry['total_debit']) ?>"
+                                                data-entry-credit="<?= gl_money($entry['total_credit']) ?>">View journal entry details</button>
+                                    </td>
                                     <td><?= pi_date($entry['entry_date']) ?></td>
                                     <td><?= gl_h($entry['description']) ?></td>
                                     <td>
@@ -1361,23 +1369,10 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                                             <?= gl_h($entry['status'] === 'Draft' && !(int)$entry['source_eligible'] ? 'Draft (Awaiting source)' : $entry['status']) ?>
                                         </span>
                                     </td>
-                                    <td class="numeric"><?= gl_money($entry['total_debit']) ?></td>
-                                    <td class="numeric"><?= gl_money($entry['total_credit']) ?></td>
-                                    <td style="text-align: center;" class="action-column">
-                                        <button type="button" class="btn btn-secondary btn-sm js-view-lines"
-                                                data-entry-id="<?= (int)$entry['id'] ?>"
-                                                data-entry-number="<?= gl_h($entry['entry_number']) ?>"
-                                                data-entry-date="<?= gl_h($entry['entry_date']) ?>"
-                                                data-entry-status="<?= gl_h($entry['status']) ?>"
-                                                data-entry-desc="<?= gl_h($entry['description']) ?>"
-                                                data-entry-source="<?= gl_h(($entry['source_module'] ?? '') . ($entry['source_reference'] ? ' · ' . $entry['source_reference'] : '')) ?>"
-                                                data-entry-debit="<?= gl_money($entry['total_debit']) ?>"
-                                                data-entry-credit="<?= gl_money($entry['total_credit']) ?>">
-                                            View Lines (<?= (int)$entry['line_count'] ?>)
-                                        </button>
-                                    </td>
-                                    <td class="action-column">
-                                        <div class="accounting-actions" style="justify-content: flex-end;">
+                                    <td class="numeric journal-entry-amount"><?= gl_money($entry['total_debit']) ?></td>
+                                    <td class="numeric journal-entry-amount"><?= gl_money($entry['total_credit']) ?></td>
+                                    <td class="action-column journal-entry-actions-cell">
+                                        <div class="accounting-actions journal-entry-actions">
                                             <?php if ($entry['status'] === 'Draft' && (int)$entry['source_eligible'] === 1 && $canPostGL && in_array($entry['source_table'], ['collections', 'expenses', 'manual_revolving', 'manual_bank_transfer'], true)): ?>
                                                 <form method="post" data-system-confirm="Post this journal entry to the General Ledger?">
                                                     <input type="hidden" name="_auth_csrf" value="<?= gl_h($csrf) ?>">
@@ -1414,16 +1409,16 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                             ?>
                             <tr class="excel-total-row page-subtotal-row" style="background: #f8fafc; font-size: 13px;">
                                 <td colspan="5"><strong>Page <?= $pageGL ?> Subtotal (<?= count($entries) ?> entries)</strong></td>
-                                <td class="numeric"><?= gl_money($pageDebit) ?></td>
-                                <td class="numeric"><?= gl_money($pageCredit) ?></td>
-                                <td colspan="2" class="action-column"></td>
+                                <td class="numeric journal-entry-amount"><?= gl_money($pageDebit) ?></td>
+                                <td class="numeric journal-entry-amount"><?= gl_money($pageCredit) ?></td>
+                                <td class="action-column"></td>
                             </tr>
                             <?php endif; ?>
                             <tr class="excel-total-row">
                                 <td colspan="5"><strong>TOTALS (<?= number_format($statPostedGL) ?> posted journal entries)</strong></td>
-                                <td class="numeric"><strong><?= gl_money($statTotalDebitGL) ?></strong></td>
-                                <td class="numeric"><strong><?= gl_money($statTotalCreditGL) ?></strong></td>
-                                <td colspan="2" class="action-column"></td>
+                                <td class="numeric journal-entry-amount"><strong><?= gl_money($statTotalDebitGL) ?></strong></td>
+                                <td class="numeric journal-entry-amount"><strong><?= gl_money($statTotalCreditGL) ?></strong></td>
+                                <td class="action-column"></td>
                             </tr>
                         </tfoot>
                         <?php endif; ?>
@@ -1519,7 +1514,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                         <label>
                             Account type
                             <select name="coa_type">
-                                <option value="">All types</option>
+                                <option value="">All Types</option>
                                 <?php foreach ($types as $t): ?>
                                     <option <?= $typeCOA === $t ? 'selected' : '' ?>><?= gl_h($t) ?></option>
                                 <?php endforeach; ?>
@@ -1568,7 +1563,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                 </div>
 
                 <div class="table-wrap">
-                    <table class="data-table accounting-table">
+                    <table class="data-table accounting-table coa-accounts-table">
                         <thead>
                             <tr>
                                 <th style="width: 110px;">Code</th>
@@ -1987,7 +1982,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 <!-- ============================================================== -->
 
 <!-- Modal: Journal Lines Viewer -->
-<div class="modal" id="journalLinesModal" role="dialog" aria-modal="true" aria-labelledby="journalLinesTitle" hidden aria-hidden="true">
+<div class="modal journal-entry-modal" id="journalLinesModal" role="dialog" aria-modal="true" aria-labelledby="journalLinesTitle" hidden aria-hidden="true">
     <div class="modal-dialog modal-journal-dialog">
         <div class="modal-header">
             <div class="journal-modal-title-group">
@@ -2046,15 +2041,12 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
         </div>
 
-        <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
-        </div>
     </div>
 </div>
 
 <!-- Modal: Add Journal Entry -->
 <?php if ($canAddGL): ?>
-<div class="modal" id="addJournalModal" role="dialog" aria-modal="true" aria-labelledby="addJournalTitle" hidden aria-hidden="true">
+<div class="modal journal-entry-modal" id="addJournalModal" role="dialog" aria-modal="true" aria-labelledby="addJournalTitle" hidden aria-hidden="true">
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
             <div>
@@ -2087,21 +2079,22 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
             <input type="hidden" name="tab" value="general-ledger">
             <div class="modal-body">
                 <div class="modal-notice modal-notice-info">
-                    <span class="revolving-entry-help">Use the petty cash asset for the fund. Link each expense, refund or unused cash return to its advance.</span>
-                    <span class="return-entry-help" hidden>An unused cash return automatically debits the funding account and credits the fund account from the selected posted advance. The return is recorded on the Balance Sheet, not as revenue.</span>
-                    <span class="bank-transfer-entry-help" hidden>For Bank Transfer, debit the account receiving funds and credit the account sending funds; transfers use active Asset accounts and do not affect revenue or expenses.</span>
+                    <span class="revolving-entry-help">Issue cash by debiting Revolving Petty Cash and crediting the funding account. Return excess cash by debiting the original funding account and crediting Revolving Petty Cash.</span>
+                    <span class="return-entry-help" hidden>Choose the original posted advance. The return reduces its outstanding fund balance and does not create revenue or expense.</span>
                 </div>
-                <div class="form-grid" id="manualJournalFields" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px;row-gap:20px;align-items:start;">
+                <div class="form-grid" id="manualJournalFields" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:14px;row-gap:12px;align-items:start;">
                     <label>Journal Entry Type
-                        <select name="entry_type" id="manualEntryType" required>
-                            <option value="Advance">Revolving advance</option>
-                            <option value="Liquidation">Expense liquidation</option>
-                            <option value="Return">Unused cash return</option>
-                            <option value="Refund">Expense refund to fund</option>
-                            <option value="Bank Transfer">Bank Transfer</option>
-                        </select>
+                        <span class="manual-entry-type">Revolving Petty Cash</span>
+                        <input type="hidden" name="entry_type" id="manualEntryType" value="Revolving Petty Cash">
                     </label>
-                    <label id="advanceField" hidden>Revolving Petty Cash transaction
+                    <div class="manual-fund-action-field">
+                        <input type="hidden" name="fund_action" id="manualFundAction" value="issue">
+                        <div class="manual-fund-action-buttons" role="group" aria-label="Cash movement">
+                            <button type="button" class="manual-fund-action-button is-active" data-fund-action="issue" aria-pressed="true">Issue cash</button>
+                            <button type="button" class="manual-fund-action-button" data-fund-action="return" aria-pressed="false">Return excess cash</button>
+                        </div>
+                    </div>
+                    <label id="advanceField" hidden>Original advance to return
                         <select name="advance_id" id="advanceId">
                             <option value="">Choose advance</option>
                             <?php foreach ($advances as $advance): ?>
@@ -2152,7 +2145,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 <?php endif; ?>
 
 <!-- Modal: Reverse Journal Entry -->
-<div class="modal" id="reverseModal" role="dialog" aria-modal="true" aria-labelledby="reverseModalTitle" hidden aria-hidden="true">
+<div class="modal journal-entry-modal" id="reverseModal" role="dialog" aria-modal="true" aria-labelledby="reverseModalTitle" hidden aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-header">
             <div>
@@ -2173,7 +2166,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
                     <strong>Audit Integrity Note:</strong> The original journal entry will NOT be deleted or modified. A new reversal entry with swapped debits and credits will be generated and posted automatically.
                 </div>
 
-                <div class="form-field" style="margin-bottom: 14px;">
+                <div class="form-field">
                     <label style="font-size: 12.5px; font-weight: 600; color: var(--text);">Target Entry</label>
                     <input type="text" id="reverseEntryNumberDisplay" readonly style="background: #f8fafc; font-weight: 600;">
                 </div>
@@ -2281,7 +2274,7 @@ if (isset($_GET['export']) && $_GET['export'] === 'fr_csv') {
 
 <!-- Modal: Edit Account -->
 <?php if ($canEditCOA): ?>
-<div class="modal" id="editAccountModal" role="dialog" aria-modal="true" aria-labelledby="editAccountTitle" hidden aria-hidden="true">
+<div class="modal coa-edit-modal" id="editAccountModal" role="dialog" aria-modal="true" aria-labelledby="editAccountTitle" hidden aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-header">
             <div>
@@ -2779,7 +2772,7 @@ window.accountingReportConfig = {
     const editAccountModal = document.getElementById('editAccountModal');
     const openAddJournalBtn = document.getElementById('openAddJournalBtn');
     const addJournalModal = document.getElementById('addJournalModal');
-    const manualEntryType = document.getElementById('manualEntryType');
+    const manualFundAction = document.getElementById('manualFundAction');
     const manualAccountSelects = [document.getElementById('manualDebitAccount'), document.getElementById('manualCreditAccount')].filter(Boolean);
     const manualEntryAmount = document.querySelector('#addJournalEntryForm [name="amount"]');
     const manualEntryDescription = document.querySelector('#addJournalEntryForm [name="description"]');
@@ -2831,20 +2824,17 @@ window.accountingReportConfig = {
     );
     const advance = document.getElementById('advanceId');
     const updateManualAccountOptions = () => {
-        const type = manualEntryType.value;
-        const roles = {Advance:['fund','payment'],Liquidation:['expense','fund'],
-            Return:['payment','fund'],Refund:['fund','expense']}[type];
-        const linked = !!roles && type !== 'Advance';
-        const isReturn = type === 'Return';
+        const isReturn = manualFundAction?.value === 'return';
+        const roles = isReturn ? ['payment','fund'] : ['fund','payment'];
         const selectedAdvance = advance.selectedOptions[0];
-        advance.disabled = !linked;
-        advance.required = linked;
-        document.getElementById('advanceField').hidden = !linked;
+        advance.disabled = !isReturn;
+        advance.required = isReturn;
+        document.getElementById('advanceField').hidden = !isReturn;
         manualAccountSelects.forEach((select,index) => {
-            const fixedFund = linked && roles[index] === 'fund';
+            const fixedFund = isReturn && roles[index] === 'fund';
             for (const option of select.options) {
                 if (!option.value) continue;
-                option.disabled = roles ? option.dataset.fundRole !== roles[index] : option.dataset.accountType !== 'Asset';
+                option.disabled = option.dataset.fundRole !== roles[index];
                 if (fixedFund && option.value !== advance.selectedOptions[0]?.dataset.fund) option.disabled = true;
                 if (option.disabled && option.selected) select.value = '';
             }
@@ -2861,13 +2851,23 @@ window.accountingReportConfig = {
         document.querySelectorAll('.manual-account-field').forEach(field => { field.hidden = isReturn; });
         refreshDebitNote();
         refreshCreditNote();
-        document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', !roles || isReturn);
+        document.querySelector('.revolving-entry-help')?.toggleAttribute('hidden', isReturn);
         document.querySelector('.return-entry-help')?.toggleAttribute('hidden', !isReturn);
-        document.querySelector('.bank-transfer-entry-help')?.toggleAttribute('hidden', !!roles);
     };
-    manualEntryType?.addEventListener('change', updateManualAccountOptions);
+    document.querySelectorAll('.manual-fund-action-button').forEach(button => {
+        button.addEventListener('click', () => {
+            if (!manualFundAction) return;
+            manualFundAction.value = button.dataset.fundAction || 'issue';
+            document.querySelectorAll('.manual-fund-action-button').forEach(option => {
+                const selected = option === button;
+                option.classList.toggle('is-active', selected);
+                option.setAttribute('aria-pressed', selected ? 'true' : 'false');
+            });
+            updateManualAccountOptions();
+        });
+    });
     advance?.addEventListener('change', updateManualAccountOptions);
-    if (manualEntryType && advance) updateManualAccountOptions();
+    if (manualFundAction && advance) updateManualAccountOptions();
     if (openAddJournalBtn && addJournalModal) {
         openAddJournalBtn.addEventListener('click', () => openModal(addJournalModal));
     }

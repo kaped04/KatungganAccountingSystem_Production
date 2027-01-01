@@ -864,18 +864,20 @@ body.purchases-page .modal-footer .btn,
   font-size: 13px !important;
   font-weight: 600 !important;
   color: #0f172a !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
+  overflow: visible !important;
+  overflow-wrap: anywhere !important;
+  text-overflow: clip !important;
+  white-space: normal !important;
   line-height: 1.35 !important;
 }
 
 #poTable .col-supplier .description-sub {
   font-size: 11.5px !important;
   color: #64748b !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  white-space: nowrap !important;
+  overflow: visible !important;
+  overflow-wrap: anywhere !important;
+  text-overflow: clip !important;
+  white-space: normal !important;
   margin-top: 2px !important;
 }
 
@@ -888,9 +890,10 @@ body.purchases-page .modal-footer .btn,
   font-size: 12.5px !important;
   color: #334155 !important;
   line-height: 1.4 !important;
-  white-space: nowrap !important;
-  text-overflow: ellipsis !important;
-  overflow: hidden !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere !important;
+  text-overflow: clip !important;
+  overflow: visible !important;
 }
 
 #poTable .col-items-count {
@@ -945,35 +948,40 @@ body.purchases-page .modal-footer .btn,
 /* Match the Collections status palette while keeping purchase status labels. */
 #poTable .status-pill.status-draft,
 #poTable .status-pill.status-closed {
-  color: #475467 !important;
-  background: #f0f2f5 !important;
-  border-color: transparent !important;
+  color: #475569 !important;
+  background: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
 }
 
-#poTable .status-pill.status-pending-approval,
+#poTable .status-pill.status-pending-approval {
+  color: #92400e !important;
+  background: #fef3c7 !important;
+  border-color: #fcd34d !important;
+}
+
 #poTable .status-pill.status-partially-received {
-  color: #854d0e !important;
-  background: #fefce8 !important;
-  border-color: #fde68a !important;
+  color: #075985 !important;
+  background: #e0f2fe !important;
+  border-color: #7dd3fc !important;
 }
 
 #poTable .status-pill.status-approved,
 #poTable .status-pill.status-ordered {
-  color: var(--primary) !important;
-  background: var(--primary-light) !important;
-  border-color: #dbe7f5 !important;
+  color: #1d4ed8 !important;
+  background: #dbeafe !important;
+  border-color: #93c5fd !important;
 }
 
 #poTable .status-pill.status-fully-received {
-  color: var(--success) !important;
-  background: var(--success-bg) !important;
-  border-color: #c8efd7 !important;
+  color: #166534 !important;
+  background: #dcfce7 !important;
+  border-color: #86efac !important;
 }
 
 #poTable .status-pill.status-rejected {
-  color: var(--danger) !important;
-  background: var(--danger-bg) !important;
-  border-color: #ffd4cf !important;
+  color: #b91c1c !important;
+  background: #fee2e2 !important;
+  border-color: #fca5a5 !important;
 }
 
 /* Actions Column: Guaranteed Single Horizontal Row */
@@ -1057,6 +1065,115 @@ body.purchases-page .modal-footer .btn,
   background: #f1f5f9 !important;
   border-color: #94a3b8 !important;
   color: #0f172a !important;
+}
+
+/* Purchase Order row Receive + Cancel overflow layout. */
+#poTable td.col-actions > .table-actions {
+  justify-content: flex-end !important;
+  gap: 6px !important;
+}
+
+#poTable .po-row-primary,
+#poTable .po-row-overflow-trigger {
+  height: 32px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  transition: background-color 0.16s ease, color 0.16s ease;
+  cursor: pointer;
+}
+
+#poTable .po-row-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  color: #fff;
+  background: #172554;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 12%);
+  font: 500 12px/1 Inter, "Segoe UI", Arial, sans-serif;
+  white-space: nowrap;
+}
+
+#poTable .po-row-primary:hover:not(:disabled) {
+  background: #1e3a8a;
+}
+
+#poTable .po-row-primary:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+#poTable .po-row-overflow {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 32px;
+}
+
+#poTable .po-row-overflow-trigger {
+  display: inline-flex;
+  width: 32px;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #64748b;
+  background: transparent;
+}
+
+#poTable .po-row-overflow-trigger:hover,
+#poTable .po-row-overflow-trigger:focus-visible {
+  color: #0f172a;
+  background: #f1f5f9;
+}
+
+#poTable .po-row-overflow-trigger svg {
+  width: 16px;
+  height: 16px;
+}
+
+.po-row-overflow-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 144px;
+  padding: 4px 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 10px 24px rgb(15 23 42 / 16%);
+}
+
+.po-row-overflow-menu[hidden] {
+  display: none !important;
+}
+
+.po-row-overflow-menu.is-portaled {
+  position: fixed;
+  z-index: 2147483001;
+  margin: 0;
+}
+
+.po-row-overflow-menu .po-row-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  color: #dc2626;
+  background: transparent;
+  font: 500 12px/1.25 Inter, "Segoe UI", Arial, sans-serif;
+  text-align: left;
+  transition: background-color 0.16s ease, color 0.16s ease;
+  cursor: pointer;
+}
+
+.po-row-overflow-menu .po-row-menu-item:hover,
+.po-row-overflow-menu .po-row-menu-item:focus-visible {
+  color: #dc2626;
+  background: #fef2f2;
 }
 
 /* Summary Cards on Main PO View (Strictly Scoped) */
@@ -1469,7 +1586,9 @@ body.purchases-page .summary-card .summary-note {
 #receiveItemsModal .rcv-items-table th:nth-child(2),
 #receiveItemsModal .rcv-items-table td:nth-child(2),
 #receiveItemsModal .rcv-items-table th:nth-child(3),
-#receiveItemsModal .rcv-items-table td:nth-child(3) {
+#receiveItemsModal .rcv-items-table td:nth-child(3),
+#receiveItemsModal .rcv-items-table th:nth-child(4),
+#receiveItemsModal .rcv-items-table td:nth-child(4) {
   text-align: center;
 }
 
@@ -1766,7 +1885,8 @@ body.purchases-page .summary-card .summary-note {
 .rcv-table-wrap {
   width: 100%;
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid #dbe3ee;
   border-radius: 7px;
 }
@@ -1791,6 +1911,12 @@ body.purchases-page .summary-card .summary-note {
   overflow-wrap: anywhere;
 }
 
+#receiveItemsModal .rcv-items-table th:last-child,
+#receiveItemsModal .rcv-items-table td:last-child {
+  text-align: center;
+  vertical-align: middle;
+}
+
 .rcv-items-table td {
   padding: 7px;
   color: #334155;
@@ -1798,6 +1924,15 @@ body.purchases-page .summary-card .summary-note {
   vertical-align: middle;
   border-bottom: 1px solid #edf1f7;
   overflow-wrap: anywhere;
+}
+
+#receiveItemsModal .rcv-ordered-display {
+  color: #1e293b;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .rcv-items-table tbody tr:last-child td {
@@ -1813,17 +1948,28 @@ body.purchases-page .summary-card .summary-note {
 }
 .rcv-item-action-cell {
   text-align: center;
+  vertical-align: middle;
   white-space: nowrap;
 }
 .rcv-item-action-cell .rcv-cancel-item-btn {
   min-width: 58px;
 }
 .rcv-item-action-cell .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 27px;
   margin: 2px;
   padding: 4px 7px;
   font-size: 10.5px;
   line-height: 1.2;
+}
+
+#poTable tbody tr.po-clickable-row button,
+#poTable tbody tr.po-clickable-row a,
+#poTable tbody tr.po-clickable-row input,
+#poTable tbody tr.po-clickable-row select {
+  cursor: pointer;
 }
 #receiveItemsModal .rcv-items-table .rcv-group-quantity,
 #receiveItemsModal .rcv-items-table .rcv-ordered-quantity {

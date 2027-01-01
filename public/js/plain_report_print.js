@@ -50,7 +50,7 @@
                     const cell = cells[columnIndex];
                     if (!cell) return;
                     const original = cell.textContent.trim();
-                    const cleaned = original.replace(/\\u20b1|₱|PHP|â‚±/gi, '').trim();
+                    const cleaned = original.replace(/\\u20b1|₱|PHP|\u00e2\u201a\u00b1/gi, '').trim();
                     const numeric = Number(cleaned.replace(/,/g, '').replace(/[()]/g, function (mark) {
                         return mark === '(' ? '-' : '';
                     }));

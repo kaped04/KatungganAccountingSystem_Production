@@ -1,4 +1,93 @@
 document.addEventListener("DOMContentLoaded", function () {
+  // One delegated Shift Reports menu controller covers server-rendered rows,
+  // filtering, pagination, and any later row refresh without per-row listeners.
+  let openShiftReportMenu = null;
+  function closeShiftReportMenu(restoreFocus) {
+    if (!openShiftReportMenu) return;
+    const state = openShiftReportMenu;
+    state.menu.hidden = true;
+    state.menu.classList.remove("is-portaled");
+    state.menu.style.removeProperty("left");
+    state.menu.style.removeProperty("top");
+    if (state.home && state.menu.parentNode !== state.home) {
+      state.home.insertBefore(state.menu, state.nextSibling?.parentNode === state.home ? state.nextSibling : null);
+    }
+    state.trigger.setAttribute("aria-expanded", "false");
+    openShiftReportMenu = null;
+    if (restoreFocus) state.trigger.focus();
+  }
+
+  function openShiftReportOverflow(trigger) {
+    const wrapper = trigger.closest(".shift-report-overflow");
+    const menu = wrapper?.querySelector(".shift-report-overflow-menu");
+    if (!wrapper || !menu) return;
+    const home = menu.parentNode;
+    const nextSibling = menu.nextSibling;
+    document.body.appendChild(menu);
+    menu.hidden = false;
+    menu.classList.add("is-portaled");
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, triggerRect.right - menuRect.width));
+    const below = window.innerHeight - triggerRect.bottom;
+    const top = below >= menuRect.height + 8 || triggerRect.top < menuRect.height
+      ? Math.min(window.innerHeight - menuRect.height - 8, triggerRect.bottom + 6)
+      : Math.max(8, triggerRect.top - menuRect.height - 6);
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+    trigger.setAttribute("aria-expanded", "true");
+    openShiftReportMenu = { trigger, menu, home, nextSibling };
+    menu.querySelector(".shift-report-menu-item")?.focus({ preventScroll: true });
+  }
+
+  document.addEventListener("click", function (event) {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const trigger = target.closest(".shift-report-overflow-trigger");
+    if (trigger) {
+      event.preventDefault();
+      if (openShiftReportMenu?.trigger === trigger) closeShiftReportMenu(false);
+      else {
+        closeShiftReportMenu(false);
+        openShiftReportOverflow(trigger);
+      }
+      return;
+    }
+    if (openShiftReportMenu && !openShiftReportMenu.menu.contains(target)) {
+      closeShiftReportMenu(false);
+    } else if (openShiftReportMenu && target.closest(".shift-report-menu-item")) {
+      closeShiftReportMenu(false);
+    }
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && openShiftReportMenu) {
+      event.preventDefault();
+      closeShiftReportMenu(true);
+      return;
+    }
+    const trigger = event.target instanceof Element
+      ? event.target.closest(".shift-report-overflow-trigger")
+      : null;
+    if (trigger && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      if (openShiftReportMenu?.trigger !== trigger) {
+        closeShiftReportMenu(false);
+        openShiftReportOverflow(trigger);
+      }
+      const items = Array.from(openShiftReportMenu?.menu.querySelectorAll(".shift-report-menu-item") || [])
+        .filter(function (item) { return !item.disabled; });
+      (event.key === "ArrowUp" ? items[items.length - 1] : items[0])?.focus();
+    }
+  });
+
+  window.addEventListener("resize", function () {
+    if (openShiftReportMenu) closeShiftReportMenu(false);
+  });
+  window.addEventListener("scroll", function () {
+    if (openShiftReportMenu) closeShiftReportMenu(false);
+  }, true);
+
   const addModal = document.getElementById("addCollectionModal");
   const reportsModal = document.getElementById("reportsModal");
   const addModalButton = document.getElementById("openAddCollectionModal");
@@ -15,7 +104,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
   // Single Control Number elements
   const controlNumberInput = document.getElementById("control_number_input");
-  const paperControlError = document.getElementById("paperControlError");
   const actionConfirmationModal = document.getElementById(
     "actionConfirmationModal",
   );
@@ -774,6 +862,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function syncOthersState() {
       const isOthers = catSelect?.value === "Others";
+      if (itemControlInput) itemControlInput.required = !isOthers;
       if (othersWrap) othersWrap.style.display = isOthers ? "flex" : "none";
       if (otherDesc) {
         otherDesc.style.display = isOthers ? "block" : "none";
@@ -1060,9 +1149,6 @@ document.addEventListener("DOMContentLoaded", function () {
       summaryBar.hidden = receiptCardsContainer.hidden || cards.length === 0;
   }
 
-  let serverCheckDebounce = null;
-  let serverCheckSequence = 0;
-
   function categoryControlInputs() {
     return Array.from(
       receiptCardsContainer?.querySelectorAll(".category-control-number") || [],
@@ -1100,13 +1186,13 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function controlNumberError(input) {
     const value = input?.value.trim() || "";
+    const category = input?.closest(".receipt-item-row")?.querySelector(".category-select")?.value || "";
     if (!value)
-      return input?.dataset.validationTouched === "true"
+      return input?.dataset.validationTouched === "true" && category !== "Others"
         ? "Enter a control number for this revenue category."
         : "";
     const parsed = parseControlNumberInput(value);
     if (parsed.error) return parsed.error;
-    const key = value.toLocaleLowerCase();
     return "";
   }
 
@@ -1124,93 +1210,12 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function refreshControlNumberFeedback(notifyInput) {
-    let notifiedError = "";
     categoryControlInputs().forEach(function (input) {
       const message = controlNumberError(input);
       setInlineFieldError(input, message);
-      const duplicate = message.includes("already in use") ||
-        message.includes("already used") ||
-        message.includes("Duplicate control numbers");
-      if (notifyInput && duplicate) {
-        const noticeKey = input.value.trim().toLocaleLowerCase();
-        if (input.dataset.lastDuplicateNotice !== noticeKey) {
-          input.dataset.lastDuplicateNotice = noticeKey;
-          if (input === notifyInput) notifiedError = message;
-        }
-      } else if (
-        !duplicate &&
-        input.dataset.lastDuplicateNotice !==
-          input.value.trim().toLocaleLowerCase()
-      ) {
-        delete input.dataset.lastDuplicateNotice;
-      }
     });
-    if (notifiedError) showValidationToast(notifiedError);
-    return notifiedError;
-  }
-
-  function checkServerDuplicates(numbers) {
-    if (!numbers || numbers.length === 0 || !businessDate?.value) return;
-    const sequence = ++serverCheckSequence;
-    const params = new URLSearchParams();
-    params.set("action", "check_control_number");
-    params.set("control_numbers", JSON.stringify(numbers));
-    params.set("date", businessDate.value);
-    if (selectedCollectionId?.value)
-      params.set("collection_id", selectedCollectionId.value);
-
-    fetch("collections.php?" + params.toString())
-      .then(function (res) {
-        return res.json();
-      })
-      .then(function (data) {
-        if (sequence !== serverCheckSequence) return;
-        categoryControlInputs().forEach(function (input) {
-          delete input.dataset.serverDuplicate;
-          delete input.dataset.serverDuplicateMessage;
-        });
-        receiptCardsContainer
-          ?.querySelectorAll(".receipt-card.card-error")
-          .forEach(function (c) {
-            c.classList.remove("card-error");
-          });
-        if (data && data.exists) {
-          const duplicateNumbers = Array.isArray(data.duplicate_numbers)
-            ? data.duplicate_numbers
-            : [data.duplicate_number];
-          let firstDuplicateInput = null;
-          duplicateNumbers.forEach(function (duplicateNumber) {
-            const dupInput = categoryControlInputs().find(function (input) {
-              return input.value.trim().toLocaleLowerCase() ===
-                String(duplicateNumber || "").trim().toLocaleLowerCase();
-            });
-            if (!dupInput) return;
-            if (!firstDuplicateInput) firstDuplicateInput = dupInput;
-            dupInput.dataset.serverDuplicate = "true";
-            dupInput.dataset.serverDuplicateMessage = data.message ||
-              "This control number is already in use on this date.";
-            dupInput.closest(".receipt-card")?.classList.add("card-error");
-          });
-          if (firstDuplicateInput)
-            refreshControlNumberFeedback(firstDuplicateInput);
-          if (paperControlError) {
-            paperControlError.textContent = "\u26A0 " + data.message;
-            paperControlError.style.display = "block";
-          }
-        } else if (paperControlError) {
-          paperControlError.textContent = "";
-          paperControlError.style.display = "none";
-        }
-        refreshControlNumberFeedback();
-        updateSaveReportButton();
-      })
-      .catch(function () {
-        if (paperControlError) {
-          paperControlError.textContent =
-            "Unable to check these control numbers right now. The server will still validate them when saved.";
-          paperControlError.style.display = "block";
-        }
-      });
+    if (notifyInput) return controlNumberError(notifyInput);
+    return "";
   }
 
   function syncReceiptCards() {
@@ -1250,7 +1255,6 @@ document.addEventListener("DOMContentLoaded", function () {
     );
     if (cards.length !== 1) invalid = true;
 
-    const seen = new Set();
     cards.forEach(function (card) {
       const rows = Array.from(card.querySelectorAll(".receipt-item-row"));
       if (!rows.length) invalid = true;
@@ -1261,12 +1265,10 @@ document.addEventListener("DOMContentLoaded", function () {
         const otherDescription = row.querySelector(".item-other-description");
         const val = input?.value.trim() || "";
         const parsed = parseControlNumberInput(val);
-        const key = val.toLocaleLowerCase();
+        const controlNumberRequired = categorySelect?.value !== "Others";
         if (
-          !val ||
+          (controlNumberRequired && !val) ||
           parsed.error ||
-          input?.dataset.serverDuplicate === "true" ||
-          seen.has(key) ||
           !categorySelect?.value ||
           !amountInput?.value.trim() ||
           amountFieldError(amountInput) ||
@@ -1274,7 +1276,6 @@ document.addEventListener("DOMContentLoaded", function () {
         ) {
           invalid = true;
         }
-        if (val) seen.add(key);
       });
     });
 
@@ -1326,7 +1327,6 @@ document.addEventListener("DOMContentLoaded", function () {
       return;
     }
 
-    const seen = new Set();
     for (const card of cards) {
       const itemRows = card.querySelectorAll(".receipt-item-row");
       if (itemRows.length === 0) {
@@ -1345,7 +1345,6 @@ document.addEventListener("DOMContentLoaded", function () {
         const cnInput = row.querySelector(".category-control-number");
         const cnVal = cnInput?.value.trim() || "";
         const parsed = parseControlNumberInput(cnVal);
-        const cnKey = cnVal.toLocaleLowerCase();
 
         if (!cat) {
           event.preventDefault();
@@ -1357,7 +1356,7 @@ document.addEventListener("DOMContentLoaded", function () {
           card.scrollIntoView({ behavior: "smooth", block: "center" });
           return;
         }
-        if (!cnVal || parsed.error) {
+        if ((!cnVal && cat !== "Others") || parsed.error) {
           event.preventDefault();
           cnInput.dataset.validationTouched = "true";
           refreshControlNumberFeedback(cnInput);
@@ -1455,12 +1454,6 @@ document.addEventListener("DOMContentLoaded", function () {
     if (controlNumberInput) {
       controlNumberInput.value = "";
       controlNumberInput.classList.remove("input-error");
-      delete controlNumberInput.dataset.serverDuplicate;
-      delete controlNumberInput.dataset.serverDuplicateMessage;
-    }
-    if (paperControlError) {
-      paperControlError.textContent = "";
-      paperControlError.style.display = "none";
     }
     if (receiptCardsContainer) {
       const initialCard = createReceiptCard(0, "");
@@ -1651,10 +1644,14 @@ document.addEventListener("DOMContentLoaded", function () {
   receiptCardsContainer?.addEventListener("change", function (event) {
     const input = event.target;
     if (input instanceof HTMLSelectElement && input.matches(".category-select")) {
+      const controlNumber = input.closest(".receipt-item-row")?.querySelector(".category-control-number");
+      if (controlNumber) controlNumber.required = input.value !== "Others";
       setInlineFieldError(
         input,
         input.value ? "" : "Choose a revenue category for this row.",
       );
+      refreshControlNumberFeedback(controlNumber);
+      updateSaveReportButton();
     }
   });
 
@@ -1679,19 +1676,8 @@ document.addEventListener("DOMContentLoaded", function () {
     if (!(event.target instanceof HTMLInputElement)) return;
     if (event.target.matches(".category-control-number")) {
       event.target.dataset.validationTouched = "true";
-      delete event.target.dataset.serverDuplicate;
-      delete event.target.dataset.serverDuplicateMessage;
       refreshControlNumberFeedback(event.target);
       syncReceiptCards();
-      clearTimeout(serverCheckDebounce);
-      serverCheckDebounce = setTimeout(function () {
-        const numbers = categoryControlInputs()
-          .map(function (input) {
-            return input.value.trim();
-          })
-          .filter(Boolean);
-        if (numbers.length) checkServerDuplicates(numbers);
-      }, 300);
     } else if (event.target.matches(".item-other-description")) {
       setInlineFieldError(
         event.target,
@@ -1702,31 +1688,15 @@ document.addEventListener("DOMContentLoaded", function () {
     }
   });
   businessDate?.addEventListener("change", function () {
-    clearTimeout(serverCheckDebounce);
-    serverCheckSequence += 1;
-    categoryControlInputs().forEach(function (input) {
-      delete input.dataset.serverDuplicate;
-      delete input.dataset.serverDuplicateMessage;
-      delete input.dataset.lastDuplicateNotice;
-    });
     refreshControlNumberFeedback();
     syncReceiptCards();
-    const numbers = categoryControlInputs()
-      .map(function (input) {
-        return input.value.trim();
-      })
-      .filter(Boolean);
-    if (numbers.length) checkServerDuplicates(numbers);
   });
   shiftSelect?.addEventListener("change", updateSaveReportButton);
+  categoryControlInputs().forEach(function (input) {
+    const category = input.closest(".receipt-item-row")?.querySelector(".category-select")?.value || "";
+    input.required = category !== "Others";
+  });
   syncReceiptCards();
-  const initialControlNumbers = categoryControlInputs()
-    .map(function (input) {
-      return input.value.trim();
-    })
-    .filter(Boolean);
-  if (initialControlNumbers.length)
-    checkServerDuplicates(initialControlNumbers);
 
   // Delegate shift actions so links and View controls keep working after row refreshes.
   document.addEventListener("click", function (event) {
@@ -2723,6 +2693,8 @@ document.addEventListener("DOMContentLoaded", function () {
     );
     if (revenueItems.length > 1) return "Multiple";
     if (revenueItems.length === 1) {
+      if (revenueItems[0].dataset.controlNumberOptional === "1")
+        return revenueItems[0].dataset.controlNumber || "";
       return revenueItems[0].dataset.controlNumber || fallback || "";
     }
     return row.dataset.controlNumber || fallback || "";
@@ -3436,7 +3408,7 @@ document.addEventListener("DOMContentLoaded", function () {
         [
           receipt.control_number,
           receipt.date,
-          receipt.department || "Not recorded",
+          receipt.department || "—",
           receipt.revenue_categories || "—",
         ].forEach(function (value) {
           const cell = document.createElement("td");

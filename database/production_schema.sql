@@ -32,10 +32,12 @@ CREATE TABLE `app_notifications` (
   `message` text NOT NULL,
   `link_url` varchar(255) NOT NULL,
   `is_read` tinyint(1) NOT NULL DEFAULT 0,
+  `read_at` timestamp NULL DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `idx_target_role` (`target_role`,`is_read`,`created_at`),
-  KEY `idx_target_user` (`target_user_id`,`is_read`,`created_at`)
+  KEY `idx_target_user` (`target_user_id`,`is_read`,`created_at`),
+  KEY `idx_notification_read_retention` (`is_read`,`read_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: app_roles
@@ -466,6 +468,18 @@ CREATE TABLE `inventory_items` (
   KEY `idx_inventory_name` (`name`),
   KEY `idx_inventory_category` (`category`),
   KEY `idx_inventory_active` (`active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Table: inventory_categories
+
+CREATE TABLE `inventory_categories` (
+  `category_name` varchar(100) NOT NULL,
+  `expense_category` varchar(100) DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`category_name`),
+  KEY `idx_inventory_categories_active` (`is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: journal_entries

@@ -13,23 +13,55 @@ require_once __DIR__ . '/../app/general_ledger.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Dashboard', 'view');
 
-$today = date('Y-m-d');
-$selectedMonth = trim((string)($_GET['month'] ?? date('Y-m')));
-if (!preg_match('/^\d{4}-\d{2}$/', $selectedMonth)) {
-    $selectedMonth = date('Y-m');
-}
-[$selectedYear, $selectedMonthNumber] = array_map('intval', explode('-', $selectedMonth));
-if (!checkdate($selectedMonthNumber, 1, $selectedYear)) {
-    $selectedMonth = date('Y-m');
-    [$selectedYear, $selectedMonthNumber] = array_map('intval', explode('-', $selectedMonth));
-}
-$monthStart = sprintf('%04d-%02d-01', $selectedYear, $selectedMonthNumber);
-$monthEnd = date('Y-m-t', strtotime($monthStart));
-$displayMonth = date('F Y', strtotime($monthStart));
 $canViewFinancial = auth_user_can($pdo, 'Financial Reports', 'view');
 $canViewInventory = auth_user_can($pdo, 'Inventory', 'view');
 $canViewPurchases = auth_user_can($pdo, 'Purchase & Payables', 'view');
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
+$summaryTimeZone = app_time_zone($pdo);
+$currentDate = new DateTimeImmutable('now', $summaryTimeZone);
+$today = $currentDate->format('Y-m-d');
+$currentYear = (int)$currentDate->format('Y');
+$requestedMonth = trim((string)($_GET['month'] ?? ''));
+$requestedYear = trim((string)($_GET['year'] ?? ''));
+
+// Accept existing month=YYYY-MM links as well as the separate month/year controls.
+if (preg_match('/^(\d{4})-(\d{2})$/', $requestedMonth, $legacyMonthMatch)) {
+    $selectedYear = (int)$legacyMonthMatch[1];
+    $selectedMonthNumber = (int)$legacyMonthMatch[2];
+} else {
+    $selectedYear = preg_match('/^\d{4}$/', $requestedYear) ? (int)$requestedYear : $currentYear;
+    $selectedMonthNumber = preg_match('/^\d{1,2}$/', $requestedMonth) ? (int)$requestedMonth : (int)$currentDate->format('n');
+}
+if ($selectedYear < 1000 || $selectedYear > 9999 || !checkdate($selectedMonthNumber, 1, $selectedYear)) {
+    $selectedYear = $currentYear;
+    $selectedMonthNumber = (int)$currentDate->format('n');
+}
+$selectedMonth = sprintf('%04d-%02d', $selectedYear, $selectedMonthNumber);
+$monthStartDate = new DateTimeImmutable($selectedMonth . '-01', $summaryTimeZone);
+$monthStart = $monthStartDate->format('Y-m-d');
+$monthEnd = $monthStartDate->modify('last day of this month')->format('Y-m-d');
+$displayMonth = $monthStartDate->format('F Y');
+
+// Offer all years between stored journal activity and the configured current year.
+// The year field remains editable, so future periods without transactions remain selectable.
+$summaryYearBounds = ['first_date' => null, 'last_date' => null];
+if ($canViewFinancial) {
+    try {
+        $summaryYearBounds = $pdo->query('SELECT MIN(entry_date) AS first_date, MAX(entry_date) AS last_date FROM journal_entries')->fetch(PDO::FETCH_ASSOC) ?: $summaryYearBounds;
+    } catch (Throwable $ignored) {
+        // The current and requested years remain available if historical data cannot be read.
+    }
+}
+$summaryYears = [$currentYear, $selectedYear];
+foreach (['first_date', 'last_date'] as $boundaryKey) {
+    $boundaryValue = (string)($summaryYearBounds[$boundaryKey] ?? '');
+    if (preg_match('/^(\d{4})-/', $boundaryValue, $boundaryMatch)) {
+        $summaryYears[] = (int)$boundaryMatch[1];
+    }
+}
+$summaryFirstYear = min($summaryYears);
+$summaryLastYear = max($summaryYears);
+$summaryYearOptions = range($summaryFirstYear, $summaryLastYear);
 $shiftAccess = auth_shift_access($pdo, $authUser);
 $showMyShifts = $shiftAccess['prepare'];
 $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 'view');
@@ -379,8 +411,19 @@ $expenseCategoryPie = $canViewFinancial ? $makeCategoryDoughnut($expensesByCateg
 
         <?php if ($canViewFinancial): ?>
         <form method="get" action="index.php" class="dashboard-period-filter" aria-label="Select financial summary month">
-            <label for="dashboardMonth">Financial summary month:</label>
-            <input type="month" id="dashboardMonth" name="month" value="<?= pi_h($selectedMonth) ?>" onchange="this.form.submit()">
+            <label for="dashboardMonth">Month:</label>
+            <select id="dashboardMonth" name="month" onchange="this.form.submit()">
+                <?php for ($monthNumber = 1; $monthNumber <= 12; $monthNumber++): ?>
+                    <option value="<?= $monthNumber ?>" <?= $selectedMonthNumber === $monthNumber ? 'selected' : '' ?>><?= pi_h($monthStartDate->setDate($selectedYear, $monthNumber, 1)->format('F')) ?></option>
+                <?php endfor; ?>
+            </select>
+            <label for="dashboardYear">Year:</label>
+            <input type="number" id="dashboardYear" name="year" min="1000" max="9999" step="1" list="financialSummaryYears" value="<?= $selectedYear ?>" onchange="this.form.submit()">
+            <datalist id="financialSummaryYears">
+                <?php foreach ($summaryYearOptions as $yearOption): ?>
+                    <option value="<?= $yearOption ?>"></option>
+                <?php endforeach; ?>
+            </datalist>
             <button type="submit" class="btn btn-primary btn-sm">Apply</button>
         </form>
         <div class="dashboard-category-charts">

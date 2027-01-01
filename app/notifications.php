@@ -7,6 +7,39 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/permissions.php';
+require_once __DIR__ . '/application_settings.php';
+
+/** Central notification retention policy, expressed in calendar days. */
+function notifications_lifecycle_policy(): array
+{
+    return [
+        'unread_days' => 3,
+        'read_days' => 7,
+    ];
+}
+
+/** Return local-time SQL cutoffs using the application's configured timezone. */
+function notifications_lifecycle_cutoffs(PDO $pdo): array
+{
+    $zone = app_time_zone($pdo);
+    $now = new DateTimeImmutable('now', $zone);
+    $policy = notifications_lifecycle_policy();
+    return [
+        'unread' => $now->sub(new DateInterval('P' . $policy['unread_days'] . 'D'))->format('Y-m-d H:i:s'),
+        'read' => $now->sub(new DateInterval('P' . $policy['read_days'] . 'D'))->format('Y-m-d H:i:s'),
+    ];
+}
+
+/**
+ * Active list rows include unread notifications within their creation window
+ * and read notifications within their read-retention window. Legacy read rows
+ * without read_at remain visible because their actual read time is unknown.
+ */
+function notifications_active_row_sql(): string
+{
+    return "((is_read = 0 AND created_at >= :unread_cutoff)
+        OR (is_read = 1 AND (read_at IS NULL OR read_at >= :read_cutoff)))";
+}
 
 function notifications_create(
     PDO $pdo,
@@ -213,13 +246,14 @@ function notifications_get_for_user(PDO $pdo, ?string $userRole, ?int $userId, i
     }
 
     $whereSql = implode(' OR ', $where);
+    $cutoffs = notifications_lifecycle_cutoffs($pdo);
     $stmt = $pdo->prepare(
         "SELECT * FROM app_notifications
-         WHERE ({$whereSql})
+         WHERE ({$whereSql}) AND " . notifications_active_row_sql() . "
          ORDER BY is_read ASC, created_at DESC, id DESC
          LIMIT 500"
     );
-    $stmt->execute($params);
+    $stmt->execute($params + [':unread_cutoff' => $cutoffs['unread'], ':read_cutoff' => $cutoffs['read']]);
     $visible = [];
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $notification) {
         if (notifications_user_can_view_link($pdo, $userId, (string)($notification['link_url'] ?? ''))) {
@@ -249,11 +283,12 @@ function notifications_count_unread(PDO $pdo, ?string $userRole, ?int $userId): 
     }
 
     $whereSql = implode(' OR ', $where);
+    $cutoffs = notifications_lifecycle_cutoffs($pdo);
     $stmt = $pdo->prepare(
         "SELECT link_url FROM app_notifications
-         WHERE is_read = 0 AND ({$whereSql})"
+         WHERE is_read = 0 AND created_at >= :unread_cutoff AND ({$whereSql})"
     );
-    $stmt->execute($params);
+    $stmt->execute($params + [':unread_cutoff' => $cutoffs['unread']]);
     $count = 0;
     foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $linkUrl) {
         if (notifications_user_can_view_link($pdo, $userId, is_string($linkUrl) ? $linkUrl : null)) {
@@ -267,11 +302,12 @@ function notifications_mark_all_read(PDO $pdo, ?string $userRole, ?int $userId):
     if (!$userId || $userId <= 0) {
         return;
     }
+    $cutoffs = notifications_lifecycle_cutoffs($pdo);
     $stmt = $pdo->prepare(
-        "UPDATE app_notifications SET is_read = 1
-         WHERE is_read = 0 AND target_user_id = :user_id"
+        "UPDATE app_notifications SET is_read = 1, read_at = NOW()
+         WHERE is_read = 0 AND created_at >= :unread_cutoff AND target_user_id = :user_id"
     );
-    $stmt->execute([':user_id' => $userId]);
+    $stmt->execute([':user_id' => $userId, ':unread_cutoff' => $cutoffs['unread']]);
 }
 
 function notifications_mark_one_read(PDO $pdo, int $notifId, ?string $userRole, ?int $userId): void {
@@ -282,9 +318,10 @@ function notifications_mark_one_read(PDO $pdo, int $notifId, ?string $userRole, 
     if (!$userId || $userId <= 0) {
         return;
     }
+    $cutoffs = notifications_lifecycle_cutoffs($pdo);
     $stmt = $pdo->prepare(
-        "UPDATE app_notifications SET is_read = 1
-         WHERE id = :id AND target_user_id = :user_id AND is_read = 0"
+        "UPDATE app_notifications SET is_read = 1, read_at = NOW()
+         WHERE id = :id AND target_user_id = :user_id AND is_read = 0 AND created_at >= :unread_cutoff"
     );
-    $stmt->execute([':id' => $notifId, ':user_id' => $userId]);
+    $stmt->execute([':id' => $notifId, ':user_id' => $userId, ':unread_cutoff' => $cutoffs['unread']]);
 }

@@ -217,6 +217,12 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
             $roleId = (int)$roleId;
         }
 
+        $existingAdminCount = $pdo->prepare("SELECT COUNT(*) FROM app_users WHERE role_id = ?");
+        $existingAdminCount->execute([$roleId]);
+        $hasBusinessAdminDesignation = (bool)$pdo->query(
+            "SELECT 1 FROM app_protected_accounts WHERE account_type = 'business_admin' LIMIT 1"
+        )->fetchColumn();
+
         $passwordHash = password_hash($password, PASSWORD_DEFAULT);
         $pinHash = password_hash($pin, PASSWORD_DEFAULT);
 
@@ -226,6 +232,13 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
         );
         $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
         $newUserId = (int)$pdo->lastInsertId();
+
+        // Only the first Admin created in an empty account set becomes the
+        // protected business administrator. Never reassign that designation.
+        if ((int)$existingAdminCount->fetchColumn() === 0 && !$hasBusinessAdminDesignation) {
+            $pdo->prepare("INSERT INTO app_protected_accounts (user_id, account_type) VALUES (?, 'business_admin')")
+                ->execute([$newUserId]);
+        }
 
         $savePin = $pdo->prepare(
             "INSERT INTO app_security_settings (setting_key, setting_value)

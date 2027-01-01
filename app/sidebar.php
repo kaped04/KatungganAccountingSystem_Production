@@ -482,10 +482,9 @@ $menuItems = [
      data-remaining-seconds="<?= max(0, AUTH_SESSION_IDLE_TIMEOUT_SECONDS - max(0, time() - (int)($_SESSION['auth_last_activity_at'] ?? time()))) ?>">
     <div class="session-idle-dialog">
         <h2 id="sessionIdleTitle">Are you still there?</h2>
-        <p id="sessionIdleMessage">Your session will expire due to inactivity. You will be automatically logged out in <strong id="sessionIdleCountdown">60 seconds</strong> because of inactivity.</p>
+        <p id="sessionIdleMessage">Your session will expire due to inactivity. You will be automatically logged out in <strong id="sessionIdleCountdown"><?= AUTH_SESSION_WARNING_SECONDS ?> seconds</strong> because of inactivity.</p>
         <p class="session-idle-error" id="sessionIdleError" role="alert" hidden>We couldn’t refresh your session. Please try again.</p>
         <div class="session-idle-actions">
-            <button type="button" class="btn btn-secondary" id="sessionIdleSignOut">Sign out</button>
             <button type="button" class="btn btn-primary" id="sessionIdleStay">Stay signed in</button>
         </div>
     </div>
@@ -496,12 +495,11 @@ $menuItems = [
     var logoutForm = document.getElementById('logoutForm');
     if (!dialog) return;
 
-    var timeoutSeconds = Math.max(1, parseInt(dialog.dataset.timeoutSeconds || '600', 10));
-    var warningSeconds = Math.min(timeoutSeconds, Math.max(1, parseInt(dialog.dataset.warningSeconds || '60', 10)));
+    var timeoutSeconds = Math.max(1, parseInt(dialog.dataset.timeoutSeconds || '900', 10));
+    var warningSeconds = Math.min(timeoutSeconds, Math.max(1, parseInt(dialog.dataset.warningSeconds || '120', 10)));
     var remainingSeconds = Math.max(0, parseInt(dialog.dataset.remainingSeconds || String(timeoutSeconds), 10));
     var csrfField = logoutForm ? logoutForm.querySelector('input[name="_auth_csrf"]') : null;
     var stayButton = document.getElementById('sessionIdleStay');
-    var signOutButton = document.getElementById('sessionIdleSignOut');
     var countdown = document.getElementById('sessionIdleCountdown');
     var activityError = document.getElementById('sessionIdleError');
     var lastTick = performance.now();
@@ -509,6 +507,7 @@ $menuItems = [
     var pingPending = false;
     var retryAfterPending = false;
     var warningAcknowledgedUntilActivity = false;
+    var signingOut = false;
 
     function showDialog() {
         if (!dialog.hidden) return;
@@ -531,7 +530,18 @@ $menuItems = [
     }
 
     function goToLogin() {
-        window.location.reload();
+        if (signingOut) return;
+        signingOut = true;
+        var form = document.createElement('form');
+        form.method = 'post';
+        form.action = 'logout.php';
+        var field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = '_auth_csrf';
+        field.value = csrfField ? csrfField.value : '';
+        form.appendChild(field);
+        document.body.appendChild(form);
+        form.submit();
     }
 
     function sendActivity(force) {
@@ -561,6 +571,7 @@ $menuItems = [
         fetch('session_activity.php', {
             method: 'POST',
             credentials: 'same-origin',
+            keepalive: true,
             signal: requestController.signal,
             headers: {
                 'Accept': 'application/json',
@@ -604,11 +615,11 @@ $menuItems = [
         stayButton.disabled = true;
         sendActivity(true);
     });
-    if (signOutButton && logoutForm) signOutButton.addEventListener('click', function () { logoutForm.requestSubmit(); });
 
-    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (eventName) {
+
+    ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove', 'scroll'].forEach(function (eventName) {
         document.addEventListener(eventName, function (event) {
-            if (event.target && event.target.closest && event.target.closest('#sessionIdleStay, #sessionIdleSignOut')) return;
+            if (event.target && event.target.closest && event.target.closest('#sessionIdleStay')) return;
             warningAcknowledgedUntilActivity = false;
             sendActivity();
         }, { passive: eventName !== 'keydown' });
@@ -623,7 +634,8 @@ $menuItems = [
         renderCountdown();
 
         if (remainingSeconds <= 0) {
-            if (stayButton) stayButton.disabled = false;
+            remainingSeconds = 0;
+            goToLogin();
         }
     }, 250);
 })();

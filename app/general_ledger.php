@@ -511,7 +511,7 @@ function gl_reviewed_shift_sql(): string
                     AND report_owner_role.name IN ('Admin','Manager')
                     AND review_event.action='Self Verify Admin/Manager Shift Summary')
                 OR (report_verifier.id<>report_owner.id
-                    AND report_verifier_role.name='Manager'
+                    AND report_verifier_role.name IN ('Admin','Manager')
                     AND review_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')))
         )) OR (r.verified_by_user_id IS NULL AND r.cash_received_at IS NOT NULL AND r.cash_received_by IS NOT NULL))";
 }
@@ -572,7 +572,7 @@ function gl_source_lines(PDO $pdo, array $entry): array
                         AND report_owner_role.name IN ('Admin','Manager')
                         AND verification_event.action='Self Verify Admin/Manager Shift Summary')
                     OR (report_verifier.id<>report_owner.id
-                        AND report_verifier_role.name='Manager'
+                        AND report_verifier_role.name IN ('Admin','Manager')
                         AND verification_event.action IN ('Verify Staff Shift Summary','Finalize Manager Shift Summary')))
               )
             FOR UPDATE");

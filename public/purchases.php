@@ -174,7 +174,7 @@ if (isset($_GET['api'])) {
             }
 
             $poStmt = $pdo->prepare("
-                SELECT po.*, COALESCE(NULLIF(po.supplier_name, ''), 'â€”') AS display_supplier
+                SELECT po.*, COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier
                 FROM purchase_orders po
                 WHERE po.id = ?
             ");
@@ -281,7 +281,7 @@ if (isset($_GET['api'])) {
                     $it['is_received'] = $dbReceivedQty > 0.0001;
                 } elseif ($dbReceivedQty > 0.0001) {
                     $it['item_status'] = $isResolved
-                        ? ($cancelled > 0.0001 ? 'Partially Received â€“ Cancelled Remaining' : 'Received')
+                        ? ($cancelled > 0.0001 ? 'Partially Received – Cancelled Remaining' : 'Received')
                         : 'Partially Received';
                     $it['is_received'] = true;
                 } else {
@@ -427,15 +427,15 @@ if (isset($_GET['api'])) {
                 $po['total_received_cost'] = $totalReceivedCost;
                 $po['valid_receipts_count'] = $validReceiptsCount;
 
-                // When deliveries have been received, display actual total received cost; if no cost entered, display 'â€”' (not 0.00)
+                // When deliveries have been received, display actual total received cost; if no cost entered, display an em dash (not 0.00)
                 if ($validReceiptsCount > 0) {
                     $po['grand_total_display'] = $hasValidReceivedCost
                         ? pi_money($totalReceivedCost)
-                        : 'â€”';
+                        : '—';
                 } else {
                     $po['grand_total_display'] = ($pricedSubtotal > 0)
                         ? ($hasUnpriced ? pi_money($pricedSubtotal) . ' (Incomplete)' : pi_money($pricedSubtotal))
-                        : 'â€”';
+                        : '—';
                 }
 
             echo json_encode([
@@ -1385,7 +1385,7 @@ $poQuery = "
         po.po_number,
         po.order_date,
         po.expected_delivery_date,
-        COALESCE(NULLIF(po.supplier_name, ''), 'â€”') AS display_supplier,
+        COALESCE(NULLIF(po.supplier_name, ''), '—') AS display_supplier,
         received_suppliers.actual_supplier_names,
         CASE
             WHEN po.status IN ('Cancelled', 'Closed', 'Completed', 'Rejected', 'Pending Excess Approval', 'Over-Received') THEN po.status
@@ -1632,7 +1632,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                 elseif ($status === 'Cancelled' || $status === 'Rejected') $badgeClass = 'status-rejected';
 
                                 ?>
-                                <tr data-po-id="<?= (int)$po['id'] ?>">
+                                <tr class="po-clickable-row" data-po-id="<?= (int)$po['id'] ?>" tabindex="0" aria-label="Open Purchase Order <?= pi_h($po['po_number']) ?>">
                                     <td class="col-po-no">
                                         <button type="button" class="link-btn view-po-btn" data-po-id="<?= (int) $po['id'] ?>">
                                             <strong><?= pi_h($po['po_number']) ?></strong>
@@ -1643,7 +1643,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                         <div class="description-main"><?= pi_h($supplierDisplay) ?></div>
                                     </td>
                                     <td class="col-product">
-                                        <div class="col-items" title="<?= pi_h($itemNames ?: 'â€”') ?>"><?= pi_h($itemNames ?: 'â€”') ?></div>
+                                        <div class="col-items" title="<?= app_display_value($itemNames) ?>"><?= app_display_value($itemNames) ?></div>
                                     </td>
                                     <td class="col-items-count" style="text-align: center;">
                                         <?= number_format($uniqueItemCount) ?>
@@ -1653,24 +1653,29 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                             <?= pi_h($status) ?>
                                         </span>
                                     </td>
-                                    <td class="col-submitted-by"><?= pi_h((string)($po['created_by'] ?? 'â€”')) ?></td>
+                                    <td class="col-submitted-by"><?= app_display_value($po['created_by'] ?? null) ?></td>
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="table-actions">
                                             <?php 
-                                            // Receive action is strictly disabled/hidden on completed, received, closed or cancelled orders
+                                            // Keep Receive visible, while disabling it when its existing permission or status rules do not allow receiving.
                                             $canReceiveOrder = $canReceiveDelivery && in_array($status, ['Pending', 'Partially Received', 'Ordered', 'Approved'], true);
+                                            $canReceiveThisOrder = $canReceiveOrder && $receivableItemCount > 0;
                                             ?>
-                                            <!-- If order can receive items: Primary compact Receive button -->
-                                            <?php if ($canReceiveOrder && $receivableItemCount > 0): ?>
-                                                <button type="button" class="btn btn-primary btn-sm open-receive-modal-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" data-supplier="<?= pi_h($po['display_supplier']) ?>" data-date="<?= pi_date($po['order_date']) ?>" data-items="<?= $receivableItemCount ?>">
-                                                    Receive
-                                                </button>
-                                            <?php endif; ?>
+                                            <button type="button" class="po-row-primary open-receive-modal-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" data-supplier="<?= pi_h($po['display_supplier']) ?>" data-date="<?= pi_date($po['order_date']) ?>" data-items="<?= $receivableItemCount ?>" <?= $canReceiveThisOrder ? '' : 'disabled aria-disabled="true" title="Receiving is unavailable for this purchase order"' ?>>Receive</button>
 
                                             <?php if ($canCancelPo && $status === 'Pending' && (float)$po['total_received'] <= 0.0001): ?>
-                                                <button type="button" class="btn btn-danger btn-sm open-cancel-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" title="Cancel Purchase Order">
-                                                    Cancel
-                                                </button>
+                                                <div class="po-row-overflow">
+                                                    <button type="button" class="po-row-overflow-trigger" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
+                                                        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+                                                            <circle cx="12" cy="5" r="1.75" />
+                                                            <circle cx="12" cy="12" r="1.75" />
+                                                            <circle cx="12" cy="19" r="1.75" />
+                                                        </svg>
+                                                    </button>
+                                                    <div class="po-row-overflow-menu" hidden>
+                                                        <button type="button" class="po-row-menu-item open-cancel-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" title="Cancel Purchase Order">Cancel</button>
+                                                    </div>
+                                                </div>
                                             <?php endif; ?>
                                         </div>
                                     </td>
@@ -1796,7 +1801,6 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                 <option value="<?= pi_h($purchaseCategory) ?>"><?= pi_h($purchaseCategory) ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <small class="muted-text">Add or map categories from Inventory Management.</small>
                     </div>
 
                     <div class="filter-field">
@@ -2041,7 +2045,7 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                 </div>
                 <div class="po-item-search-results" hidden></div>
             <select name="items[__INDEX__][item_id]" class="item-select" hidden>
-                <option value="">â€” Select Catalog Item â€”</option>
+                <option value="">— Select Catalog Item —</option>
                 <?php foreach ($inventoryItems as $it): ?>
                     <option value="<?= (int) $it['id'] ?>" data-unit="<?= pi_h($it['unit']) ?>" data-sku="<?= pi_h($it['item_code']) ?>" data-cost="<?= pi_h($it['last_purchased_cost'] ?? '') ?>"><?= pi_h($it['name']) ?></option>
                 <?php endforeach; ?>

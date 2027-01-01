@@ -419,14 +419,25 @@ th.numeric {
   box-shadow: 0 20px 55px rgb(15 23 42 / 22%);
 }
 
-.session-idle-dialog h2 {
+.modal-dialog:not(.modal-wide):not(.modal-paper):not(.modal-lg) {
+  width: min(100%, 430px);
+  padding: 26px 28px;
+  border: 1px solid #dbe3ed;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 20px 55px rgb(15 23 42 / 22%);
+  max-height: min(92vh, 900px);
+  overflow-y: auto;
+}
+
+.modal-dialog .modal-header h2 {
   margin: 0 0 9px;
   color: #0f172a;
   font-size: 20px;
   font-weight: 700;
 }
 
-.session-idle-dialog p {
+.modal-dialog .modal-header p {
   margin: 0;
   color: #475569;
   font-size: 14px;
@@ -453,7 +464,8 @@ th.numeric {
 }
 
 @media (max-width: 480px) {
-  .session-idle-dialog {
+  .session-idle-dialog,
+  .modal-dialog:not(.modal-wide):not(.modal-paper):not(.modal-lg) {
     padding: 22px;
   }
 
@@ -1138,5 +1150,81 @@ button svg,
   .sidebar,
   .main-content {
     transition-duration: 1ms;
+  }
+}
+/* Shared compact action controls used by module headers and record rows. */
+.header-actions > .btn,
+.action-column .btn,
+td.table-actions .btn,
+.settings-row-actions .btn {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.header-actions > .btn-primary,
+.action-column .btn-primary,
+td.table-actions .btn-primary,
+.settings-row-actions .btn-primary {
+  color: #fff;
+  background: #172554;
+  border-color: #172554;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 12%);
+}
+
+.header-actions > .btn-primary:hover,
+.action-column .btn-primary:hover,
+td.table-actions .btn-primary:hover,
+.settings-row-actions .btn-primary:hover {
+  color: #fff;
+  background: #1e3a8a;
+  border-color: #1e3a8a;
+}
+
+.user-action-trigger {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #64748b;
+  background: transparent;
+  font-size: 0;
+}
+
+.user-action-trigger::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 -6px currentColor, 0 6px currentColor;
+}
+
+.user-action-trigger:hover,
+.user-action-dropdown.open .user-action-trigger {
+  color: #0f172a;
+  background: #f1f5f9;
+  border-color: transparent;
+}
+
+.user-action-trigger > span,
+.user-action-trigger > svg {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .header-actions > .btn,
+  .action-column .btn,
+  td.table-actions .btn,
+  .settings-row-actions .btn {
+    padding-inline: 10px;
   }
 }

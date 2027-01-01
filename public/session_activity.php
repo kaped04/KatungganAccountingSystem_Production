@@ -13,6 +13,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
 
 auth_require_login($pdo);
 auth_verify_csrf();
+$_SESSION['auth_last_activity_at'] = time();
 
 $lastActivityAt = (int)($_SESSION['auth_last_activity_at'] ?? time());
 $remainingSeconds = max(0, AUTH_SESSION_IDLE_TIMEOUT_SECONDS - max(0, time() - $lastActivityAt));

@@ -19,16 +19,6 @@ if (array_key_exists('_save_quit_exit', $_POST)) {
 }
 
 auth_verify_csrf();
-$_SESSION = [];
-$cookie = session_get_cookie_params();
-setcookie(session_name(), '', [
-    'expires' => time() - 42000,
-    'path' => $cookie['path'] ?? '/',
-    'domain' => $cookie['domain'] ?? '',
-    'secure' => (bool)($cookie['secure'] ?? false),
-    'httponly' => (bool)($cookie['httponly'] ?? true),
-    'samesite' => $cookie['samesite'] ?? 'Lax',
-]);
-session_destroy();
+auth_destroy_expired_session();
 header('Location: login.php');
 exit;

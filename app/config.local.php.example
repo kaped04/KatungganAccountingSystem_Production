@@ -9,8 +9,8 @@ declare(strict_types=1);
  * DUAL-ENVIRONMENT ARCHITECTURE (Local XAMPP vs. Hostinger Production):
  *
  * 1. LOCAL DEVELOPMENT (XAMPP):
- *    - You do NOT need this file on local XAMPP.
- *    - The application automatically defaults to local MySQL (root@localhost) and standard HTTP.
+ *    - Configure DB_USER and DB_PASS or create this ignored local file.
+ *    - Use a dedicated non-root MariaDB account with a strong password.
  *    - Local development does not force HTTPS, and session cookies are sent with 'secure' = false.
  *    - If you do create "config.local.php" locally, leave 'force_https' => false and 'trusted_proxies' => [].
  *
@@ -46,8 +46,17 @@ return [
         'host'     => 'localhost',
         'port'     => 3306,
         'name'     => 'katunggan_accounting_production', // Must match the production database guard in app/database.php
-        'username' => 'u123456789_admin_user',     // Replace with your production DB user
-        'password' => 'YourStrongProductionPasswordHere', // Replace with your production DB password
+        'username' => 'katunggan_app', // Replace with the dedicated account name assigned by the database administrator.
+        'password' => 'REPLACE_WITH_A_UNIQUE_SECRET', // Store the real secret only in this ignored local file or the server environment.
+        'charset'  => 'utf8mb4',
+    ],
+    // Optional elevated account used only for backup and restore. Configure only after it is provisioned.
+    'backup_database' => [
+        'host'     => 'localhost',
+        'port'     => 3306,
+        'name'     => 'katunggan_accounting_production',
+        'username' => 'katunggan_backup',
+        'password' => 'REPLACE_WITH_A_DIFFERENT_UNIQUE_SECRET',
         'charset'  => 'utf8mb4',
     ],
     'security' => [

@@ -1,99 +1,114 @@
-# Deployment Preparation
+# Deployment Preparation and Safety
+
+## Deployment status
+
+Do not deploy this workspace to the resort production PC until its operating
+system and PHP/MariaDB versions are confirmed and upgraded to supported
+releases. The currently inspected local XAMPP environment is Windows 10 Pro
+version 1709 (build 16299), PHP 8.2.12, and MariaDB 10.4.32. Those are not a
+supported production baseline as of January 2027. The resort PC itself could
+not be inspected, so its versions and settings remain unverified.
+
+Use a supported Windows release on supported hardware, then install maintained
+PHP and MariaDB releases. Validate the application against that exact runtime
+in an isolated staging copy before deployment. Because `app/database.php`
+rejects database names other than `katunggan_accounting_production`, staging
+must use a separate isolated database server/instance where that name points
+only to disposable staging data. Do not remove the guard or point staging at
+production. Do not upgrade the existing resort PC or its services in place as
+part of this source review.
 
 ## Database
 
-Use a new, empty MariaDB database named `katunggan_accounting_production`.
 The consolidated fresh-install export is
 [`database/katunggan_accounting_production.sql`](./database/katunggan_accounting_production.sql).
-It contains the schema and baseline reference data, but no users or operational
-transactions.
+It combines [`database/production_schema.sql`](./database/production_schema.sql)
+and [`database/production_baseline_seed.sql`](./database/production_baseline_seed.sql),
+creates 33 application tables, and inserts reference data. It does not create
+user accounts or operational transactions.
 
-Before importing, check whether the target database already exists:
+**Fresh install only:** import it into a new, empty staging or production
+database. Never import it over an active installation. It creates/selects
+`katunggan_accounting_production`; the MariaDB account needs permission to
+create that database, or an empty database with that exact name must be created
+first.
 
-```sql
-SELECT SCHEMA_NAME
-FROM information_schema.SCHEMATA
-WHERE SCHEMA_NAME = 'katunggan_accounting_production';
-```
+For an existing installation, first create and verify a restorable backup.
+Compare its schema with the current application and apply only migrations that
+are missing. Review each migration before applying it. In particular, the
+inventory category lookup migration is
+[`database/migrations/20270101_inventory_categories.sql`](./database/migrations/20270101_inventory_categories.sql).
+Do not run all historical migration files indiscriminately. Never use the
+fresh-install export to upgrade an existing database.
 
-If it exists, stop and verify that it is an empty staging database. Never import
-the fresh-install export over an active installation. The export creates and
-selects `katunggan_accounting_production`; the MariaDB account therefore needs
-permission to create that database, or it must be created empty first.
+## Application and web server
 
-Import with phpMyAdmin into a new database, or from a command prompt:
+Set `DB_HOST`, `DB_PORT`, `DB_USER`, and `DB_PASS`, or provide an
+untracked `app/config.local.php`. The database name is intentionally fixed to
+`katunggan_accounting_production` by `app/database.php`. Configure a
+dedicated least-privilege MariaDB account; do not deploy with the local XAMPP
+default `root`/empty-password configuration.
 
-```bash
-mysql -u <database_user> -p < database/katunggan_accounting_production.sql
-```
+Configure Apache's document root to the project's `public/` directory. The
+project root also now contains an access rule that denies HTTP access to files
+outside `public/`; keep that rule and verify the actual virtual-host
+configuration. Keep database exports, source, logs, and backups outside the
+public document root. Never commit production credentials.
 
-For an existing deployment, back it up first and apply only its missing
-migrations. Migration `029_daily_collection_register.sql` upgrades an older
-daily collection register. Migration `030_expense_voucher_date.sql` adds a
-nullable Cash Voucher date without changing existing expense dates. Apply
-missing migrations before deploying code that uses their fields. The current
-fresh-install export already includes both changes.
+## Backups and scheduled maintenance
 
-## Application configuration
-
-Set `DB_HOST`, `DB_PORT`, `DB_USER`, and `DB_PASS`, or use an untracked
-`app/config.local.php` override. The database name is intentionally fixed to
-`katunggan_accounting_production` by `app/database.php` to prevent accidental
-connection to another system. A hosting provider that requires a prefixed
-database name needs an explicit, reviewed change to that guard before
+Use the application's backup feature or CLI backup runner. On Windows, the
+configured backup directory is `C:\KatungganSecureBackups`, outside
+`htdocs`. Verify each backup archive and its recorded hash before relying on
+it. Create and verify a fresh backup on the target server immediately before
 deployment.
 
-Never commit production credentials. Configure Apache's document root to the
-project's `public/` directory; the project root and database files must not be
-web-accessible.
-
-## Backups
-
-Use the application's backup feature or CLI runner. On Windows, the preferred
-backup directory is `C:\KatungganSecureBackups`, outside `htdocs`; Linux
-deployments use a directory outside `public_html` when available. Verify the
-backup file before relying on it for restoration.
+The notification cleanup runner is `app/cron/notifications.php`. Schedule it
+in Windows Task Scheduler using the PHP executable from the installed XAMPP
+directory, with the project directory as the working directory. Run it daily
+during a low-traffic period. The script uses a database lock and is safe to
+invoke repeatedly. Confirm the task's service account can read the project and
+connect to the database. Do not schedule it until the deployed PHP/database
+runtime has passed staging validation.
 
 ## Initial administrator and users
 
-No user accounts are seeded. Use the server-authorized setup page or
-`app/cli_admin_recovery.php` to create the initial administrator. Create
-employee accounts individually from Settings with administrator-controlled
-temporary passwords.
-
-## Production administration hierarchy
-
-Before deploying the administration hierarchy, create and verify a restorable
-production backup, test `database/migrations/20261224_admin_security_hierarchy.sql`
-against an isolated restore, and apply that migration only to
-`katunggan_accounting_production`. Then run
-`php app/cli_provision_it_super_admin.php` locally on the server to provision
-`sgayonoche.admin`; the command refuses any other database and generates a
-one-time password for the local terminal. Do not copy that password into
-source code, logs, or chat. Tin must change her individually provisioned
-Security PIN before using password-reset or restore actions.
-
-The business Admin can administer operational users and permissions but cannot
-access technical maintenance controls or backup configuration. Only the
-designated IT Super Admin can change maintenance mode and technical backup
-settings. Restore is limited to verified server-side production archives that
-include the currently designated IT account and the security hierarchy.
+The fresh-install seed contains roles and permission definitions but no user
+accounts. Create the initial administrator through the server-authorized setup
+or recovery workflow, then create employee accounts through Settings. Assign
+users to roles; effective access must follow the database-backed role and
+permissions. Do not provision permissions or exceptions by employee identity.
 
 ## Verification checklist
 
-1. Confirm the database name and PHP/PDO connection.
-2. Import the export into a fresh MariaDB database and verify tables, indexes,
-   foreign keys, and baseline reference data.
-3. Create the initial administrator and verify authentication and permissions.
-4. Test collections, shift summaries, expenses, purchasing, inventory, journal
-   posting, and reports against a disposable staging database.
-5. Verify journal debit/credit balances and foreign-key integrity.
-6. Obtain explicit client approval before live deployment.
+1. Confirm the target server OS, PHP, MariaDB, Apache, extensions, timezone, and
+   writable storage paths.
+2. Confirm the database name and dedicated database account.
+3. Import the export into a fresh isolated database and verify all 33 tables,
+   indexes, foreign keys, and baseline reference data.
+4. For an existing database, compare schema and apply only reviewed missing
+   migrations after a verified backup.
+5. Create test accounts and verify role access, authentication, and protected
+   actions in staging.
+6. Exercise collections, shift summaries, expenses, purchasing, inventory,
+   journal posting, and reports with disposable staging data.
+7. Verify journal debit/credit balances, stock changes, and foreign-key
+   integrity.
+8. Verify backups, restoration into a disposable database, and the scheduled
+   notification cleanup task.
+9. Obtain explicit client approval before live deployment.
 
 Do not run database-backed tests against the production database. The former
 test and diagnostic suite is archived outside the production project under
 `C:\KatungganSecureBackups\project_test_cleanup_precleanup_20261223_233100\archived_testing_files\tests`.
-Several scripts use the production-only database connection and write or
-delete records. Restore and run tests only after reviewing them and configuring
-an isolated, disposable staging database. The production project deliberately
-does not contain the test suite.
+Some archived scripts use the production-only database connection and can
+write or delete records. Review them and configure an isolated disposable
+staging database before running any test.
+
+## Current environment compatibility
+
+The local review environment reports Windows 10 Pro version 1709/build 16299,
+PHP 8.2.12, and MariaDB 10.4.32. The resort PC was not available for direct
+inspection. Confirm and document its actual environment separately. Do not
+treat the local XAMPP versions as evidence of what is installed on the resort
+PC.

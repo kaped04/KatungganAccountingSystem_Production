@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-const AUTH_SESSION_IDLE_TIMEOUT_SECONDS = 600;
-const AUTH_SESSION_WARNING_SECONDS = 60;
+const AUTH_SESSION_IDLE_TIMEOUT_SECONDS = 900;
+const AUTH_SESSION_WARNING_SECONDS = 120;
 
 function auth_default_temporary_password(): string
 {
@@ -352,9 +352,30 @@ function auth_clear_identity(): void
     }
 }
 
-/** Load and refresh the active user's identity and role from the database. */
-function auth_current_user(PDO $pdo): ?array
+/** Completely invalidate an expired authenticated PHP session and its cookie. */
+function auth_destroy_expired_session(): void
 {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $cookie = session_get_cookie_params();
+        setcookie(session_name(), '', [
+            'expires' => time() - 42000,
+            'path' => $cookie['path'] ?? '/',
+            'domain' => $cookie['domain'] ?? '',
+            'secure' => (bool)($cookie['secure'] ?? false),
+            'httponly' => (bool)($cookie['httponly'] ?? true),
+            'samesite' => $cookie['samesite'] ?? 'Lax',
+        ]);
+    }
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
+}
+
+/** Load and validate the active user's identity and role without counting a request as activity. */
+function auth_current_user(PDO $pdo, ?bool &$expiredDueToInactivity = null): ?array
+{
+    $expiredDueToInactivity = false;
     $userId = filter_var($_SESSION['auth_user_id'] ?? null, FILTER_VALIDATE_INT);
     if (!$userId || (int)($_SESSION['user_id'] ?? 0) !== (int)$userId) {
         auth_clear_identity();
@@ -363,8 +384,11 @@ function auth_current_user(PDO $pdo): ?array
 
     $requestStartedAt = time();
     $lastActivityAt = filter_var($_SESSION['auth_last_activity_at'] ?? null, FILTER_VALIDATE_INT);
-    if ($lastActivityAt !== false && $lastActivityAt <= $requestStartedAt && ($requestStartedAt - $lastActivityAt) >= AUTH_SESSION_IDLE_TIMEOUT_SECONDS) {
-        auth_clear_identity();
+    if ($lastActivityAt === false || $lastActivityAt > $requestStartedAt || ($requestStartedAt - $lastActivityAt) >= AUTH_SESSION_IDLE_TIMEOUT_SECONDS) {
+        $expiredDueToInactivity = $lastActivityAt !== false
+            && $lastActivityAt <= $requestStartedAt
+            && ($requestStartedAt - $lastActivityAt) >= AUTH_SESSION_IDLE_TIMEOUT_SECONDS;
+        auth_destroy_expired_session();
         return null;
     }
 
@@ -398,7 +422,6 @@ function auth_current_user(PDO $pdo): ?array
     $_SESSION['user_role'] = (string)$user['role_name'];
     $_SESSION['role_id'] = (int)$user['role_id'];
     $_SESSION['must_change_password'] = !empty($user['must_change_password']);
-    $_SESSION['auth_last_activity_at'] = $requestStartedAt;
 
     return [
         'id' => (int)$user['id'],
@@ -520,7 +543,8 @@ function auth_safe_redirect_target(?string $target, string $fallback = 'index.ph
 function auth_require_login(PDO $pdo): array
 {
     auth_send_no_store_headers();
-    $user = auth_current_user($pdo);
+    $expiredDueToInactivity = false;
+    $user = auth_current_user($pdo, $expiredDueToInactivity);
     if ($user !== null) {
         // Enforce mandatory password change on first login / after reset
         if (!empty($user['must_change_password'])) {
@@ -546,7 +570,12 @@ function auth_require_login(PDO $pdo): array
     if (auth_request_expects_json()) {
         http_response_code(401);
         header('Content-Type: application/json; charset=UTF-8');
-        echo json_encode(['error' => 'Please sign in to continue.']);
+        echo json_encode([
+            'error' => $expiredDueToInactivity
+                ? 'Your session expired due to inactivity. Please sign in again.'
+                : 'Please sign in to continue.',
+            'session_expired' => $expiredDueToInactivity,
+        ]);
         exit;
     }
 
@@ -554,7 +583,11 @@ function auth_require_login(PDO $pdo): array
     if (!in_array($next, ['index.php', 'collections.php', 'purchases.php', 'inventory.php', 'expenses.php', 'settings.php'], true)) {
         $next = 'index.php';
     }
-    header('Location: login.php?next=' . rawurlencode($next));
+    $loginUrl = 'login.php?next=' . rawurlencode($next);
+    if ($expiredDueToInactivity) {
+        $loginUrl .= '&session_expired=1';
+    }
+    header('Location: ' . $loginUrl);
     exit;
 }
 

@@ -29,8 +29,25 @@ foreach (['app_protected_accounts', 'app_security_settings', 'app_users', 'app_r
     }
 }
 
-$username = 'sgayonoche.admin';
-$fullName = 'Gayonoche Admin';
+$readProvisionValue = static function (string $environmentKey, string $prompt): string {
+    $value = trim((string)(getenv($environmentKey) ?: ''));
+    if ($value === '' && defined('STDIN') && function_exists('stream_isatty') && stream_isatty(STDIN)) {
+        fwrite(STDOUT, $prompt);
+        $value = trim((string)fgets(STDIN));
+    }
+    return $value;
+};
+
+$username = $readProvisionValue('KATUNGGAN_IT_USERNAME', 'IT Super Admin username: ');
+$fullName = $readProvisionValue('KATUNGGAN_IT_FULL_NAME', 'IT Super Admin full name: ');
+if (!preg_match('/\A[a-zA-Z0-9_.-]{3,50}\z/', $username)) {
+    fwrite(STDERR, "Provide a username of 3 to 50 letters, digits, underscores, dots, or hyphens using KATUNGGAN_IT_USERNAME or the interactive prompt.\n");
+    exit(1);
+}
+if (mb_strlen($fullName) < 2 || mb_strlen($fullName) > 160) {
+    fwrite(STDERR, "Provide the IT Super Admin full name using KATUNGGAN_IT_FULL_NAME or the interactive prompt (2 to 160 characters).\n");
+    exit(1);
+}
 $roleId = (int)$pdo->query("SELECT id FROM app_roles WHERE name = 'IT Super Admin' LIMIT 1")->fetchColumn();
 if ($roleId <= 0) {
     fwrite(STDERR, "The IT Super Admin role is missing. Apply the security migration first.\n");
@@ -40,7 +57,7 @@ if ($roleId <= 0) {
 $existingUser = $pdo->prepare('SELECT id FROM app_users WHERE username = ? LIMIT 1');
 $existingUser->execute([$username]);
 if ($existingUser->fetchColumn()) {
-    fwrite(STDERR, "The named IT account already exists; no account was changed.\n");
+    fwrite(STDERR, "The requested IT account already exists; no account was changed.\n");
     exit(1);
 }
 
@@ -58,6 +75,11 @@ $temporaryPassword = bin2hex(random_bytes(18));
 $passwordHash = password_hash($temporaryPassword, PASSWORD_DEFAULT);
 $credentialFile = trim((string)(getenv('KATUNGGAN_IT_CREDENTIAL_FILE') ?: ''));
 $credentialFileCreated = false;
+
+if ($credentialFile === '') {
+    fwrite(STDERR, "Set KATUNGGAN_IT_CREDENTIAL_FILE to a new restricted file path outside the project before provisioning. No account was changed.\n");
+    exit(1);
+}
 
 if ($credentialFile !== '') {
     $isAbsolutePath = PHP_OS_FAMILY === 'Windows'
@@ -135,7 +157,5 @@ echo "Name: {$fullName}\n";
 echo "Username: {$username}\n";
 if ($credentialFileCreated) {
     echo "Temporary password saved to the restricted local credential file.\n";
-} else {
-    echo "Temporary password (shown once): {$temporaryPassword}\n";
 }
 echo "Change this password at first login. The IT account is active and protected.\n";

@@ -1,4 +1,4 @@
-﻿-- =============================================================================
+-- =============================================================================
 -- KATUNGGAN ACCOUNTING MANAGEMENT SYSTEM
 -- DOCUMENT 43: CLEAN DATABASE BASELINE SEED DATA
 -- Target Database: katunggan_accounting_production
@@ -7,7 +7,7 @@
 --
 -- STRICT ARCHITECTURAL & AUDIT GUARANTEES:
 -- 1. Idempotent: Uses INSERT INTO ... ON DUPLICATE KEY UPDATE / INSERT IGNORE
--- 2. Complete Baseline: Populates Roles (4), Permissions (304+),
+-- 2. Complete Baseline: Populates Roles (8), Permissions (304+),
 --    Chart of Accounts (41), and Accounting Category Mappings (67).
 -- 3. Owner-Approved Revenue Mappings:
 --    - 11 Approved Revenue Categories: Food, Beverage, Pool F&B, Souvenir, Room,
@@ -37,7 +37,8 @@ INSERT INTO `app_roles` (`id`, `name`, `is_system`) VALUES
 (4, 'Accounting', 1),
 (5, 'Receptionist', 0),
 (6, 'Encoder', 0),
-(7, 'Pantry', 0)
+(7, 'Pantry', 0),
+(8, 'IT Super Admin', 1)
 ON DUPLICATE KEY UPDATE `is_system` = VALUES(`is_system`);
 
 -- -----------------------------------------------------------------------------
@@ -416,8 +417,7 @@ AND admin_permission.`permission_name` NOT IN (
     'manage_backup_retention',
     'manage_backup_storage',
     'view_system_diagnostics',
-    'view_error_logs',
-    'reset_liza_password'
+    'view_error_logs'
 )
 AND NOT (
     admin_permission.`module_name` = 'User Accounts'
@@ -463,6 +463,82 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 SELECT role_row.`id`, 'Settings', 'save_and_quit'
 FROM `app_roles` role_row
 WHERE role_row.`name` IN ('Admin', 'Manager');
+
+-- Final operational role scopes and protected IT permissions.
+DELETE permission_row
+FROM `app_role_permissions` AS permission_row
+JOIN `app_roles` AS role_row ON role_row.`id` = permission_row.`role_id`
+WHERE role_row.`name` = 'Receptionist'
+  AND permission_row.`module_name` <> 'Collections & Revenue';
+
+DELETE permission_row
+FROM `app_role_permissions` AS permission_row
+JOIN `app_roles` AS role_row ON role_row.`id` = permission_row.`role_id`
+WHERE role_row.`name` = 'Encoder'
+  AND permission_row.`module_name` NOT IN (
+      'Collections & Revenue', 'Purchase & Payables', 'Expenses', 'Inventory'
+  );
+
+DELETE manager_permission
+FROM `app_role_permissions` AS manager_permission
+JOIN `app_roles` AS manager_role ON manager_role.`id` = manager_permission.`role_id`
+LEFT JOIN `app_role_permissions` AS admin_permission
+  ON admin_permission.`role_id` = (SELECT `id` FROM `app_roles` WHERE `name` = 'Admin' LIMIT 1)
+ AND admin_permission.`module_name` = manager_permission.`module_name`
+ AND admin_permission.`permission_name` = manager_permission.`permission_name`
+WHERE manager_role.`name` = 'Manager'
+  AND admin_permission.`role_id` IS NULL;
+
+DELETE manager_permission
+FROM `app_role_permissions` AS manager_permission
+JOIN `app_roles` AS manager_role ON manager_role.`id` = manager_permission.`role_id`
+WHERE manager_role.`name` = 'Manager'
+  AND manager_permission.`module_name` = 'User Accounts'
+  AND manager_permission.`permission_name` IN ('delete', 'deactivate');
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT manager_role.`id`, admin_permission.`module_name`, admin_permission.`permission_name`
+FROM `app_roles` AS admin_role
+JOIN `app_role_permissions` AS admin_permission ON admin_permission.`role_id` = admin_role.`id`
+JOIN `app_roles` AS manager_role ON manager_role.`name` = 'Manager'
+WHERE admin_role.`name` = 'Admin'
+  AND NOT (admin_permission.`module_name` = 'User Accounts' AND admin_permission.`permission_name` IN ('delete', 'deactivate'));
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, 'Purchase & Payables', permission_row.`permission_name`
+FROM `app_roles` AS role_row
+CROSS JOIN (
+    SELECT 'view' AS `permission_name`
+    UNION ALL SELECT 'add'
+    UNION ALL SELECT 'edit'
+    UNION ALL SELECT 'export'
+    UNION ALL SELECT 'receive_delivery'
+) AS permission_row
+WHERE role_row.`name` = 'Encoder';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, permission_row.`module_name`, permission_row.`permission_name`
+FROM `app_roles` AS role_row
+CROSS JOIN (
+    SELECT 'Audit Log' AS `module_name`, 'view' AS `permission_name`
+    UNION ALL SELECT 'Audit Log', 'export'
+    UNION ALL SELECT 'Audit Log', 'view_audit_log'
+    UNION ALL SELECT 'Database Backup & Restore', 'view'
+    UNION ALL SELECT 'Database Backup & Restore', 'manage_backup_retention'
+    UNION ALL SELECT 'Database Backup & Restore', 'manage_backup_storage'
+    UNION ALL SELECT 'General Ledger', 'view'
+    UNION ALL SELECT 'General Ledger', 'manage_mappings'
+    UNION ALL SELECT 'IT Maintenance & Recovery Center', 'manage_maintenance'
+    UNION ALL SELECT 'IT Maintenance & Recovery Center', 'manage_security_pin_recovery'
+    UNION ALL SELECT 'Settings', 'view'
+    UNION ALL SELECT 'Settings', 'edit'
+    UNION ALL SELECT 'System Diagnostics', 'view'
+    UNION ALL SELECT 'System Diagnostics', 'view_error_logs'
+    UNION ALL SELECT 'System Diagnostics', 'view_system_diagnostics'
+    UNION ALL SELECT 'User Accounts', 'view'
+    UNION ALL SELECT 'User Accounts', 'manage_permissions'
+) AS permission_row
+WHERE role_row.`name` = 'IT Super Admin';
 
 -- -----------------------------------------------------------------------------
 -- SECTION 3: CHART OF ACCOUNTS (41 Verified Production Accounts)
@@ -666,6 +742,16 @@ INSERT INTO `accounting_category_mappings`
 SELECT 'Purchases Payment','Maya','ASSET',c.id,'Maya payments recorded on goods receipts',1
 FROM `chart_of_accounts` c WHERE c.account_name='Cash in Bank – Maya' AND c.is_active=1
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
+
+INSERT IGNORE INTO `inventory_categories` (`category_name`, `expense_category`, `is_active`) VALUES
+('Food & Kitchen Ingredients', 'Food Supplies and Ingredients', 1),
+('Beverage & Bar', 'Beverage Supplies', 1),
+('Room Supplies & Linens', 'Room Supplies and Guest Amenities', 1),
+('Guest Amenities', 'Room Supplies and Guest Amenities', 1),
+('Maintenance & Cleaning', 'Miscellaneous Operating Expense', 1),
+('Pool & Grounds', 'Pool and Recreation Supplies', 1),
+('Souvenir', 'Souvenir Costs', 1);
+
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- =============================================================================

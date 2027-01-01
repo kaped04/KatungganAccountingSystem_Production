@@ -134,6 +134,106 @@ document.addEventListener('DOMContentLoaded', function () {
     let inventorySearchRequestId = 0;
     let refreshInventoryTableRows = function () {};
     let refreshInventorySelectionScope = function () {};
+    let openInventoryActionMenu = null;
+
+    function closeInventoryActionMenu(restoreFocus) {
+        if (!openInventoryActionMenu) return;
+        const state = openInventoryActionMenu;
+        state.menu.hidden = true;
+        state.menu.classList.add('hidden');
+        state.menu.classList.remove('is-portaled');
+        state.menu.style.removeProperty('left');
+        state.menu.style.removeProperty('top');
+        if (state.home?.isConnected) {
+            state.home.insertBefore(state.menu, state.nextSibling?.parentNode === state.home ? state.nextSibling : null);
+        } else {
+            state.menu.remove();
+        }
+        state.trigger.setAttribute('aria-expanded', 'false');
+        openInventoryActionMenu = null;
+        if (restoreFocus && state.trigger.isConnected) state.trigger.focus();
+    }
+
+    function openInventoryActionMenuFor(trigger) {
+        const wrapper = trigger.closest('.inventory-row-actions');
+        const menu = wrapper?.querySelector('.inventory-row-action-menu');
+        if (!wrapper || !menu) return;
+        const home = menu.parentNode;
+        const nextSibling = menu.nextSibling;
+        document.body.appendChild(menu);
+        menu.hidden = false;
+        menu.classList.remove('hidden');
+        menu.classList.add('is-portaled');
+        const triggerRect = trigger.getBoundingClientRect();
+        const menuRect = menu.getBoundingClientRect();
+        const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, triggerRect.right - menuRect.width));
+        const below = window.innerHeight - triggerRect.bottom;
+        const top = below >= menuRect.height + 8 || triggerRect.top < menuRect.height
+            ? Math.min(window.innerHeight - menuRect.height - 8, triggerRect.bottom + 6)
+            : Math.max(8, triggerRect.top - menuRect.height - 6);
+        menu.style.left = left + 'px';
+        menu.style.top = top + 'px';
+        trigger.setAttribute('aria-expanded', 'true');
+        openInventoryActionMenu = { trigger, menu, home, nextSibling };
+        menu.querySelector('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    }
+
+    document.addEventListener('click', function (event) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target) return;
+        const trigger = target.closest('.inventory-action-trigger');
+        if (trigger) {
+            event.preventDefault();
+            if (openInventoryActionMenu?.trigger === trigger) closeInventoryActionMenu(false);
+            else {
+                closeInventoryActionMenu(false);
+                openInventoryActionMenuFor(trigger);
+            }
+            return;
+        }
+
+        const actionButton = target.closest('[data-inventory-menu-action]');
+        if (actionButton) {
+            closeInventoryActionMenu(false);
+            const itemId = String(actionButton.dataset.itemId || '');
+            if (actionButton.dataset.inventoryMenuAction === 'delete') {
+                openDeleteDialogForInventoryItem(itemId);
+            } else if (actionButton.dataset.inventoryMenuAction === 'edit') {
+                loadEditItem(itemId).catch(function (error) {
+                    showInventoryToast(error.message || 'Error connecting to server.');
+                });
+            }
+            return;
+        }
+
+        if (openInventoryActionMenu) {
+            if (!openInventoryActionMenu.menu.contains(target)) closeInventoryActionMenu(false);
+            else if (target.closest('[role="menuitem"]')) closeInventoryActionMenu(false);
+        }
+    });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && openInventoryActionMenu) {
+            event.preventDefault();
+            closeInventoryActionMenu(true);
+            return;
+        }
+        if (!openInventoryActionMenu || !openInventoryActionMenu.menu.contains(event.target)) return;
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        const items = Array.from(openInventoryActionMenu.menu.querySelectorAll('[role="menuitem"]:not(:disabled)'));
+        if (items.length === 0) return;
+        event.preventDefault();
+        const currentIndex = items.indexOf(document.activeElement);
+        const offset = event.key === 'ArrowDown' ? 1 : -1;
+        items[(currentIndex + offset + items.length) % items.length].focus();
+    });
+
+    window.addEventListener('resize', function () {
+        if (openInventoryActionMenu) closeInventoryActionMenu(false);
+    });
+    window.addEventListener('scroll', function () {
+        if (openInventoryActionMenu) closeInventoryActionMenu(false);
+    }, true);
 
     function showInventorySearchFailure(message) {
         const tableBody = inventoryTable?.querySelector('tbody');
@@ -181,6 +281,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const currentBody = inventoryTable.querySelector('tbody');
             if (!nextBody || !currentBody) throw new Error('Inventory results were unavailable.');
 
+            closeInventoryActionMenu(false);
             currentBody.innerHTML = nextBody.innerHTML;
             const currentFoot = inventoryTable.querySelector('tfoot');
             const nextFoot = nextTable.querySelector('tfoot');
@@ -678,6 +779,34 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
+    function openDeleteDialogForInventoryItem(itemId) {
+        if (!deleteSelectedItemButton || !/^[1-9][0-9]*$/.test(itemId)) return;
+        const row = document.querySelector('.inventory-item-row[data-item-id="' + itemId + '"]');
+        const item = allFilteredItemsById.get(itemId) || (row ? {
+            id: itemId,
+            name: row.dataset.itemName || '',
+            code: row.dataset.itemCode || ''
+        } : null);
+        if (!item) {
+            showInventoryToast('The selected inventory item is no longer available. Refresh the list and select it again.');
+            return;
+        }
+
+        const previousSelection = new Map(selectedInventoryItemsById);
+        selectedInventoryItemsById.clear();
+        selectedInventoryItemsById.set(itemId, item);
+        updateInventorySelection();
+        try {
+            deleteSelectedItemButton.click();
+        } finally {
+            selectedInventoryItemsById.clear();
+            previousSelection.forEach(function (selectedItem, selectedId) {
+                selectedInventoryItemsById.set(selectedId, selectedItem);
+            });
+            updateInventorySelection();
+        }
+    }
+
     deleteSelectedItemButton?.addEventListener('click', function () {
         const selected = selectedInventoryItems();
         if (selected.length === 0 || selected.length > 500) {
@@ -999,15 +1128,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 const purchases = data.purchases || [];
                 const movements = data.movements || [];
 
-                const curStock = parseFloat(item.current_stock) || 0;
-                const reorder = parseFloat(item.reorder_level) || 0;
-                let stockStatusText = 'In Stock';
-                if (curStock <= 0.0001) {
-                    stockStatusText = 'Out of Stock';
-                } else if (curStock <= reorder) {
-                    stockStatusText = 'Low Stock';
-                }
-
                 const purchaseByReceipt = new Map(purchases.map(function (purchase) {
                     return [String(purchase.receipt_id), purchase];
                 }));
@@ -1087,26 +1207,14 @@ document.addEventListener('DOMContentLoaded', function () {
 
                 let html = '';
 
-                // Header Hero Card
-                html += '<div class="ih-hero-card ih-hero-simple">';
-                html += '  <div class="ih-hero-main">';
-                html += '    <div class="ih-item-meta">';
-                html += '      <span>' + escapeHtml(item.category || 'General') + '</span>';
-                html += '      <span>Unit: ' + escapeHtml(item.unit || 'pcs') + '</span>';
-                html += '    </div>';
+                html += '<section class="ih-item-summary">';
+                html += '  <div class="ih-summary-details">';
+                html += '    <div class="ih-item-meta"><span>' + escapeHtml(item.category || 'General') + '</span><span>· Unit: ' + escapeHtml(item.unit || 'pcs') + '</span></div>';
                 html += '    <h3 class="ih-product-title">' + escapeHtml(item.name || 'Inventory Item') + '</h3>';
+                html += '    <p class="ih-minimum-order">Minimum Order Level: <strong>' + escapeHtml(formatQty(item.reorder_level, item.unit)) + '</strong></p>';
                 html += '  </div>';
-                html += '  <div class="ih-hero-metrics">';
-                html += '    <div class="ih-metric-item">';
-                html += '      <div class="ih-metric-label">Current Stock Balance</div>';
-                html += '      <div class="ih-metric-value">' + escapeHtml(formatQty(item.current_stock, item.unit)) + ' <span class="ih-stock-status-text">' + stockStatusText + '</span></div>';
-                html += '    </div>';
-                html += '    <div class="ih-metric-item">';
-                html += '      <div class="ih-metric-label">Minimum Order Level</div>';
-                html += '      <div class="ih-metric-value">' + escapeHtml(formatQty(item.reorder_level, item.unit)) + '</div>';
-                html += '    </div>';
-                html += '  </div>';
-                html += '</div>';
+                html += '  <div class="ih-current-balance"><div class="ih-metric-label">Current Stock Balance</div><div class="ih-balance-value">' + escapeHtml(formatQty(item.current_stock, item.unit)) + '</div></div>';
+                html += '</section>';
 
                 if (historyRows.length === 0) {
                     html += '<div class="ih-empty-state"><h4>No Inventory History Recorded</h4><p>Stock movements and accepted purchase receipts for this item will appear here.</p></div>';
@@ -1120,7 +1228,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         const added = Number(entry.quantity_added) || 0;
                         const removed = Number(entry.quantity_removed) || 0;
                         const movementKind = getInventoryMovementKind(typeName, added, removed);
-                        const movementText = renderInventoryMovementText(typeName, movementKind);
+                        const movementLabel = getInventoryMovementLabel(typeName, movementKind);
+                        const movementArrow = movementKind === 'stock-out' ? '&darr;' : (movementKind === 'stock-in' ? '&uarr;' : '');
+                        const movementText = '<span class="ih-movement-pill ih-movement-pill-' + movementKind + '">' + movementArrow + (movementArrow ? ' ' : '') + escapeHtml(movementLabel) + '</span>';
 
                         let quantityHtml = '<span class="muted-text">&mdash;</span>';
                         if (added > 0 && removed > 0) {
@@ -1131,13 +1241,17 @@ document.addEventListener('DOMContentLoaded', function () {
                             quantityHtml = '<span class="ih-quantity-out">' + escapeHtml(formatQty(removed, item.unit)) + '</span>';
                         }
                         const processedBy = displayInventoryProcessorName(entry.recorded_by);
+                        const processorInitial = processedBy ? Array.from(processedBy.trim())[0].toLocaleUpperCase() : '';
+                        const processedByHtml = processedBy
+                            ? '<span class="ih-processor"><span class="ih-processor-avatar" aria-hidden="true">' + escapeHtml(processorInitial) + '</span><span>' + escapeHtml(processedBy) + '</span></span>'
+                            : '<span class="muted-text">&mdash;</span>';
 
                         html += '<tr data-movement-kind="' + movementKind + '">';
                         html += '<td class="ih-date-cell" data-label="Date &amp; Time">' + escapeHtml(formatDateTime12h(entry.date)) + '</td>';
                         html += '<td data-label="Movement">' + movementText + '</td>';
                         html += '<td class="numeric ih-quantity-cell" data-label="Quantity">' + quantityHtml + '</td>';
                         html += '<td class="ih-supplier-cell" data-label="Supplier">' + (entry.supplier_name ? escapeHtml(entry.supplier_name) : '<span class="muted-text">&mdash;</span>') + '</td>';
-                        html += '<td data-label="Processed By">' + (processedBy ? escapeHtml(processedBy) : '<span class="muted-text">&mdash;</span>') + '</td>';
+                        html += '<td data-label="Processed By">' + processedByHtml + '</td>';
                         html += '</tr>';
                     });
 

@@ -48,6 +48,9 @@ function app_general_settings(PDO $pdo, bool $refresh = false): array
     } catch (Throwable $error) {
         error_log('Unable to read General Settings: ' . $error->getMessage());
     }
+    // This installation supports Philippine Peso as its sole business currency.
+    $settings['currency_code'] = 'PHP';
+    $settings['currency_symbol'] = app_currency_symbols()['PHP'];
     return $cache[$cacheKey] = $settings;
 }
 
@@ -59,22 +62,12 @@ function app_general_setting(PDO $pdo, string $key, string $missingValue = ''): 
 
 function app_currency_symbols(): array
 {
-    return [
-        'PHP' => '₱', 'USD' => '$', 'EUR' => '€', 'GBP' => '£', 'JPY' => '¥',
-        'SGD' => 'S$', 'AUD' => 'A$', 'CAD' => 'C$', 'NZD' => 'NZ$', 'IDR' => 'Rp',
-        'THB' => '฿', 'MYR' => 'RM', 'VND' => '₫', 'KRW' => '₩', 'CNY' => '¥',
-    ];
+    return ['PHP' => "\u{20B1}"];
 }
 
 function app_currency_symbol(?PDO $pdo = null): string
 {
-    $pdo ??= $GLOBALS['pdo'] ?? null;
-    if (!$pdo instanceof PDO) return '';
-    $settings = app_general_settings($pdo);
-    $code = strtoupper(trim((string)($settings['currency_code'] ?? '')));
-    $symbol = trim((string)($settings['currency_symbol'] ?? ''));
-    $knownSymbol = app_currency_symbols()[$code] ?? '';
-    return $knownSymbol !== '' ? $knownSymbol : $symbol;
+    return app_currency_symbols()['PHP'];
 }
 
 function app_money(float|int|string|null $amount, ?PDO $pdo = null, int $decimals = 2): string

@@ -1,9 +1,8 @@
 -- Katunggan Cove Resort Management & Accounting System
 -- Fresh-install schema and baseline reference data for MariaDB/XAMPP.
 -- Target database: katunggan_accounting_production
--- Import only into a new, empty database; do not run against an existing installation.
+-- Import only into a new, empty database; never over an active installation.
 -- Generated from production_schema.sql and production_baseline_seed.sql.
-
 CREATE DATABASE IF NOT EXISTS `katunggan_accounting_production` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 USE `katunggan_accounting_production`;
@@ -38,10 +37,12 @@ CREATE TABLE `app_notifications` (
   `message` text NOT NULL,
   `link_url` varchar(255) NOT NULL,
   `is_read` tinyint(1) NOT NULL DEFAULT 0,
+  `read_at` timestamp NULL DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `idx_target_role` (`target_role`,`is_read`,`created_at`),
-  KEY `idx_target_user` (`target_user_id`,`is_read`,`created_at`)
+  KEY `idx_target_user` (`target_user_id`,`is_read`,`created_at`),
+  KEY `idx_notification_read_retention` (`is_read`,`read_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: app_roles
@@ -132,6 +133,34 @@ CREATE TABLE `app_users` (
   KEY `fk_app_users_role` (`role_id`),
   CONSTRAINT `fk_app_users_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Table: app_protected_accounts
+
+CREATE TABLE `app_protected_accounts` (
+  `user_id` int(10) unsigned NOT NULL,
+  `account_type` enum('it_super_admin','business_admin') NOT NULL,
+  `assigned_by` int(10) unsigned DEFAULT NULL,
+  `assigned_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`user_id`),
+  UNIQUE KEY `uq_protected_account_type` (`account_type`),
+  CONSTRAINT `fk_protected_account_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `fk_protected_account_assigner` FOREIGN KEY (`assigned_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Table: app_user_security_pins
+
+CREATE TABLE `app_user_security_pins` (
+  `user_id` int(10) unsigned NOT NULL,
+  `pin_hash` varchar(255) NOT NULL,
+  `must_change` tinyint(1) NOT NULL DEFAULT 1,
+  `failed_attempts` smallint unsigned NOT NULL DEFAULT 0,
+  `locked_until` datetime DEFAULT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `updated_by` int(10) unsigned DEFAULT NULL,
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_user_security_pin_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_user_security_pin_updater` FOREIGN KEY (`updated_by`) REFERENCES `app_users` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: audit_log
 
@@ -272,8 +301,10 @@ CREATE TABLE `database_backups` (
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   `backup_type` enum('Manual','Automatic','Pre-Restore') NOT NULL DEFAULT 'Manual',
   `file_name` varchar(255) NOT NULL,
+  `database_name` varchar(128) DEFAULT NULL,
   `file_path` varchar(500) NOT NULL,
   `file_size` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `sha256` char(64) DEFAULT NULL,
   `status` enum('Successful','Failed') NOT NULL DEFAULT 'Successful',
   `error_details` text DEFAULT NULL,
   `tables_count` int(10) unsigned NOT NULL DEFAULT 0,
@@ -442,6 +473,18 @@ CREATE TABLE `inventory_items` (
   KEY `idx_inventory_name` (`name`),
   KEY `idx_inventory_category` (`category`),
   KEY `idx_inventory_active` (`active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Table: inventory_categories
+
+CREATE TABLE `inventory_categories` (
+  `category_name` varchar(100) NOT NULL,
+  `expense_category` varchar(100) DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`category_name`),
+  KEY `idx_inventory_categories_active` (`is_active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Table: journal_entries
@@ -704,9 +747,8 @@ CREATE TABLE `supplier_invoice_items` (
 
 SET FOREIGN_KEY_CHECKS = 1;
 
--- =====================================================================
--- Baseline reference seed data
--- =====================================================================
+
+
 -- =============================================================================
 -- KATUNGGAN ACCOUNTING MANAGEMENT SYSTEM
 -- DOCUMENT 43: CLEAN DATABASE BASELINE SEED DATA
@@ -716,7 +758,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 --
 -- STRICT ARCHITECTURAL & AUDIT GUARANTEES:
 -- 1. Idempotent: Uses INSERT INTO ... ON DUPLICATE KEY UPDATE / INSERT IGNORE
--- 2. Complete Baseline: Populates Roles (4), Permissions (302),
+-- 2. Complete Baseline: Populates Roles (8), Permissions (304+),
 --    Chart of Accounts (41), and Accounting Category Mappings (67).
 -- 3. Owner-Approved Revenue Mappings:
 --    - 11 Approved Revenue Categories: Food, Beverage, Pool F&B, Souvenir, Room,
@@ -746,7 +788,8 @@ INSERT INTO `app_roles` (`id`, `name`, `is_system`) VALUES
 (4, 'Accounting', 1),
 (5, 'Receptionist', 0),
 (6, 'Encoder', 0),
-(7, 'Pantry', 0)
+(7, 'Pantry', 0),
+(8, 'IT Super Admin', 1)
 ON DUPLICATE KEY UPDATE `is_system` = VALUES(`is_system`);
 
 -- -----------------------------------------------------------------------------
@@ -1098,6 +1141,17 @@ INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission
 (7, 'Purchase & Payables', 'receive_delivery'),
 (7, 'Purchase & Payables', 'view');
 
+-- Posting Mappings are reserved for the database-designated Super Admin.
+DELETE FROM `app_role_permissions`
+WHERE `permission_name` = 'manage_mappings';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT `id`, 'General Ledger', 'manage_mappings'
+FROM `app_roles`
+WHERE `name` = 'IT Super Admin';
+
+-- Managers inherit Admin's business permissions, while account deletion,
+-- deactivation, and IT-only controls stay protected.
 INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
 SELECT manager_role.`id`, admin_permission.`module_name`, admin_permission.`permission_name`
 FROM `app_role_permissions` admin_permission
@@ -1114,8 +1168,7 @@ AND admin_permission.`permission_name` NOT IN (
     'manage_backup_retention',
     'manage_backup_storage',
     'view_system_diagnostics',
-    'view_error_logs',
-    'reset_liza_password'
+    'view_error_logs'
 )
 AND NOT (
     admin_permission.`module_name` = 'User Accounts'
@@ -1162,14 +1215,81 @@ SELECT role_row.`id`, 'Settings', 'save_and_quit'
 FROM `app_roles` role_row
 WHERE role_row.`name` IN ('Admin', 'Manager');
 
--- Posting Mappings are reserved for the database-designated Super Admin.
-DELETE FROM `app_role_permissions`
-WHERE `permission_name` = 'manage_mappings';
+-- Final operational role scopes and protected IT permissions.
+DELETE permission_row
+FROM `app_role_permissions` AS permission_row
+JOIN `app_roles` AS role_row ON role_row.`id` = permission_row.`role_id`
+WHERE role_row.`name` = 'Receptionist'
+  AND permission_row.`module_name` <> 'Collections & Revenue';
+
+DELETE permission_row
+FROM `app_role_permissions` AS permission_row
+JOIN `app_roles` AS role_row ON role_row.`id` = permission_row.`role_id`
+WHERE role_row.`name` = 'Encoder'
+  AND permission_row.`module_name` NOT IN (
+      'Collections & Revenue', 'Purchase & Payables', 'Expenses', 'Inventory'
+  );
+
+DELETE manager_permission
+FROM `app_role_permissions` AS manager_permission
+JOIN `app_roles` AS manager_role ON manager_role.`id` = manager_permission.`role_id`
+LEFT JOIN `app_role_permissions` AS admin_permission
+  ON admin_permission.`role_id` = (SELECT `id` FROM `app_roles` WHERE `name` = 'Admin' LIMIT 1)
+ AND admin_permission.`module_name` = manager_permission.`module_name`
+ AND admin_permission.`permission_name` = manager_permission.`permission_name`
+WHERE manager_role.`name` = 'Manager'
+  AND admin_permission.`role_id` IS NULL;
+
+DELETE manager_permission
+FROM `app_role_permissions` AS manager_permission
+JOIN `app_roles` AS manager_role ON manager_role.`id` = manager_permission.`role_id`
+WHERE manager_role.`name` = 'Manager'
+  AND manager_permission.`module_name` = 'User Accounts'
+  AND manager_permission.`permission_name` IN ('delete', 'deactivate');
 
 INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
-SELECT `id`, 'General Ledger', 'manage_mappings'
-FROM `app_roles`
-WHERE `name` = 'IT Super Admin';
+SELECT manager_role.`id`, admin_permission.`module_name`, admin_permission.`permission_name`
+FROM `app_roles` AS admin_role
+JOIN `app_role_permissions` AS admin_permission ON admin_permission.`role_id` = admin_role.`id`
+JOIN `app_roles` AS manager_role ON manager_role.`name` = 'Manager'
+WHERE admin_role.`name` = 'Admin'
+  AND NOT (admin_permission.`module_name` = 'User Accounts' AND admin_permission.`permission_name` IN ('delete', 'deactivate'));
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, 'Purchase & Payables', permission_row.`permission_name`
+FROM `app_roles` AS role_row
+CROSS JOIN (
+    SELECT 'view' AS `permission_name`
+    UNION ALL SELECT 'add'
+    UNION ALL SELECT 'edit'
+    UNION ALL SELECT 'export'
+    UNION ALL SELECT 'receive_delivery'
+) AS permission_row
+WHERE role_row.`name` = 'Encoder';
+
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT role_row.`id`, permission_row.`module_name`, permission_row.`permission_name`
+FROM `app_roles` AS role_row
+CROSS JOIN (
+    SELECT 'Audit Log' AS `module_name`, 'view' AS `permission_name`
+    UNION ALL SELECT 'Audit Log', 'export'
+    UNION ALL SELECT 'Audit Log', 'view_audit_log'
+    UNION ALL SELECT 'Database Backup & Restore', 'view'
+    UNION ALL SELECT 'Database Backup & Restore', 'manage_backup_retention'
+    UNION ALL SELECT 'Database Backup & Restore', 'manage_backup_storage'
+    UNION ALL SELECT 'General Ledger', 'view'
+    UNION ALL SELECT 'General Ledger', 'manage_mappings'
+    UNION ALL SELECT 'IT Maintenance & Recovery Center', 'manage_maintenance'
+    UNION ALL SELECT 'IT Maintenance & Recovery Center', 'manage_security_pin_recovery'
+    UNION ALL SELECT 'Settings', 'view'
+    UNION ALL SELECT 'Settings', 'edit'
+    UNION ALL SELECT 'System Diagnostics', 'view'
+    UNION ALL SELECT 'System Diagnostics', 'view_error_logs'
+    UNION ALL SELECT 'System Diagnostics', 'view_system_diagnostics'
+    UNION ALL SELECT 'User Accounts', 'view'
+    UNION ALL SELECT 'User Accounts', 'manage_permissions'
+) AS permission_row
+WHERE role_row.`name` = 'IT Super Admin';
 
 -- -----------------------------------------------------------------------------
 -- SECTION 3: CHART OF ACCOUNTS (41 Verified Production Accounts)
@@ -1331,9 +1451,7 @@ INSERT INTO `accounting_category_mappings`
 ('Expenses Payment','Online','ASSET',4,'Default online clearing for expense payments',1),
 ('Expenses Payment','Other','ASSET',1,'Default cash account for other expense payments',1)
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=VALUES(`is_active`);
-SET FOREIGN_KEY_CHECKS = 1;
 
--- =============================================================================
 INSERT INTO `accounting_category_mappings`
 (`module_name`,`transaction_category`,`account_role`,`account_id`,`description`,`is_active`)
 SELECT 'Expenses Payment','Maya','ASSET',c.id,'Maya e-wallet expense payments',1
@@ -1376,6 +1494,18 @@ SELECT 'Purchases Payment','Maya','ASSET',c.id,'Maya payments recorded on goods 
 FROM `chart_of_accounts` c WHERE c.account_name='Cash in Bank – Maya' AND c.is_active=1
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=1;
 
+INSERT IGNORE INTO `inventory_categories` (`category_name`, `expense_category`, `is_active`) VALUES
+('Food & Kitchen Ingredients', 'Food Supplies and Ingredients', 1),
+('Beverage & Bar', 'Beverage Supplies', 1),
+('Room Supplies & Linens', 'Room Supplies and Guest Amenities', 1),
+('Guest Amenities', 'Room Supplies and Guest Amenities', 1),
+('Maintenance & Cleaning', 'Miscellaneous Operating Expense', 1),
+('Pool & Grounds', 'Pool and Recreation Supplies', 1),
+('Souvenir', 'Souvenir Costs', 1);
+
+SET FOREIGN_KEY_CHECKS = 1;
+
+-- =============================================================================
 -- END OF DOCUMENT 43 BASELINE SEED SQL
 -- =============================================================================
 

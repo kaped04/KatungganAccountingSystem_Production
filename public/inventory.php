@@ -18,8 +18,7 @@ $canManageInventoryCatalog = auth_user_can($pdo, 'Inventory', 'manage_catalog');
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
 $canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
 $canEdit = $canEditInventory;
-$canDeleteInventory = in_array((string)$currentUser['role'], ['Admin', 'Manager', 'Encoder'], true)
-    && auth_user_can($pdo, 'Inventory', 'delete');
+$canDeleteInventory = auth_user_can($pdo, 'Inventory', 'delete');
 $canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
 $canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
 $inventoryExpenseCategories = $pdo->query("SELECT DISTINCT c.account_name
@@ -1523,9 +1522,6 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                 <?php if ($canAddInventory): ?>
                     <button type="button" class="btn btn-secondary" data-open-modal="importInventoryModal">Import Items</button>
                 <?php endif; ?>
-                <?php if ($canManageInventoryCatalog): ?>
-                    <button type="button" class="btn btn-secondary" data-open-modal="inventoryCategoryModal">Manage Categories</button>
-                <?php endif; ?>
                 <button type="button" class="btn btn-secondary" data-open-modal="inventoryReportsModal">
                     Reports
                 </button>
@@ -1670,14 +1666,23 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                                         <?= pi_h($it['stock_status']) ?>
                                     </span></td>
                                     <td class="table-actions action-column col-actions">
-                                        <?php if ($canStockOut): ?>
-                                            <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn quick-out-btn" data-item-id="<?= (int) $it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float) $it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float) $it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
-                                                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 7 10 10m0-9v9H8"/></svg><span>- Out</span>
+                                        <div class="inventory-row-actions">
+                                            <button type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" class="h-8 w-8 flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition inventory-action-trigger">
+                                                <svg aria-hidden="true" class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg>
                                             </button>
-                                        <?php endif; ?>
-                                        <button type="button" class="btn btn-secondary btn-sm open-shift-modal-btn view-history-btn" data-item-id="<?= (int) $it['id'] ?>" aria-label="View transaction history for <?= pi_h($it['name']) ?>" title="View transaction history">
-                                            <span>View</span>
-                                        </button>
+                                            <div class="hidden absolute right-0 mt-1.5 w-36 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30 inventory-row-action-menu" role="menu" aria-label="Inventory item actions">
+                                                <?php if ($canDeleteInventory): ?>
+                                                    <button type="button" role="menuitem" data-inventory-menu-action="delete" data-item-id="<?= (int)$it['id'] ?>" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-red-600 hover:bg-red-50">Delete</button>
+                                                <?php endif; ?>
+                                                <?php if ($canStockOut): ?>
+                                                    <button type="button" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-amber-700 hover:bg-amber-50 open-shift-modal-btn quick-out-btn" data-item-id="<?= (int)$it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float)$it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float)$it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>Stock Out</button>
+                                                <?php endif; ?>
+                                                <button type="button" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-slate-700 hover:bg-slate-50 open-shift-modal-btn view-history-btn" data-item-id="<?= (int)$it['id'] ?>" aria-label="View transaction history for <?= pi_h($it['name']) ?>" title="View transaction history">View</button>
+                                                <?php if ($canEditInventory): ?>
+                                                    <button type="button" role="menuitem" data-inventory-menu-action="edit" data-item-id="<?= (int)$it['id'] ?>" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-slate-700 hover:bg-slate-50">Edit</button>
+                                                <?php endif; ?>
+                                            </div>
+                                        </div>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -2160,12 +2165,12 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                 <div class="stock-item-summary-card">
                     <div class="stock-item-info">
                         <div class="stock-item-kicker">Target Item</div>
-                        <div class="stock-item-name" id="outItemDisplayName">-</div>
+                        <div class="stock-item-name" id="outItemDisplayName">—</div>
                     </div>
                     <div class="stock-item-balance">
                         <div class="stock-item-kicker">Current Stock</div>
                         <div style="margin-top: 3px;">
-                            <span class="stock-balance-pill" id="outItemCurrentStock">-</span>
+                            <span class="stock-balance-pill" id="outItemCurrentStock">—</span>
                         </div>
                     </div>
                 </div>
@@ -2215,13 +2220,16 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
 
-        <div class="modal-body" id="itemHistoryBody" style="padding: 20px 24px;">
+        <div class="modal-body" id="itemHistoryBody">
             <div class="ih-loading-skeleton">
                 <div class="ih-spinner"></div>
                 <div style="font-size: 14px; font-weight: 600; color: #475569;">Loading historical logs...</div>
             </div>
         </div>
 
+        <div class="modal-footer inventory-history-footer">
+            <button type="button" class="btn btn-secondary" data-close-modal>Close</button>
+        </div>
     </div>
 </div>
 

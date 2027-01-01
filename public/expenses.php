@@ -287,25 +287,29 @@ try {
                 throw new RuntimeException('Choose a valid payment method.');
             }
             $pdo->beginTransaction();
+            $hasExpenseProcessorUserId = (bool)$pdo->query("SHOW COLUMNS FROM expenses LIKE 'created_by_user_id'")->fetchColumn();
+            $processorUserInsertColumn = $hasExpenseProcessorUserId ? ',created_by_user_id' : '';
+            $processorUserInsertValue = $hasExpenseProcessorUserId ? ',?' : '';
             $insert = $pdo->prepare("
                 INSERT INTO expenses(
                     submission_token,expense_date,voucher_date,classification,category,payee,amount,payment_method,
                     reference_number,payment_reference_number,voucher_type,bank_name,bank_account_number,check_number,
-                    description,remarks,status,created_by
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Recorded',?)
+                    description,remarks,status,created_by{$processorUserInsertColumn}
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Recorded',?{$processorUserInsertValue})
             ");
             $insert->execute([
                 $submissionToken,$date,$voucherDate,$class,$category,$payee ?: null,$amountRaw,$method,
                 $reference ?: null,$paymentReferenceNumber ?: null,$voucherType,$bankName ?: null,$bankAccount ?: null,$checkNumber ?: null,
-                $description,$remarks ?: null,substr($user['name'].' ['.$user['role'].']',0,100)
+                $description,$remarks ?: null,substr($user['name'].' ['.$user['role'].']',0,100),
+                ...($hasExpenseProcessorUserId ? [(int)$authUser['id']] : [])
             ]);
             $id = (int)$pdo->lastInsertId();
             $entryDescription = match ($voucherType) {
-                'Cash Voucher' => 'Cash Voucher Expense ' . $category . ' Â· ' . $reference,
+                'Cash Voucher' => 'Cash Voucher Expense ' . $category . ' · ' . $reference,
                 'Check Voucher' => $bankName === 'Maya'
-                    ? 'Check Voucher Expense ' . $category . ' Â· Maya Ref ' . $paymentReferenceNumber . ' Â· ' . $reference
-                    : 'Check Voucher Expense ' . $category . ' Â· ' . $bankName . ' Â· Check ' . $checkNumber . ' Â· ' . $reference,
-                default => 'Expense ' . $category . ' Â· ' . ($paymentReferenceNumber ?: ($reference ?: ('#' . $id))),
+                    ? 'Check Voucher Expense ' . $category . ' · Maya Ref ' . $paymentReferenceNumber . ' · ' . $reference
+                    : 'Check Voucher Expense ' . $category . ' · ' . $bankName . ' · Check ' . $checkNumber . ' · ' . $reference,
+                default => 'Expense ' . $category . ' · ' . ($paymentReferenceNumber ?: ($reference ?: ('#' . $id))),
             };
             $entryId = gl_create_source_draft($pdo, 'expenses', $id, $date, $entryDescription, $authUser);
             $postingIssue = gl_try_auto_post_source($pdo, $entryId, $authUser, false);
@@ -471,6 +475,16 @@ try {
             error_log('Inventory Purchases display unavailable; missing Purchase & Payables tables: ' . implode(', ', $missingInventoryTables));
         }
 
+        $registerHasProcessorUserId = (bool)$pdo->query("SHOW COLUMNS FROM expenses LIKE 'created_by_user_id'")->fetchColumn();
+        $processorUserJoinSql = $registerHasProcessorUserId
+            ? 'LEFT JOIN app_users processed_by_user ON processed_by_user.id=e.created_by_user_id'
+            : '';
+        $processorUserNameSql = $registerHasProcessorUserId
+            ? "NULLIF(TRIM(CONVERT(processed_by_user.full_name USING utf8mb4) COLLATE utf8mb4_unicode_ci), '')"
+            : 'NULL';
+        $journalProcessorSql = "COALESCE({$processorUserNameSql}, NULLIF(TRIM(SUBSTRING_INDEX(COALESCE(e.created_by, ''), ' [', 1)), ''), NULLIF(TRIM(je.created_by), ''), '-')";
+        $expenseProcessorSql = "COALESCE({$processorUserNameSql}, NULLIF(TRIM(SUBSTRING_INDEX(COALESCE(e.created_by, ''), ' [', 1)), ''), '-')";
+
         // One signed row per posted expense line. Keep reversals on their posting dates.
         $postedExpenseEntry = gl_report_entry_sql();
         $expenseRegisterSql = "
@@ -479,7 +493,8 @@ try {
                     IF(e.id IS NULL OR je.reversal_of_id IS NOT NULL,'journal','expense') source_type,
                     je.entry_date expense_date,e.voucher_date,a.report_group classification,
                     a.account_name category,COALESCE(e.payee,je.source_module) payee,
-                    CONCAT_WS(' Â· ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
+                    {$journalProcessorSql} AS processed_by,
+                    CONCAT_WS(' · ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
                         COALESCE(NULLIF(l.line_description,''),NULLIF(e.description,''),IF(e.id IS NULL,je.description,e.voucher_type))) description,
                     COALESCE(NULLIF(e.payment_method,''),payment.accounts,je.source_module) payment_method,
                     COALESCE(NULLIF(e.reference_number,''),NULLIF(e.payment_reference_number,''),je.entry_number) reference_number,
@@ -496,6 +511,7 @@ try {
                 LEFT JOIN journal_entries rev ON rev.reversal_of_id=je.id AND rev.status='Posted'
                 LEFT JOIN expenses e ON COALESCE(orig.source_table,je.source_table)='expenses'
                     AND e.id=COALESCE(orig.source_id,je.source_id)
+                {$processorUserJoinSql}
                 LEFT JOIN (
                     SELECT x.journal_entry_id,GROUP_CONCAT(DISTINCT c.account_name ORDER BY c.account_name SEPARATOR ', ') accounts
                     FROM journal_entry_lines x JOIN chart_of_accounts c ON x.account_id=c.id
@@ -506,9 +522,10 @@ try {
                   AND l.debit_amount<>l.credit_amount
                 UNION ALL
                 SELECT e.id,'expense',e.expense_date,e.voucher_date,e.classification,e.category,e.payee,
+                    {$expenseProcessorSql} AS processed_by,
                     e.description,e.payment_method,e.reference_number,e.payment_reference_number,e.amount,
                     IF(e.status='Recorded','Pending',e.status),e.void_reason,NULL,NULL,NULL,NULL
-                FROM expenses e WHERE NOT EXISTS (
+                FROM expenses e {$processorUserJoinSql} WHERE NOT EXISTS (
                     SELECT 1 FROM journal_entries j WHERE j.source_table='expenses'
                     AND j.source_id=e.id AND j.status='Posted'
                 ) AND e.source_receipt_id IS NULL
@@ -528,8 +545,9 @@ try {
                         NULLIF(receipt_totals.supplier_names, ''),
                         NULLIF(TRIM(sr.supplier_name), ''),
                         NULLIF(TRIM(po.supplier_name), ''),
-                        'Supplier not recorded'
+                        NULL
                     ) AS payee,
+                    NULLIF(TRIM(SUBSTRING_INDEX(COALESCE(sr.received_by, ''), ' [', 1)), '') AS processed_by,
                     COALESCE(sr.total_receipt_cost, receipt_totals.receipt_cost, 0) AS amount,
                     (
                         CASE
@@ -599,9 +617,10 @@ try {
                     'Inventory Purchases' AS classification,
                     receipt_rows.category_breakdown AS category,
                     receipt_rows.payee,
-                    CONCAT('PO ', receipt_rows.po_number, ' Â· Receiving ', receipt_rows.receipt_reference, ' Â· ', receipt_rows.category_breakdown) AS description,
+                    receipt_rows.processed_by,
+                    CONCAT('PO ', receipt_rows.po_number, ' · Receiving ', receipt_rows.receipt_reference, ' · ', receipt_rows.category_breakdown) AS description,
                     receipt_rows.payment_method,
-                    CONCAT(receipt_rows.po_number, ' Â· ', receipt_rows.receipt_reference) AS reference_number,
+                    CONCAT(receipt_rows.po_number, ' · ', receipt_rows.receipt_reference) AS reference_number,
                     receipt_rows.payment_reference_number,
                     receipt_rows.amount,
                     CASE
@@ -711,10 +730,10 @@ try {
     </form>
     <div class="table-wrap">
         <table class="data-table expenses-register-table">
-            <thead><tr><th>Date</th><th>Payee / Vendor</th><th>Description / Purpose</th><th>Payment</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
+            <thead><tr><th>Date</th><th>Payee / Vendor</th><th>Processed By</th><th>Description / Purpose</th><th>Payment</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
             <tbody>
             <?php if (!$expenses): ?>
-                <tr><td colspan="7" class="empty-state">No records match these filters.</td></tr>
+                <tr><td colspan="8" class="empty-state">No records match these filters.</td></tr>
             <?php else: foreach ($expenses as $expense): ?>
                 <?php
                 $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
@@ -730,26 +749,27 @@ try {
                 $detailPayload = [
                     'source_type' => $expense['source_type'],
                     'expense_date' => pi_date($expense['expense_date']),
-                    'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : 'â€”',
+                    'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—',
                     'classification' => $expense['classification'],
                     'category' => $expense['category'],
-                    'payee' => $expense['payee'] ?: 'â€”',
-                    'description' => $expense['description'] ?: 'â€”',
-                    'payment_method' => $expense['payment_method'] ?: 'â€”',
-                    'reference' => implode(' Â· ', $displayReferences) ?: 'â€”',
+                    'payee' => $expense['payee'] ?: '—',
+                    'description' => $expense['description'] ?: '—',
+                    'payment_method' => $expense['payment_method'] ?: '—',
+                    'reference' => implode(' · ', $displayReferences) ?: '—',
                     'amount' => pi_money($expense['amount']),
                     'status' => $expense['status'],
-                    'void_reason' => $expense['void_reason'] ?: 'â€”',
-                    'po_number' => $expense['po_number'] ?: 'â€”',
-                    'receipt_reference' => $expense['receipt_reference'] ?: 'â€”',
+                    'void_reason' => $expense['void_reason'] ?: '—',
+                    'po_number' => $expense['po_number'] ?: '—',
+                    'receipt_reference' => $expense['receipt_reference'] ?: '—',
                 ];
                 $displayDescription = $isInventoryPurchase
-                    ? 'Inventory Â· ' . ($expense['po_number'] ?: 'Purchase') . ' Â· ' . (string)$expense['category']
-                    : implode(' Â· ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
+                    ? 'Inventory · ' . ($expense['po_number'] ?: 'Purchase') . ' · ' . (string)$expense['category']
+                    : implode(' · ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
                 ?>
                 <tr data-source-type="<?=ex_h($expense['source_type'])?>">
                     <td data-label="Date"><?=pi_date($expense['expense_date'])?></td>
-                    <td data-label="Payee / Vendor"><?php if ($isInventoryPurchase && str_contains((string)$expense['payee'], ' · ')): ?><small><?=ex_h($expense['payee'])?></small><?php else: ?><?=ex_h($expense['payee'] ?: 'Supplier not recorded')?><?php endif ?></td>
+                    <td data-label="Payee / Vendor"><?php if ($isInventoryPurchase && str_contains((string)$expense['payee'], ' · ')): ?><small><?=ex_h($expense['payee'])?></small><?php else: ?><?=app_display_value($expense['payee'] ?? null)?><?php endif ?></td>
+                    <td data-label="Processed By"><?=app_display_value($expense['processed_by'] ?? null)?></td>
                     <td data-label="Description / Purpose" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=ex_h($displayDescription)?></td>
                     <td data-label="Payment"><?=ex_h($expense['payment_method'])?></td>
                     <td data-label="Amount" class="numeric"><?=pi_money($expense['amount'])?></td>
@@ -898,6 +918,19 @@ try {
 </div>
 <label class="expenses-wide">Description / Purpose<textarea name="description" rows="3" maxlength="2000" placeholder="State the specific purpose or item breakdown for this expense"></textarea></label>
 </div></div><div class="modal-footer"><button type="button" class="btn btn-secondary" data-close-modal>Cancel</button><button type="submit" class="btn btn-primary" <?=(!$schemaReady||!$canAdd)?'disabled':''?>>Save Expense Record</button></div></form></div></div>
+<div class="modal expense-confirmation-modal" id="confirmExpenseModal" role="alertdialog" aria-modal="true" aria-labelledby="expenseConfirmationTitle" aria-describedby="expenseConfirmationMessage" aria-hidden="true" data-currency-symbol="<?=ex_h(app_currency_symbol($pdo))?>">
+    <div class="modal-dialog">
+        <div class="modal-header"><div><h2 id="expenseConfirmationTitle">Confirm Expense Details</h2><p id="expenseConfirmationMessage">Please review the expense information below and confirm that all details are correct before saving.</p></div></div>
+        <div class="modal-body">
+            <dl class="expense-confirmation-grid" id="expenseConfirmationDetails"></dl>
+            <p class="expense-confirmation-warning"><strong>Important:</strong> Once you confirm and save this expense, this action cannot be undone. Make sure all details are correct before proceeding.</p>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" id="expenseBackToEditButton">Back to Edit</button>
+            <button type="button" class="btn btn-primary" id="confirmExpenseSaveButton">Confirm &amp; Save</button>
+        </div>
+    </div>
+</div>
 <?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="current-password" placeholder="Enter 8-digit Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
 <div class="modal" id="expenseReportsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">

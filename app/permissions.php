@@ -13,8 +13,8 @@ function auth_is_it_super_admin(PDO $pdo, ?array $user = null): bool
 }
 
 /**
- * Resolve an account's role grants or explicit per-user allowlist.
- * An empty custom allowlist is distinct from inheriting role grants.
+ * Resolve ordinary permissions from the user's current database role.
+ * Legacy per-user grants remain stored for audit/rollback but never authorize.
  */
 function auth_effective_permissions(PDO $pdo, array $user): array
 {
@@ -24,22 +24,8 @@ function auth_effective_permissions(PDO $pdo, array $user): array
         return [];
     }
 
-    $modeQuery = $pdo->prepare('SELECT mode FROM app_user_permission_modes WHERE user_id = ? LIMIT 1');
-    $modeQuery->execute([$userId]);
-    $mode = $modeQuery->fetchColumn();
-    if ($mode === false) {
-        $legacyOverride = $pdo->prepare('SELECT 1 FROM app_user_permissions WHERE user_id = ? LIMIT 1');
-        $legacyOverride->execute([$userId]);
-        $mode = $legacyOverride->fetchColumn() === false ? 'inherit' : 'custom';
-    }
-
-    if ($mode === 'custom') {
-        $query = $pdo->prepare('SELECT module_name, permission_name FROM app_user_permissions WHERE user_id = ?');
-        $query->execute([$userId]);
-    } else {
-        $query = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
-        $query->execute([$roleId]);
-    }
+    $query = $pdo->prepare('SELECT module_name, permission_name FROM app_role_permissions WHERE role_id = ?');
+    $query->execute([$roleId]);
 
     $permissions = [];
     foreach ($query->fetchAll(PDO::FETCH_ASSOC) as $grant) {
@@ -81,6 +67,13 @@ function auth_effective_permissions(PDO $pdo, array $user): array
     return $permissions;
 }
 
+/** Identify roles with the existing Shift Reports review responsibilities. */
+function auth_user_is_shift_reviewer(array $user): bool
+{
+    $role = (string)($user['role'] ?? $user['role_name'] ?? '');
+    return auth_user_is_manager(['role' => $role]) || strcasecmp($role, 'Admin') === 0;
+}
+
 /** Apply role boundaries after resolving role grants and personal overrides.
  * The SQL scope always uses the daily_sales_reports alias r.
  */
@@ -89,29 +82,15 @@ function auth_shift_access(PDO $pdo, array $user): array
     $permissions = auth_effective_permissions($pdo, $user);
     $grants = $permissions['Daily Sales / Shift Summary'] ?? [];
     $id = (int)($user['id'] ?? 0);
-    $role = (string)($user['role'] ?? $user['role_name'] ?? '');
     $view = $id > 0 && !empty($grants['view']);
     $prepare = $view && !empty($grants['add']);
-    $manager = $view && auth_user_is_manager(['role' => $role]);
-    $admin = $view && strcasecmp($role, 'Admin') === 0;
-    $check = $manager && !empty($grants['check']);
-    $canVerify = ($manager || $admin) && !empty($grants['check'])
+    $reviewer = $view && auth_user_is_shift_reviewer($user);
+    $check = $reviewer && !empty($grants['check']);
+    $canVerify = $check
         && !empty($permissions['General Ledger']['post']);
-    $adminScope = "(r.created_by_user_id = $id AND r.status IN ('Open','Returned','Returned for Correction','Submitted','Submitted for Review'))
-        OR (r.status IN ('Checked','Cash Received') AND EXISTS (
-            SELECT 1
-            FROM app_users report_owner
-            JOIN app_roles report_owner_role ON report_owner_role.id=report_owner.role_id
-            JOIN app_users report_verifier ON report_verifier.id=r.verified_by_user_id
-            JOIN app_roles report_verifier_role ON report_verifier_role.id=report_verifier.role_id
-            WHERE report_owner.id=r.created_by_user_id
-              AND (report_verifier_role.name='Manager'
-                OR (report_owner_role.name='Admin' AND report_verifier.id=report_owner.id))
-        ))";
     $scope = match (true) {
         !$view => '0=1',
-        $manager => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned','Returned for Correction') AND r.created_by_user_id = $id)",
-        $admin => $adminScope,
+        $reviewer => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned','Returned for Correction') AND r.created_by_user_id = $id)",
         $prepare => "r.created_by_user_id = $id OR r.status IN ('Checked','Cash Received')",
         default => "r.status IN ('Checked','Cash Received')",
     };
@@ -119,13 +98,14 @@ function auth_shift_access(PDO $pdo, array $user): array
         'view' => $view,
         'prepare' => $prepare,
         'submit' => $prepare && !empty($grants['submit']),
+        'review' => $reviewer,
         'check' => $canVerify,
         'self_check' => $canVerify,
-        'return' => $manager && !empty($grants['return']),
+        'return' => $reviewer && !empty($grants['return']),
         'cash' => $check,
-        'history' => $view && strcasecmp($role, 'Admin') === 0,
+        'history' => $reviewer,
         'scope' => $scope,
-        'statuses' => !$view ? [] : ($manager ? ['Open','Submitted','Returned','Checked']
+        'statuses' => !$view ? [] : ($reviewer ? ['Open','Submitted','Returned','Checked']
             : ($prepare ? ['Open','Submitted','Returned','Checked'] : ['Checked'])),
     ];
 }

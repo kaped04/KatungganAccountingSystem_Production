@@ -149,6 +149,14 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
                     $insertUser->execute([$fullName, $username, $passwordHash, $roleId]);
                     $newUserId = (int)$pdo->lastInsertId();
 
+                    // Bind protected business-administrator safeguards to the
+                    // newly created account, never to a username or employee.
+                    $protectAdmin = $pdo->prepare(
+                        "INSERT INTO app_protected_accounts (user_id, account_type)
+                         VALUES (?, 'business_admin')"
+                    );
+                    $protectAdmin->execute([$newUserId]);
+
                     // Save Admin security PIN
                     $savePin = $pdo->prepare(
                         "INSERT INTO app_security_settings (setting_key, setting_value)

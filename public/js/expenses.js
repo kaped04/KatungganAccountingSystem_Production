@@ -355,6 +355,58 @@ document.addEventListener('DOMContentLoaded',function(){
  }
  refreshExpenseFieldIndicators();
  expenseForm?.addEventListener('change',refreshExpenseFieldIndicators);
+ const expenseConfirmationModal=document.getElementById('confirmExpenseModal');
+ const expenseConfirmationDetails=document.getElementById('expenseConfirmationDetails');
+ const expenseConfirmSaveButton=document.getElementById('confirmExpenseSaveButton');
+ const expenseBackToEditButton=document.getElementById('expenseBackToEditButton');
+ function selectedExpenseLabel(control){return control?.selectedOptions?.[0]?.textContent?.trim()||control?.value?.trim()||'';}
+ function showExpenseConfirmation(){
+  if(!expenseConfirmationModal||!expenseConfirmationDetails||!expenseForm)return;
+  const currencySymbol=expenseConfirmationModal.dataset.currencySymbol||'';
+  const categoryValue=category?.value==='Others'
+   ? (customCatInput?.value.trim()?`Others: ${customCatInput.value.trim()}`:'Others')
+   : selectedExpenseLabel(category);
+  const fields=[
+   ['Expense Date',expenseDate?.value||''],
+   ['Classification',selectedExpenseLabel(classSelect)],
+   ['Category',categoryValue],
+   ['Payee / Vendor',document.getElementById('recordExpenseForm')?.elements.payee?.value||''],
+   ['Amount',`${currencySymbol}${expenseAmount?.value||''}`],
+   ['Payment Method',selectedExpenseLabel(paymentMethod)],
+   ['Voucher Date',voucherDateLabel?.style.display!=='none'?(voucherDate?.value||''): ''],
+   ['Bank Name',bankNameLabel?.style.display!=='none'?(bankName?.value||''): ''],
+   ['Check Number',checkNumberLabel?.style.display!=='none'?(checkNumber?.value||''): ''],
+   ['Transaction Reference',mayaTransactionReferenceLabel?.style.display!=='none'?(mayaTransactionReference?.value||''): ''],
+   ['Reference Number',referenceNumberLabel?.style.display!=='none'?(referenceNumber?.value||''): ''],
+   ['Description / Purpose',expenseForm.elements.description?.value||'']
+  ].filter(([,value])=>String(value).trim()!=='');
+  expenseConfirmationDetails.replaceChildren();
+  fields.forEach(([label,value])=>{
+   const item=document.createElement('div');
+   const title=document.createElement('dt');
+   const detail=document.createElement('dd');
+   title.textContent=label;
+   detail.textContent=String(value);
+   item.append(title,detail);
+   expenseConfirmationDetails.appendChild(item);
+  });
+  expenseConfirmationModal.classList.add('show');
+  expenseConfirmationModal.setAttribute('aria-hidden','false');
+  expenseConfirmSaveButton?.focus();
+ }
+ expenseBackToEditButton?.addEventListener('click',()=>{
+  expenseConfirmationModal?.classList.remove('show');
+  expenseConfirmationModal?.setAttribute('aria-hidden','true');
+  expenseForm?.querySelector('button[type="submit"]')?.focus();
+ });
+ expenseConfirmSaveButton?.addEventListener('click',()=>{
+  if(!expenseForm||expenseConfirmSaveButton.disabled)return;
+  expenseConfirmSaveButton.disabled=true;
+  expenseForm.dataset.expenseConfirmationApproved='true';
+  const saveButton=expenseForm.querySelector('button[type="submit"]');
+  if(expenseForm.requestSubmit)expenseForm.requestSubmit(saveButton||undefined);
+  else expenseForm.submit();
+ });
  expenseForm?.addEventListener('submit',event=>{
   const missing=Array.from(expenseForm.querySelectorAll('input,select,textarea')).find(control=>control.required&&!control.disabled&&!control.checkValidity());
   if(missing){
@@ -363,7 +415,14 @@ document.addEventListener('DOMContentLoaded',function(){
    if(feedback){feedback.textContent=missing.validationMessage||'This field is required.';feedback.hidden=false;}
    missing.classList.add('input-error');
    missing.focus();
+   return;
   }
+  if(expenseForm.dataset.expenseConfirmationApproved==='true'){
+   delete expenseForm.dataset.expenseConfirmationApproved;
+   return;
+  }
+  event.preventDefault();
+  showExpenseConfirmation();
  });
  const customCatWrap = document.getElementById('expenseCustomCategoryWrap');
  const customCatInput = document.getElementById('expenseCustomCategory');

@@ -973,7 +973,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const table = document.createElement('table');
         table.className = 'rcv-items-table';
         const colgroup = document.createElement('colgroup');
-        ['34%', '12%', '18%', '18%', '18%'].forEach(function (width) {
+        ['28%', '13%', '12%', '15%', '16%', '16%'].forEach(function (width) {
             const col = document.createElement('col');
             col.style.width = width;
             colgroup.appendChild(col);
@@ -992,7 +992,7 @@ document.addEventListener('DOMContentLoaded', function () {
         itemHeadingLabel.textContent = 'Item';
         itemHeadingContent.append(selectAll, itemHeadingLabel);
         itemColumnHeading.appendChild(itemHeadingContent);
-        const headings = ['Status', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
+        const headings = ['Qty Ordered', 'Status', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
         headingRow.appendChild(itemColumnHeading);
         headings.forEach(function (text) {
             const th = document.createElement('th');
@@ -1094,6 +1094,10 @@ document.addEventListener('DOMContentLoaded', function () {
             itemContent.className = 'rcv-item-content';
             itemContent.append(checkbox, itemTitle, orderedCell);
             itemCell.appendChild(itemContent);
+            const orderedDisplayCell = document.createElement('td');
+            orderedDisplayCell.className = 'rcv-ordered-display numeric';
+            orderedDisplayCell.dataset.poiId = itemId;
+            orderedDisplayCell.textContent = formatQty(item.quantity_ordered);
             const quantityCell = document.createElement('td');
             quantityCell.appendChild(quantityInput);
             const costCell = document.createElement('td');
@@ -1128,7 +1132,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 actionCell.appendChild(deleteButton);
             }
             if (!actionCell.hasChildNodes()) actionCell.textContent = formatQty(null);
-            row.append(itemCell, statusCell, quantityCell, costCell, actionCell);
+            row.append(itemCell, orderedDisplayCell, statusCell, quantityCell, costCell, actionCell);
 
             checkbox.addEventListener('change', function () {
                 if (checkbox.checked) {
@@ -1207,6 +1211,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     receiptGroupsContainer.querySelectorAll('.rcv-ordered-quantity[data-poi-id="' + itemId + '"]').forEach(function (input) {
                         input.value = result.quantity_ordered ?? '';
                         input.dataset.originalValue = result.quantity_ordered ?? '';
+                    });
+                    receiptGroupsContainer.querySelectorAll('.rcv-ordered-display[data-poi-id="' + itemId + '"]').forEach(function (cell) {
+                        cell.textContent = formatQty(result.quantity_ordered);
                     });
                     receiptGroupsContainer.querySelectorAll('.rcv-group-quantity[data-poi-id="' + itemId + '"]').forEach(function (input) {
                         input.max = item.remaining_qty === null ? '' : String(item.remaining_qty);
@@ -1852,6 +1859,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 title: 'Reject Excess Delivery',
                 message: 'Enter the reason for rejecting the pending excess delivery.',
                 label: 'Rejection reason',
+                maxLength: 255,
                 confirmLabel: 'Reject Delivery',
                 requiredMessage: 'A rejection reason is required.'
             }).then(function (reason) {

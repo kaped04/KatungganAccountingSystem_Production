@@ -13,7 +13,8 @@ if ($user !== null) {
     exit;
 }
 
-$error = '';
+$error = isset($_GET['session_expired']) ? 'Your session expired due to inactivity. Please sign in again.' : '';
+
 $showForgotPassword = false;
 $next = auth_safe_redirect_target((string)($_POST['next'] ?? $_GET['next'] ?? 'index.php'));
 $csrf = auth_csrf_token();

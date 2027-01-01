@@ -175,6 +175,51 @@
   align-items: flex-start;
   flex-wrap: wrap;
 }
+.journal-entry-table {
+  min-width: 1100px;
+  table-layout: fixed;
+}
+.journal-entry-table th:nth-child(1),
+.journal-entry-table td:nth-child(1),
+.journal-entry-table th:nth-child(3),
+.journal-entry-table td:nth-child(3),
+.journal-entry-table th:nth-child(4),
+.journal-entry-table td:nth-child(4),
+.journal-entry-table th:nth-child(5),
+.journal-entry-table td:nth-child(5) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  vertical-align: top;
+}
+.journal-entry-table td:nth-child(2) {
+  white-space: nowrap;
+}
+.journal-entry-table td:nth-child(5) .status-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.journal-entry-table th.journal-entry-amount,
+.journal-entry-table td.journal-entry-amount {
+  width: 130px;
+  min-width: 130px;
+  max-width: 130px;
+  box-sizing: border-box;
+  text-align: right !important;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.journal-entry-table .journal-entry-actions-heading,
+.journal-entry-table .journal-entry-actions-cell {
+  text-align: center !important;
+  vertical-align: middle;
+}
+.journal-entry-table .journal-entry-actions {
+  justify-content: center;
+  align-items: center;
+  flex-wrap: nowrap;
+}
 .btn.btn-sm {
   min-height: 30px;
   padding: 5px 9px;
@@ -570,24 +615,6 @@ body.modal-open {
   align-items: start;
 }
 
-#addJournalModal #manualJournalFields > label {
-  min-height: 96px;
-}
-
-#addJournalModal #manualJournalFields > .manual-description-field {
-  min-height: 146px;
-}
-
-@media (max-width: 560px) {
-  #addJournalModal #manualJournalFields > label {
-    min-height: 120px;
-  }
-
-  #addJournalModal #manualJournalFields > .manual-description-field {
-    min-height: 170px;
-  }
-}
-
 #addJournalModal .modal-body label > input:not([type="hidden"]),
 #addJournalModal .modal-body label > select,
 #addJournalModal .modal-body label > textarea {
@@ -620,9 +647,13 @@ body.modal-open {
  * ------------------------------------------------------------------------- */
 #journalLinesModal .modal-dialog,
 .modal-journal-dialog {
-  width: min(860px, 95vw) !important;
-  max-width: 860px !important;
-  max-height: 90vh;
+  width: min(1100px, calc(100vw - 40px)) !important;
+  max-width: 1100px !important;
+  height: auto;
+  max-height: calc(100dvh - 40px);
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
   border-radius: 12px;
   box-shadow: 0 20px 70px rgba(0, 0, 0, 0.22);
   border: 1px solid var(--border);
@@ -630,8 +661,8 @@ body.modal-open {
 
 #journalLinesModal .modal-header {
   align-items: flex-start;
-  gap: 15px;
-  padding: 20px 24px;
+  gap: 12px;
+  padding: 16px 20px;
   border-bottom: 1px solid #e2e8f0;
   background: #fff;
 }
@@ -671,15 +702,12 @@ body.modal-open {
   font-size: 20px;
 }
 
-#journalLinesModal .modal-footer {
-  flex-wrap: wrap;
-  padding: 17px 24px;
-  background: #fff;
-}
-
 #journalLinesModal .modal-body {
-  padding: 22px 24px;
-  max-height: calc(90vh - 150px);
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
   overflow-y: auto;
   overscroll-behavior: contain !important;
   -webkit-overflow-scrolling: touch;
@@ -729,19 +757,224 @@ body.modal-open {
 
 /* Journal Lines Table Styling */
 .journal-lines-table-wrap {
+  flex: 0 1 auto;
+  min-height: 0;
   width: 100% !important;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
-  overflow-x: hidden !important;
-  overflow-y: visible;
-  margin-bottom: 18px;
+  overflow: auto !important;
+  margin-bottom: 0;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   background: #ffffff;
+}
+
+#journalLinesModal #modalLinesBody .empty-state {
+  padding: 12px 16px !important;
+}
+
+.journal-entry-modal .modal-header {
+  gap: 12px;
+  padding: 16px 20px;
+}
+
+#reverseModal .modal-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 32px));
+  max-width: 520px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+}
+
+#addAccountModal .modal-dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100vw - 32px));
+  max-width: 620px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+}
+
+#addAccountModal .modal-dialog > form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#addAccountModal .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.journal-entry-modal .modal-header h2 {
+  margin-bottom: 4px;
+}
+
+.journal-entry-modal .modal-body {
+  padding: 18px 20px;
+}
+
+.journal-entry-modal .modal-footer {
+  gap: 8px;
+  padding: 12px 20px;
+}
+
+.journal-entry-modal .modal-dialog > form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.journal-entry-modal .modal-dialog > form > .modal-body {
+  flex: 1 1 auto;
+}
+
+.journal-entry-modal .form-grid {
+  row-gap: 12px !important;
+  column-gap: 14px;
+}
+
+.journal-entry-modal .modal-journal-meta {
+  gap: 10px 14px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+}
+
+.journal-entry-modal .journal-lines-table tbody td {
+  padding: 9px 12px;
+}
+
+.journal-entry-modal #manualJournalFields > label {
+  min-height: 0;
+}
+
+.journal-entry-modal .manual-entry-type {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  padding: 8px 11px;
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #08306b;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.journal-entry-modal .manual-fund-action-field {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+}
+
+.journal-entry-modal .manual-fund-action-buttons {
+  display: grid;
+  width: 100%;
+  min-height: 40px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  background: #f1f5f9;
+}
+
+.journal-entry-modal .manual-fund-action-button {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+
+.journal-entry-modal .manual-fund-action-button.is-active {
+  background: #08306b;
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .16);
+}
+
+.journal-entry-modal .manual-fund-action-button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.journal-entry-modal .modal-body .form-field {
+  margin-bottom: 12px;
+}
+
+.journal-entry-modal textarea {
+  padding: 8px 10px !important;
+}
+
+.coa-accounts-table {
+  min-width: 1050px;
+  white-space: nowrap;
+}
+
+.coa-accounts-table th {
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.coa-edit-modal .modal-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(780px, calc(100vw - 32px));
+  max-width: 780px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+}
+
+.coa-edit-modal .modal-header {
+  gap: 12px;
+  padding: 16px 20px;
+}
+
+.coa-edit-modal .modal-dialog > form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.coa-edit-modal .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 18px 20px;
+  overflow-y: auto;
+}
+
+.coa-edit-modal .form-grid {
+  gap: 14px 16px;
+}
+
+.coa-edit-modal .modal-notice {
+  margin-bottom: 12px;
+}
+
+.coa-edit-modal .modal-footer {
+  gap: 8px;
+  padding: 12px 20px;
 }
 
 .journal-lines-table {
   width: 100% !important;
   max-width: 100% !important;
+  min-width: 720px;
   table-layout: fixed !important;
   border-collapse: collapse;
   margin: 0 !important;
@@ -871,8 +1104,51 @@ body.modal-open {
 }
 
 @media (max-width: 768px) {
+  #journalLinesModal .modal-dialog,
+  .modal-journal-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: none !important;
+    height: auto;
+    max-height: calc(100dvh - 24px);
+  }
+
+  #journalLinesModal .modal-body {
+    padding: 14px;
+  }
+
   .modal-journal-meta {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .journal-entry-modal #manualJournalFields {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .journal-entry-modal #manualJournalFields > .manual-description-field {
+    grid-column: 1 !important;
+  }
+
+  .coa-edit-modal .modal-header,
+  .coa-edit-modal .modal-body,
+  .coa-edit-modal .modal-footer {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  #reverseModal .modal-header,
+  #reverseModal .modal-body,
+  #reverseModal .modal-footer,
+  #addAccountModal .modal-header,
+  #addAccountModal .modal-body,
+  #addAccountModal .modal-footer {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .coa-edit-modal .form-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

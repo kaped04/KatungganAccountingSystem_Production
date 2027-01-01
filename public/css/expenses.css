@@ -135,6 +135,92 @@
   border-color: #0a3d87 !important;
 }
 
+#confirmExpenseModal {
+  z-index: 1100;
+}
+
+#confirmExpenseModal .modal-dialog {
+  width: min(100%, 560px);
+  max-height: calc(100vh - 36px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#confirmExpenseModal .modal-header h2 {
+  margin: 0;
+  color: var(--primary);
+  font-family: "Poppins", "Segoe UI", Arial, sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+#confirmExpenseModal .modal-header p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#confirmExpenseModal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px;
+}
+
+.expense-confirmation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+}
+
+.expense-confirmation-grid > div {
+  min-width: 0;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #e8edf3;
+}
+
+.expense-confirmation-grid dt {
+  margin-bottom: 3px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.expense-confirmation-grid dd {
+  margin: 0;
+  color: #0f172a;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.expense-confirmation-warning {
+  margin: 18px 0 0;
+  padding: 11px 12px;
+  border: 1px solid #fde68a;
+  border-radius: 8px;
+  background: #fffbeb;
+  color: #854d0e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#confirmExpenseModal .modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 24px;
+}
+
+@media (max-width: 520px) {
+  .expense-confirmation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .expenses-table-panel {
   min-width: 0;
   padding: 0;
@@ -799,37 +885,45 @@
 }
 
 .expenses-table-panel .expenses-register-table th:nth-child(1),
-.expenses-table-panel .expenses-register-table td:nth-child(1) { width: 10%; }
+.expenses-table-panel .expenses-register-table td:nth-child(1) { width: 9%; }
 .expenses-table-panel .expenses-register-table th:nth-child(2),
-.expenses-table-panel .expenses-register-table td:nth-child(2) { width: 18%; }
+.expenses-table-panel .expenses-register-table td:nth-child(2) { width: 15%; }
 .expenses-table-panel .expenses-register-table th:nth-child(3),
-.expenses-table-panel .expenses-register-table td:nth-child(3) { width: 25%; }
+.expenses-table-panel .expenses-register-table td:nth-child(3) { width: 12%; }
 .expenses-table-panel .expenses-register-table th:nth-child(4),
-.expenses-table-panel .expenses-register-table td:nth-child(4) { width: 14%; }
+.expenses-table-panel .expenses-register-table td:nth-child(4) { width: 22%; }
 .expenses-table-panel .expenses-register-table th:nth-child(5),
-.expenses-table-panel .expenses-register-table td:nth-child(5) { width: 12%; }
+.expenses-table-panel .expenses-register-table td:nth-child(5) { width: 10%; }
 .expenses-table-panel .expenses-register-table th:nth-child(6),
-.expenses-table-panel .expenses-register-table td:nth-child(6) { width: 11%; }
+.expenses-table-panel .expenses-register-table td:nth-child(6) { width: 10%; }
 .expenses-table-panel .expenses-register-table th:nth-child(7),
 .expenses-table-panel .expenses-register-table td:nth-child(7) { width: 10%; }
+.expenses-table-panel .expenses-register-table th:nth-child(8),
+.expenses-table-panel .expenses-register-table td:nth-child(8) { width: 12%; }
+.expenses-table-panel .expenses-register-table th.action-column,
+.expenses-table-panel .expenses-register-table td.action-column {
+  min-width: 104px;
+  white-space: nowrap;
+}
 
-.expenses-table-panel .expenses-register-table th:nth-child(5),
 .expenses-table-panel .expenses-register-table th:nth-child(6),
-.expenses-table-panel .expenses-register-table td:nth-child(6),
 .expenses-table-panel .expenses-register-table th:nth-child(7),
-.expenses-table-panel .expenses-register-table td:nth-child(7) {
+.expenses-table-panel .expenses-register-table th:nth-child(8),
+.expenses-table-panel .expenses-register-table td:nth-child(7),
+.expenses-table-panel .expenses-register-table td:nth-child(8) {
   text-align: center !important;
 }
 
-.expenses-table-panel .expenses-register-table td:nth-child(5),
+.expenses-table-panel .expenses-register-table td:nth-child(6),
 #expenseReportsModal .expenses-report-preview td:nth-child(8) {
   text-align: left !important;
 }
 
 .expenses-table-panel .expense-register-description {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .expenses-table-panel .expense-row-action {
@@ -1304,15 +1398,15 @@
     text-transform: uppercase;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(3) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(4) {
     grid-column: 1 / -1;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(5) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(6) {
     text-align: left !important;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(7) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(8) {
     white-space: nowrap;
   }
 

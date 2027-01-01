@@ -25,7 +25,8 @@
   color: #475569;
 }
 
-.dashboard-period-filter input[type="month"] {
+.dashboard-period-filter select[name="month"],
+.dashboard-period-filter input[name="year"] {
   width: 180px;
   min-width: 0;
   flex: 0 1 180px;
@@ -40,6 +41,11 @@
   font-size: 13px;
   cursor: pointer;
   box-sizing: border-box;
+}
+
+.dashboard-period-filter input[name="year"] {
+  width: 108px;
+  flex-basis: 108px;
 }
 
 .dashboard-period-filter button,
@@ -643,7 +649,8 @@ html {
     grid-column: 1 / -1;
   }
 
-  .dashboard-period-filter input[type="month"] {
+  .dashboard-period-filter select[name="month"],
+  .dashboard-period-filter input[name="year"] {
     width: 100%;
   }
 

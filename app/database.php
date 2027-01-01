@@ -23,8 +23,16 @@ $host = (string)($db['host'] ?? 'localhost');
 $port = (int)($db['port'] ?? 3306);
 $name = (string)($db['name'] ?? '');
 $charset = (string)($db['charset'] ?? 'utf8mb4');
-$username = (string)($db['username'] ?? 'root');
+$username = trim((string)($db['username'] ?? ''));
 $password = (string)($db['password'] ?? '');
+
+if ($username === '' || $password === '' || strcasecmp($username, 'root') === 0) {
+    error_log('Database configuration rejected: explicit credentials for a dedicated non-root application account are required.');
+    if (!headers_sent()) {
+        http_response_code(500);
+    }
+    exit('Database configuration error. Configure dedicated non-root credentials in the server environment or app/config.local.php.');
+}
 
 if ($name !== 'katunggan_accounting_production') {
     error_log('Database configuration rejected: only katunggan_accounting_production is allowed.');
@@ -47,11 +55,12 @@ try {
         ]
     );
 } catch (PDOException $e) {
-    error_log('Database connection failed: ' . $e->getMessage());
+    $sqlState = preg_match('/^[0-9A-Z]{5}$/', (string)$e->getCode()) ? (string)$e->getCode() : 'unknown';
+    error_log('Database connection failed (SQLSTATE ' . $sqlState . ').');
     if (!headers_sent()) {
         http_response_code(500);
     }
-    exit('Database connection failed. Please check your configuration.');
+    exit('Database connection failed. Verify the configured database account and server availability.');
 }
 
 require_once __DIR__ . '/application_settings.php';

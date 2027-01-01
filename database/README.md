@@ -7,8 +7,9 @@ The production connection deliberately rejects any other database name.
 
 Import [`katunggan_accounting_production.sql`](./katunggan_accounting_production.sql)
 into a new, empty MariaDB database. The export creates the database if needed,
-creates the 29 application tables and their indexes/foreign keys, and seeds
-reference data (roles, permissions, chart of accounts, mappings, and settings).
+creates the 33 application tables and their indexes/foreign keys, and seeds
+reference data (roles, permissions, inventory categories, chart of accounts,
+mappings, and settings).
 It does not create user accounts or operational transactions.
 
 Do not import the fresh-install export over an existing installation. Use the
@@ -71,7 +72,7 @@ adds the initial Tub Collections category and maps it to the existing Other
 Revenue account (4190); it does not add a chart account or change posted entries.
 Existing installations that already applied migration 039 should also apply
 `migrations/042_normalize_tub_revenue_category.sql` to normalize the legacy
-â€œTub in Tubâ€ spelling in Collection mappings and source records to â€œTubâ€.
+"Tub in Tub" spelling in Collection mappings and source records to "Tub".
 [`migrations/040_shift_report_category_control_numbers.sql`](./migrations/040_shift_report_category_control_numbers.sql)
 adds per-category control numbers and report links to revenue items, backfilling
 existing values from parent collection records.
@@ -105,10 +106,23 @@ preserves all rows and will fail safely if historical duplicates need review.
 adds a nullable password-change timestamp for future account password changes
 and resets. Existing timestamps remain NULL unless the Account section can
 derive a real event time from the existing audit log.
+[`migrations/20261231_notification_lifecycle_read_at.sql`](./migrations/20261231_notification_lifecycle_read_at.sql)
+adds the nullable read timestamp and retention index used by notification
+lifecycle cleanup. Existing notifications are preserved; legacy read rows keep
+a NULL read timestamp because their actual read time cannot be inferred safely.
+[`migrations/20270101_inventory_categories.sql`](./migrations/20270101_inventory_categories.sql)
+creates the inventory category lookup when it is missing, adds missing standard
+categories without overwriting existing mappings, and preserves historical item
+categories as inactive lookup rows. It is repeat-safe and does not modify items.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders
 or migrations without reviewing their purpose and the target database first.
+
+The fresh-install export includes the protected-account and per-user PIN tables,
+inventory category lookup, the eight supported role records, and current role
+grants. Its schema and seed components must be kept synchronized whenever a
+versioned migration changes required tables or baseline role permissions.
 
 ## Backups and access
 
