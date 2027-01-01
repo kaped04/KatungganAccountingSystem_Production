@@ -25,6 +25,7 @@ if (php_sapi_name() !== 'cli') {
 }
 
 require_once __DIR__ . '/database.php';
+require_once __DIR__ . '/security_policy.php';
 require_once __DIR__ . '/purchase_inventory.php';
 
 echo "====================================================\n";
@@ -190,8 +191,8 @@ function cli_create_admin(PDO $pdo, string $username, string $fullName, string $
         echo "[ERROR] Password must be at least 8 characters long.\n";
         return false;
     }
-    if (!preg_match('/\A[0-9]{8}\z/', $pin)) {
-        echo "[ERROR] Admin Security PIN must contain exactly 8 digits.\n";
+    if (!auth_security_pin_is_valid($pin)) {
+        echo "[ERROR] Admin Security PIN must contain exactly 4 digits.\n";
         return false;
     }
 
@@ -325,7 +326,7 @@ if (isset($options['create'])) {
         : (string)(getenv('KATUNGGAN_ADMIN_PIN') ?: '');
 
     if ($user === '' || $pass === '' || $pin === '') {
-        echo "[ERROR] --create requires --user, --password, and an 8-digit PIN via KATUNGGAN_ADMIN_PIN or --pin. No default PIN is used.\n";
+        echo "[ERROR] --create requires --user, --password, and a 4-digit PIN via KATUNGGAN_ADMIN_PIN or --pin. No default PIN is used.\n";
         exit(1);
     }
     $ok = cli_create_admin($pdo, $user, $name, $pass, $pin);
@@ -409,10 +410,10 @@ while (true) {
             continue;
         }
 
-        echo "Enter Admin Security PIN (exactly 8 digits; no default): ";
+        echo "Enter Admin Security PIN (exactly 4 digits; no default): ";
         $pin = rtrim((string)fgets(STDIN), "\r\n");
-        if (!preg_match('/\A[0-9]{8}\z/', $pin)) {
-            echo "[ERROR] Admin Security PIN must contain exactly 8 digits.\n\n";
+        if (!auth_security_pin_is_valid($pin)) {
+            echo "[ERROR] Admin Security PIN must contain exactly 4 digits.\n\n";
             continue;
         }
 

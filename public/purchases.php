@@ -20,8 +20,8 @@ $currentUser = pi_current_user();
 $canViewPurchaseFinancials = auth_user_can($pdo, 'Financial Reports', 'view');
 // Creating purchase orders requires add permission; receiving and cancelling follow page access.
 $canCreatePo = auth_user_can($pdo, 'Purchase & Payables', 'add');
-$canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'receive_delivery');
-$canApproveExcess = auth_user_can($pdo, 'Purchase & Payables', 'approve_excess_delivery');
+$canReceiveDelivery = auth_user_can($pdo, 'Purchase & Payables', 'edit');
+$canApproveExcess = auth_user_can($pdo, 'Purchase & Payables', 'edit');
 $canCancelPo = auth_user_can($pdo, 'Purchase & Payables', 'edit');
 $purchaseInventoryCategories = $pdo->query("SELECT category_name FROM inventory_categories WHERE is_active=1 AND category_name<>'Hardwares' ORDER BY category_name")->fetchAll(PDO::FETCH_COLUMN);
 $successMessage = '';
@@ -211,8 +211,8 @@ if (isset($_GET['api'])) {
                     {$receiptCostSelect} AS total_received_cost,
                     GROUP_CONCAT(
                         DISTINCT CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled')
-                            THEN NULLIF(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, '')), '') END
-                        ORDER BY COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''))
+                            THEN NULLIF(COALESCE(NULLIF(sr.supplier_name, ''), NULLIF(sri.supplier_name, '')), '') END
+                        ORDER BY COALESCE(NULLIF(sr.supplier_name, ''), NULLIF(sri.supplier_name, ''))
                         SEPARATOR ', '
                     ) AS received_suppliers,
                     GROUP_CONCAT(DISTINCT CASE WHEN sr.approval_status IS NULL OR sr.approval_status NOT IN ('Rejected', 'Cancelled') THEN NULLIF(sr.invoice_number, '') END ORDER BY sr.invoice_number SEPARATOR ', ') AS received_invoice_numbers,
@@ -277,12 +277,12 @@ if (isset($_GET['api'])) {
                     && $dbReceivedQty <= 0.0001
                     && $cancelled >= $ordered - 0.0001;
                 if (!$hasOrderedQuantity) {
-                    $it['item_status'] = $dbReceivedQty > 0.0001 ? 'Receiving Recorded' : ($cancelled > 0.0001 ? 'Cancelled' : 'Pending');
+                    $it['item_status'] = $dbReceivedQty > 0.0001 ? 'Received' : ($cancelled > 0.0001 ? 'Cancelled' : 'Pending');
                     $it['is_received'] = $dbReceivedQty > 0.0001;
                 } elseif ($dbReceivedQty > 0.0001) {
-                    $it['item_status'] = $isResolved
-                        ? ($cancelled > 0.0001 ? 'Partially Received – Cancelled Remaining' : 'Received')
-                        : 'Partially Received';
+                    // Receipt status is independent from outstanding PO quantity.
+                    // Keep the remaining balance available for future receiving.
+                    $it['item_status'] = 'Received';
                     $it['is_received'] = true;
                 } else {
                     $it['item_status'] = $it['is_cancelled'] ? 'Cancelled' : 'Pending';
@@ -477,12 +477,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $poNumberLockAcquired = false;
 
     $requiredPermission = [
-        'receive_items' => ['Purchase & Payables', 'receive_delivery'],
+        'receive_items' => ['Purchase & Payables', 'edit'],
         'cancel_po_item' => ['Purchase & Payables', 'edit'],
         'update_po_item_quantity' => ['Purchase & Payables', 'edit'],
         'delete_po_item' => ['Purchase & Payables', 'edit'],
-        'approve_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
-        'reject_excess' => ['Purchase & Payables', 'approve_excess_delivery'],
+        'approve_excess' => ['Purchase & Payables', 'edit'],
+        'reject_excess' => ['Purchase & Payables', 'edit'],
         'restore_po' => ['Purchase & Payables', 'edit'],
     ][$action] ?? null;
     if ($action === 'create_po') {
@@ -960,7 +960,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // 2b. APPROVE PENDING EXCESS DELIVERY
         // ==========================================
         if ($action === 'approve_excess') {
-            auth_require_permission($pdo, 'Purchase & Payables', 'approve_excess_delivery');
+            auth_require_permission($pdo, 'Purchase & Payables', 'edit');
 
             $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'receipt_id', FILTER_VALIDATE_INT);
             $approvalReason = trim($_POST['excess_approval_reason'] ?? 'Management approval for operational resort use');
@@ -1082,7 +1082,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         // 2c. REJECT PENDING EXCESS DELIVERY
         // ==========================================
         if ($action === 'reject_excess') {
-            auth_require_permission($pdo, 'Purchase & Payables', 'approve_excess_delivery');
+            auth_require_permission($pdo, 'Purchase & Payables', 'edit');
 
             $receiptId = filter_var($_POST['receipt_id'] ?? null, FILTER_VALIDATE_INT) ?: filter_input(INPUT_POST, 'receipt_id', FILTER_VALIDATE_INT);
             $rejectionReason = trim($_POST['rejection_reason'] ?? 'Excess stock rejected by management; return to supplier');
@@ -1368,8 +1368,8 @@ $supplierJoins = "LEFT JOIN (
     SELECT
         sr.purchase_order_id,
         GROUP_CONCAT(
-            DISTINCT NULLIF(COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, '')), '')
-            ORDER BY COALESCE(NULLIF(sri.supplier_name, ''), NULLIF(sr.supplier_name, ''))
+            DISTINCT NULLIF(COALESCE(NULLIF(sr.supplier_name, ''), NULLIF(sri.supplier_name, '')), '')
+            ORDER BY COALESCE(NULLIF(sr.supplier_name, ''), NULLIF(sri.supplier_name, ''))
             SEPARATOR ', '
         ) AS actual_supplier_names
     FROM stock_receipts sr
@@ -1657,26 +1657,28 @@ $inventoryItems = $pdo->query("SELECT {$inventoryItemColumns} FROM inventory_ite
                                     <td class="col-actions" style="text-align: right;">
                                         <div class="table-actions">
                                             <?php 
-                                            // Keep Receive visible, while disabling it when its existing permission or status rules do not allow receiving.
                                             $canReceiveOrder = $canReceiveDelivery && in_array($status, ['Pending', 'Partially Received', 'Ordered', 'Approved'], true);
                                             $canReceiveThisOrder = $canReceiveOrder && $receivableItemCount > 0;
+                                            $canCancelThisOrder = $canCancelPo && $status === 'Pending' && (float)$po['total_received'] <= 0.0001;
                                             ?>
-                                            <button type="button" class="po-row-primary open-receive-modal-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" data-supplier="<?= pi_h($po['display_supplier']) ?>" data-date="<?= pi_date($po['order_date']) ?>" data-items="<?= $receivableItemCount ?>" <?= $canReceiveThisOrder ? '' : 'disabled aria-disabled="true" title="Receiving is unavailable for this purchase order"' ?>>Receive</button>
-
-                                            <?php if ($canCancelPo && $status === 'Pending' && (float)$po['total_received'] <= 0.0001): ?>
-                                                <div class="po-row-overflow">
-                                                    <button type="button" class="po-row-overflow-trigger" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
-                                                        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" focusable="false">
-                                                            <circle cx="12" cy="5" r="1.75" />
-                                                            <circle cx="12" cy="12" r="1.75" />
-                                                            <circle cx="12" cy="19" r="1.75" />
-                                                        </svg>
-                                                    </button>
-                                                    <div class="po-row-overflow-menu" hidden>
-                                                        <button type="button" class="po-row-menu-item open-cancel-btn" data-po-id="<?= (int) $po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" title="Cancel Purchase Order">Cancel</button>
-                                                    </div>
-                                                </div>
+                                            <?php if ($canReceiveThisOrder): ?>
+                                                <button type="button" class="btn btn-primary btn-sm open-receive-modal-btn" aria-label="Receive items for Purchase Order <?= pi_h($po['po_number']) ?>" data-po-id="<?= (int)$po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" data-supplier="<?= pi_h($po['display_supplier']) ?>" data-date="<?= pi_date($po['order_date']) ?>" data-items="<?= $receivableItemCount ?>">Receive</button>
                                             <?php endif; ?>
+                                            <div class="po-row-overflow">
+                                                <button type="button" class="po-row-overflow-trigger" aria-label="More actions for Purchase Order <?= pi_h($po['po_number']) ?>" aria-haspopup="menu" aria-expanded="false">
+                                                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" focusable="false">
+                                                        <circle cx="12" cy="5" r="1.75" />
+                                                        <circle cx="12" cy="12" r="1.75" />
+                                                        <circle cx="12" cy="19" r="1.75" />
+                                                    </svg>
+                                                </button>
+                                                <div class="po-row-overflow-menu" role="menu" hidden>
+                                                    <button type="button" class="po-row-menu-item po-row-menu-view view-po-btn" role="menuitem" data-po-id="<?= (int)$po['id'] ?>">View</button>
+                                                    <?php if ($canCancelThisOrder): ?>
+                                                        <button type="button" class="po-row-menu-item po-row-menu-cancel open-cancel-btn" role="menuitem" data-po-id="<?= (int)$po['id'] ?>" data-po-number="<?= pi_h($po['po_number']) ?>" title="Cancel Purchase Order">Cancel</button>
+                                                    <?php endif; ?>
+                                                </div>
+                                            </div>
                                         </div>
                                     </td>
                                 </tr>

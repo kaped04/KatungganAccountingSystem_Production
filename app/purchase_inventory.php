@@ -914,16 +914,6 @@ function pi_prepare_receipt_groups(PDO $pdo, array $submittedGroups, array $poiM
             if (!pi_is_pending_receivable($poi)) {
                 throw new RuntimeException("'{$poi['item_name']}' is no longer pending and eligible for receiving.");
             }
-            if (isset($poi['quantity_ordered']) && $poi['quantity_ordered'] !== null && trim((string)$poi['quantity_ordered']) !== '') {
-                $remaining = max(0.0,
-                    (float)$poi['quantity_ordered']
-                    - (float)($poi['quantity_received'] ?? 0)
-                    - (float)($poi['quantity_cancelled'] ?? 0)
-                );
-                if ($quantity > $remaining + 0.0001) {
-                    throw new RuntimeException("Received quantity for '{$poi['item_name']}' exceeds the remaining ordered quantity of " . number_format($remaining, 3, '.', '') . '.');
-                }
-            }
             $costRaw = trim((string)($itemInput['total_cost'] ?? ''));
             if (preg_match('/^(?:\d{1,12}(?:\.\d{1,2})?|\.\d{1,2})$/', $costRaw) !== 1) {
                 throw new RuntimeException("Enter the actual total cost for '{$poi['item_name']}' with up to two decimal places.");

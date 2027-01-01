@@ -394,8 +394,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (newInput) newInput.focus();
                 return;
             }
-            if (newPassword.length < 8) {
-                setError(step2Error, 'New password must contain at least 8 characters.');
+            const minimumPasswordLength = newInput ? newInput.minLength : 0;
+            if (newPassword.length < minimumPasswordLength) {
+                setError(step2Error, `New password must contain at least ${minimumPasswordLength} characters.`);
                 if (newInput) newInput.focus();
                 return;
             }

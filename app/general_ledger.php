@@ -363,7 +363,8 @@ function gl_sync_receipt_expense_records(PDO $pdo, int $receiptId, int $journalE
     if (!$allocations) throw new RuntimeException('This Goods Receipt has no valued expense allocations.');
     $payeeStmt = $pdo->prepare("SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(sri.supplier_name),'') ORDER BY NULLIF(TRIM(sri.supplier_name),'') SEPARATOR ' · ') FROM stock_receipt_items sri WHERE sri.receipt_id=?");
     $payeeStmt->execute([$receiptId]);
-    $payee = trim((string)($payeeStmt->fetchColumn() ?: $receipt['supplier_name'] ?: ''));
+    $lineSuppliers = trim((string)($payeeStmt->fetchColumn() ?: ''));
+    $payee = trim((string)($receipt['supplier_name'] ?? '')) ?: $lineSuppliers;
     if ($payee === '' && !empty($receipt['purchase_order_id'])) {
         $supplierStmt = $pdo->prepare('SELECT supplier_name FROM purchase_orders WHERE id=?');
         $supplierStmt->execute([(int)$receipt['purchase_order_id']]);
@@ -790,7 +791,8 @@ function gl_source_lines(PDO $pdo, array $entry): array
         }
         $supplierStmt = $pdo->prepare("SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(sri.supplier_name),'') ORDER BY NULLIF(TRIM(sri.supplier_name),'') SEPARATOR ' · ') FROM stock_receipt_items sri WHERE sri.receipt_id=?");
         $supplierStmt->execute([(int)$entry['source_id']]);
-        $supDesc = trim((string)($supplierStmt->fetchColumn() ?: $receipt['supplier_name'] ?? ''));
+        $lineSuppliers = trim((string)($supplierStmt->fetchColumn() ?: ''));
+        $supDesc = trim((string)($receipt['supplier_name'] ?? '')) ?: $lineSuppliers;
         if ($supDesc === '' && !empty($receipt['purchase_order_id'])) {
             $poSupplier = $pdo->prepare('SELECT supplier_name FROM purchase_orders WHERE id=?');
             $poSupplier->execute([(int)$receipt['purchase_order_id']]);
@@ -1185,107 +1187,69 @@ function gl_source_lines(PDO $pdo, array $entry): array
     throw new RuntimeException('This journal entry is not linked to a supported source transaction.');
 }
 
-// The advance is the parent journal. Subsequent movements reference it via source_id.
-function gl_fund_account_roles(PDO $pdo): array
+/** Resolve the uniquely mapped, active leaf accounts for revolving cash movements. */
+function gl_revolving_account_pair(PDO $pdo): array
 {
-    $roles = [];
-    $sql = "SELECT a.id,a.account_type,a.report_group,
-        EXISTS(SELECT 1 FROM accounting_category_mappings m WHERE m.account_id=a.id
-            AND m.is_active=1 AND m.module_name='Expenses Payment' AND m.account_role='ASSET') payment,
-        EXISTS(SELECT 1 FROM accounting_category_mappings m WHERE m.account_id=a.id
-            AND m.account_role='ASSET') assigned_asset
-        FROM chart_of_accounts a WHERE a.is_active=1";
-    foreach ($pdo->query($sql) as $a) {
-        if ($a['account_type']==='Expense' && in_array($a['report_group'], ['COS','OPEX'], true)) {
-            $roles[$a['id']] = 'expense';
-        } elseif ($a['account_type']==='Asset' && $a['report_group']==='Balance Sheet' && ($a['payment'] || !$a['assigned_asset'])) {
-            $roles[$a['id']] = $a['payment'] ? 'payment' : 'fund';
-        }
+    $fundMappingCountStmt = $pdo->prepare("SELECT COUNT(*) FROM accounting_category_mappings
+        WHERE module_name='Revolving Petty Cash' AND transaction_category='Fund Account'");
+    $fundMappingCountStmt->execute();
+    $fundMappingCount = (int)$fundMappingCountStmt->fetchColumn();
+    $fundActiveMappingCountStmt = $pdo->prepare("SELECT COUNT(*) FROM accounting_category_mappings
+        WHERE module_name='Revolving Petty Cash' AND transaction_category='Fund Account' AND is_active=1");
+    $fundActiveMappingCountStmt->execute();
+    $fundActiveMappingCount = (int)$fundActiveMappingCountStmt->fetchColumn();
+
+    $fundStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
+        FROM accounting_category_mappings m
+        JOIN chart_of_accounts c ON c.id=m.account_id
+        WHERE m.module_name='Revolving Petty Cash' AND m.transaction_category='Fund Account'
+          AND m.account_role='ASSET' AND m.is_active=1 AND c.is_active=1
+          AND c.account_type='Asset' AND c.report_group='Balance Sheet' AND c.normal_balance='Debit'
+          AND NOT EXISTS (SELECT 1 FROM chart_of_accounts child WHERE child.parent_account_id=c.id)");
+    $fundStmt->execute();
+    $fundRows = $fundStmt->fetchAll(PDO::FETCH_ASSOC);
+    if ($fundMappingCount !== 1 || $fundActiveMappingCount !== 1 || count($fundRows) !== 1) {
+        throw new RuntimeException('The active Revolving Petty Cash Fund Account mapping is missing, invalid, or ambiguous. An authorized administrator must correct the mapping before posting.');
     }
-    return $roles;
+
+    $cashStmt = $pdo->prepare("SELECT c.id,c.account_code,c.account_name,c.account_type,c.report_group,c.normal_balance
+        FROM accounting_category_mappings m
+        JOIN chart_of_accounts c ON c.id=m.account_id
+        WHERE m.module_name='Expenses Payment' AND m.transaction_category='Cash'
+          AND m.account_role='ASSET' AND m.is_active=1
+          AND c.is_active=1 AND c.account_type='Asset' AND c.report_group='Balance Sheet'
+          AND c.normal_balance='Debit'
+          AND NOT EXISTS (SELECT 1 FROM chart_of_accounts child WHERE child.parent_account_id=c.id)");
+    $cashStmt->execute();
+    $cashRows = $cashStmt->fetchAll(PDO::FETCH_ASSOC);
+    if (count($cashRows) !== 1) {
+        throw new RuntimeException('The active Cash payment mapping is missing, ambiguous, or points to a non-posting account. Review the Expenses Payment / Cash mapping before continuing.');
+    }
+
+    $fund = $fundRows[0];
+    $cash = $cashRows[0];
+    if ((int)$fund['id'] === (int)$cash['id']) {
+        throw new RuntimeException('Cash on Hand and Revolving Petty Cash must use different posting accounts.');
+    }
+    return ['fund' => $fund, 'cash' => $cash];
 }
 
-/** Resolve the two accounts for an unused-cash return from its posted advance. */
-function gl_fund_return_accounts(PDO $pdo, int $advanceId): array
-{
-    if (!$pdo->inTransaction()) throw new LogicException('Fund return account resolution requires a transaction.');
-    $advanceStmt = $pdo->prepare("SELECT j.id FROM journal_entries j
-        WHERE j.id=? AND j.source_table='manual_revolving' AND j.source_id IS NULL
-          AND j.source_key LIKE 'fund:Advance:%' AND j.status='Posted'
-          AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of_id=j.id AND r.status='Posted')
-        FOR UPDATE");
-    $advanceStmt->execute([$advanceId]);
-    if (!$advanceStmt->fetchColumn()) throw new RuntimeException('Choose an active, posted original revolving fund advance.');
-
-    $returnStmt = $pdo->prepare("SELECT id FROM journal_entries WHERE source_table='manual_revolving'
-        AND source_id=? AND source_key LIKE 'fund:Return:%' AND status IN ('Draft','Posted') LIMIT 1 FOR UPDATE");
-    $returnStmt->execute([$advanceId]);
-    if ($returnStmt->fetchColumn()) throw new RuntimeException('A cash return has already been recorded for this revolving fund advance.');
-
-    $linesStmt = $pdo->prepare("SELECT account_id,debit_amount,credit_amount FROM journal_entry_lines
-        WHERE journal_entry_id=? ORDER BY id FOR UPDATE");
-    $linesStmt->execute([$advanceId]);
-    $debitLines = [];
-    $creditLines = [];
-    foreach ($linesStmt->fetchAll(PDO::FETCH_ASSOC) as $line) {
-        if ((float)$line['debit_amount'] > 0 && (float)$line['credit_amount'] == 0.0) $debitLines[] = $line;
-        elseif ((float)$line['credit_amount'] > 0 && (float)$line['debit_amount'] == 0.0) $creditLines[] = $line;
-        else throw new RuntimeException('The selected advance has invalid journal lines and cannot be returned automatically.');
-    }
-    if (count($debitLines) !== 1 || count($creditLines) !== 1
-        || round((float)$debitLines[0]['debit_amount'], 2) !== round((float)$creditLines[0]['credit_amount'], 2)) {
-        throw new RuntimeException('The selected advance does not have one balanced fund and funding account.');
-    }
-    return [
-        'debit_account_id' => (int)$creditLines[0]['account_id'],
-        'credit_account_id' => (int)$debitLines[0]['account_id'],
-        'original_amount' => round((float)$debitLines[0]['debit_amount'], 2),
-    ];
-}
-
-function gl_validate_fund(PDO $pdo, string $kind, int $parent, string $date, int $dr, int $cr, float $amount): void
+function gl_validate_revolving_return(PDO $pdo, int $debitAccountId, int $creditAccountId, float $amount): void
 {
     if (!$pdo->inTransaction()) throw new LogicException('Fund posting requires a transaction.');
-    $roles = gl_fund_account_roles($pdo);
-    $expected = match ($kind) {
-        'Advance' => ['fund','payment'],
-        'Return' => ['payment','fund'],
-        'Liquidation' => ['expense','fund'],
-        'Refund' => ['fund','expense'],
-        default => throw new RuntimeException('Unknown revolving transaction type.'),
-    };
-    if ([$roles[$dr] ?? null,$roles[$cr] ?? null] !== $expected || $amount <= 0) {
-        throw new RuntimeException('Choose valid revolving accounts and a positive amount.');
+    if ($amount <= 0) throw new RuntimeException('Enter an amount greater than zero.');
+    $accounts = gl_revolving_account_pair($pdo);
+    $expectedDebit = (int)$accounts['cash']['id'];
+    $expectedCredit = (int)$accounts['fund']['id'];
+    if ($debitAccountId !== $expectedDebit || $creditAccountId !== $expectedCredit) {
+        throw new RuntimeException('The revolving transaction does not match its configured posting accounts.');
     }
-    if ($kind === 'Advance' && !$parent) return;
-    $lock = $pdo->prepare("SELECT id FROM journal_entries WHERE id=? AND source_table='manual_revolving'
-        AND source_id IS NULL AND status='Posted' AND source_key LIKE 'fund:Advance:%' FOR UPDATE");
-    $lock->execute([$parent]);
-    if (!$lock->fetchColumn() || $kind === 'Advance') throw new RuntimeException('Choose a posted advance.');
-    // Lock current balances, excluding reversed movements. Do not allow backdated overdrafts.
-    $history = $pdo->prepare("SELECT j.id,j.entry_date,l.account_id,l.debit_amount,l.credit_amount
-        FROM journal_entries j JOIN journal_entry_lines l ON l.journal_entry_id=j.id
-        LEFT JOIN journal_entries r ON r.reversal_of_id=j.id AND r.status='Posted'
-        WHERE j.source_table='manual_revolving' AND (j.id=? OR j.source_id=?)
-          AND j.status='Posted' AND r.id IS NULL FOR UPDATE");
-    $history->execute([$parent,$parent]);
-    $fund = null;
-    $payment = null;
-    $balance = [];
-    foreach ($history as $line) {
-        if ($line['entry_date'] > $date) throw new RuntimeException('Use a date on or after the latest fund movement.');
-        $id = (int)$line['account_id'];
-        if ($line['id']==$parent && $line['debit_amount']>0) $fund = $id;
-        if ($line['id']==$parent && $line['credit_amount']>0) $payment = $id;
-        $balance[$id] = ($balance[$id] ?? 0) + $line['debit_amount'] - $line['credit_amount'];
-    }
-    if ($fund !== ($kind==='Refund' ? $dr : $cr) || ($kind==='Return' && $payment !== $dr)) {
-        throw new RuntimeException('Check the advance account and remaining fund or refundable expense balance.');
-    }
-    if (round($balance[$cr] ?? 0,2) < $amount) {
-        throw new RuntimeException($kind === 'Return'
-            ? 'The return amount exceeds the remaining unliquidated advance balance.'
-            : 'Check the advance account and remaining fund or refundable expense balance.');
+    $accountIds = [$expectedDebit, $expectedCredit];
+    sort($accountIds, SORT_NUMERIC);
+    $lockAccounts = $pdo->prepare('SELECT id FROM chart_of_accounts WHERE id IN (?,?) ORDER BY id FOR UPDATE');
+    $lockAccounts->execute($accountIds);
+    if (count($lockAccounts->fetchAll(PDO::FETCH_COLUMN)) !== 2) {
+        throw new RuntimeException('A configured revolving posting account is no longer available.');
     }
 }
 
@@ -1294,12 +1258,15 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
 {
     if (!$pdo->inTransaction()) throw new LogicException('Journal posting requires an active transaction.');
     if ($requirePermission && function_exists('auth_require_permission')) {
-        auth_require_permission($pdo, 'General Ledger', 'post');
+        auth_require_permission($pdo, 'General Ledger', 'edit');
     }
     $stmt = $pdo->prepare('SELECT * FROM journal_entries WHERE id=? FOR UPDATE');
     $stmt->execute([$entryId]);
     $entry = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$entry || $entry['status'] !== 'Draft') throw new RuntimeException('Only an unposted Draft entry can be posted.');
+    if ($entry['source_table'] === 'manual_revolving' && !str_starts_with((string)($entry['source_key'] ?? ''), 'fund:Return:')) {
+        throw new RuntimeException('Only Return Excess Cash can be posted from the Revolving Petty Cash workflow. The existing draft was preserved and not posted.');
+    }
     if (in_array($entry['source_table'], ['collections','guest_deposits'], true)
         && !in_array(strtolower((string)($user['role'] ?? '')), ['manager','admin'], true)) {
         throw new RuntimeException('Only a Manager or Admin can post collections.');
@@ -1338,8 +1305,7 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
             $dr = array_values(array_filter($lines, static fn($l) => $l['debit']>0 && $l['credit']==0));
             $cr = array_values(array_filter($lines, static fn($l) => $l['credit']>0 && $l['debit']==0));
             if (count($lines)!==2 || count($dr)!==1 || count($cr)!==1) throw new RuntimeException('Invalid fund lines.');
-            gl_validate_fund($pdo, explode(':',$entry['source_key'])[1] ?? '', (int)$entry['source_id'],
-                $entry['entry_date'], $dr[0]['account_id'], $cr[0]['account_id'], $dr[0]['debit']);
+            gl_validate_revolving_return($pdo, $dr[0]['account_id'], $cr[0]['account_id'], $dr[0]['debit']);
         }
         if ($entry['source_table'] === 'manual_bank_transfer' && count($lines) !== 2) {
             throw new RuntimeException('A bank transfer must contain exactly one debit and one credit line.');
@@ -1394,7 +1360,7 @@ function gl_post_source_entry(PDO $pdo, int $entryId, array $user, bool $require
 /** Try an automatic source post, optionally relying on an already-authorized workflow. */
 function gl_try_auto_post_source(PDO $pdo, int $entryId, array $user, bool $requirePermission = true): ?string
 {
-    if ($requirePermission && !auth_user_can($pdo, 'General Ledger', 'post')) return null;
+    if ($requirePermission && !auth_user_can($pdo, 'General Ledger', 'edit')) return null;
     $managedTx = !$pdo->inTransaction();
     if ($managedTx) {
         $pdo->beginTransaction();
@@ -1436,9 +1402,11 @@ function gl_reverse_entry(PDO $pdo, int $entryId, string $reason, array $user): 
         $pdo->prepare('SELECT id FROM journal_entries WHERE id=? FOR UPDATE')->execute([$parent]);
         $later = $pdo->prepare("SELECT j.id FROM journal_entries j
             LEFT JOIN journal_entries r ON r.reversal_of_id=j.id
-            WHERE j.source_table='manual_revolving' AND j.source_id=? AND j.status='Posted'
-            AND r.id IS NULL AND (j.entry_date>? OR (j.entry_date=? AND j.id>?) OR ?=?) AND j.id<>? FOR UPDATE");
-        $later->execute([$parent,$original['entry_date'],$original['entry_date'],$entryId,$parent,$entryId,$entryId]);
+            WHERE j.source_table='manual_revolving' AND j.status='Posted'
+            AND r.id IS NULL AND j.id<>?
+            AND (j.source_id=? OR (j.source_id IS NULL
+                AND (j.entry_date>? OR (j.entry_date=? AND j.id>?)))) FOR UPDATE");
+        $later->execute([$entryId,$parent,$original['entry_date'],$original['entry_date'],$entryId]);
         if ($later->fetchColumn()) throw new RuntimeException('Reverse later fund movements first.');
     }
     $existing = $pdo->prepare('SELECT id FROM journal_entries WHERE reversal_of_id=?');

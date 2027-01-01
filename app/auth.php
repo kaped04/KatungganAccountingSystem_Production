@@ -2,13 +2,10 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/security_policy.php';
+
 const AUTH_SESSION_IDLE_TIMEOUT_SECONDS = 900;
 const AUTH_SESSION_WARNING_SECONDS = 120;
-
-function auth_default_temporary_password(): string
-{
-    return rtrim(strtr(base64_encode(random_bytes(12)), '+/', '-_'), '=');
-}
 
 function auth_is_staff_role_name(string $roleName): bool
 {
@@ -346,7 +343,7 @@ function auth_clear_identity(): void
     foreach ([
         'auth_user_id', 'auth_username', 'user_id', 'user_name', 'user_role', 'role_id',
         'pi_user_name', 'pi_user_role', 'expenses_previous_identity', 'auth_pwd_token', 'must_change_password',
-        'auth_last_activity_at', 'auth_login_at',
+        'auth_last_activity_at', 'auth_login_at', 'user_password_reset_pin_grant', 'user_password_reset_form_token',
     ] as $key) {
         unset($_SESSION[$key]);
     }

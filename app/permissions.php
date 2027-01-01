@@ -87,7 +87,7 @@ function auth_shift_access(PDO $pdo, array $user): array
     $reviewer = $view && auth_user_is_shift_reviewer($user);
     $check = $reviewer && !empty($grants['check']);
     $canVerify = $check
-        && !empty($permissions['General Ledger']['post']);
+        && !empty($permissions['General Ledger']['edit']);
     $scope = match (true) {
         !$view => '0=1',
         $reviewer => "r.status IN ('Submitted','Submitted for Review','Checked','Cash Received') OR (r.status IN ('Open','Returned','Returned for Correction') AND r.created_by_user_id = $id)",
@@ -122,6 +122,14 @@ function shift_display_status(string $status): string
 
 function auth_user_has_permission(PDO $pdo, array $user, string $moduleName, string $permissionName): bool
 {
+    // The protected IT Super Admin may view every module registered through the
+    // application's shared navigation/page permission checks, and has full
+    // access to User Accounts management actions. Other roles continue to use
+    // only their saved role grants below.
+    if (($permissionName === 'view' || $moduleName === 'User Accounts') && auth_is_it_super_admin($pdo, $user)) {
+        return true;
+    }
+
     $permissions = auth_effective_permissions($pdo, $user);
     return !empty($permissions[$moduleName][$permissionName]);
 }

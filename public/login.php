@@ -3,6 +3,8 @@ require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
 require_once __DIR__ . '/../app/permissions.php';
 
+auth_send_no_store_headers();
+
 $user = auth_current_user($pdo);
 $loginBusinessName = app_general_setting($pdo, 'business_name');
 $loginSystemName = app_general_setting($pdo, 'system_name');

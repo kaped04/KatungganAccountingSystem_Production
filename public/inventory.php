@@ -14,12 +14,12 @@ require_once __DIR__ . '/../app/inventory_import.php';
 $authUser = auth_require_login($pdo);
 auth_require_permission($pdo, 'Inventory', 'view');
 $currentUser = pi_current_user();
-$canManageInventoryCatalog = auth_user_can($pdo, 'Inventory', 'manage_catalog');
+$canManageInventoryCatalog = auth_user_can($pdo, 'Inventory', 'edit');
 $canAddInventory = auth_user_can($pdo, 'Inventory', 'add');
 $canEditInventory = auth_user_can($pdo, 'Inventory', 'edit');
 $canEdit = $canEditInventory;
 $canDeleteInventory = auth_user_can($pdo, 'Inventory', 'delete');
-$canStockIn = auth_user_can($pdo, 'Inventory', 'stock_in');
+$canStockIn = auth_user_can($pdo, 'Inventory', 'edit');
 $canStockOut = auth_user_can($pdo, 'Inventory', 'stock_out');
 $inventoryExpenseCategories = $pdo->query("SELECT DISTINCT c.account_name
     FROM accounting_category_mappings m JOIN chart_of_accounts c ON c.id=m.account_id
@@ -122,6 +122,25 @@ if (isset($_GET['api'])) {
             $item['movement_count'] = $movCount;
 
             echo json_encode(['item' => $item]);
+            exit;
+        }
+
+        // Search existing catalog entries for the Add Item form without creating records.
+        if ($api === 'search_catalog') {
+            $query = trim((string)($_GET['name'] ?? ''));
+            if (mb_strlen($query, 'UTF-8') < 2) {
+                echo json_encode(['items' => []], JSON_UNESCAPED_UNICODE);
+                exit;
+            }
+
+            $search = $pdo->prepare("SELECT id, item_code, name, category, unit, reorder_level, active
+                FROM inventory_items
+                WHERE name LIKE ?
+                ORDER BY CASE WHEN LOWER(TRIM(name)) = LOWER(TRIM(?)) THEN 0 ELSE 1 END, name ASC
+                LIMIT 8");
+            $searchTerm = '%' . $query . '%';
+            $search->execute([$searchTerm, $query]);
+            echo json_encode(['items' => $search->fetchAll(PDO::FETCH_ASSOC)], JSON_UNESCAPED_UNICODE);
             exit;
         }
 
@@ -427,12 +446,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit('Unsupported inventory action.');
     }
     if (!in_array($action, ['delete_item', 'bulk_delete_items'], true)) {
-        auth_require_permission($pdo, 'Inventory', $isInventoryCategoryAction ? 'manage_catalog' : $requiredPermission);
+        auth_require_permission($pdo, 'Inventory', $isInventoryCategoryAction ? 'edit' : $requiredPermission);
     }
 
     try {
         if ($action === 'save_inventory_category') {
-            if (!$canManageInventoryCatalog) throw new RuntimeException('Inventory catalog permission is required to assign category expense mappings.');
+            if (!$canManageInventoryCatalog) throw new RuntimeException('Inventory edit permission is required to assign category expense mappings.');
             $categoryName = trim((string)($_POST['category_name'] ?? ''));
             $expenseCategory = trim((string)($_POST['expense_category'] ?? ''));
             if ($categoryName === '' || mb_strlen($categoryName, 'UTF-8') > 100) {
@@ -573,7 +592,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         }
                     }
                     if ($initialQty > 0.0001 && !$canStockIn) {
-                        throw new RuntimeException('Stock-in permission is required for an opening quantity.');
+                        throw new RuntimeException('Inventory edit permission is required for an opening quantity.');
                     }
 
                     $nameKey = mb_strtolower(trim($name), 'UTF-8');
@@ -888,7 +907,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 throw new RuntimeException('Initial Quantity must be a valid non-negative number.');
             }
             if ($initialQty > 0.0001 && !$canStockIn) {
-                throw new RuntimeException('You need stock-in permission to set an opening stock quantity.');
+                throw new RuntimeException('Inventory edit permission is required to set an opening stock quantity.');
             }
 
             if ($code === '') {
@@ -1651,7 +1670,7 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                                 if ($it['stock_status'] === 'Low Stock') $stockPill = 'status-low-stock';
                                 elseif ($it['stock_status'] === 'Out of Stock') $stockPill = 'status-out-of-stock';
                                 ?>
-                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>">
+                                <tr class="inventory-item-row <?= (int)$it['active'] === 0 ? 'row-inactive' : ($it['stock_status'] === 'Low Stock' ? 'row-low-stock' : '') ?>" data-item-id="<?= (int)$it['id'] ?>" data-item-code="<?= pi_h($it['item_code']) ?>" data-item-name="<?= pi_h($it['name']) ?>" tabindex="0" aria-label="View <?= pi_h($it['name']) ?> details">
                                     <?php if ($canEditInventory || $canDeleteInventory): ?>
                                         <td class="inventory-select-column action-column"><input type="checkbox" class="inventory-row-select" value="<?= (int)$it['id'] ?>" aria-label="Select <?= pi_h($it['name']) ?>" <?= (($reopenEditModal && ($editFormOld['item_id'] ?? '') === (string)$it['id']) || ($reopenDeleteModal && (in_array((string)$it['id'], $deleteFormOld['item_ids'] ?? [], true) || ($deleteFormOld['item_id'] ?? '') === (string)$it['id']))) ? 'checked' : '' ?>></td>
                                     <?php endif; ?>
@@ -1666,23 +1685,12 @@ if ($canEditInventory && auth_user_can($pdo, 'Chart of Accounts', 'view')) {
                                         <?= pi_h($it['stock_status']) ?>
                                     </span></td>
                                     <td class="table-actions action-column col-actions">
-                                        <div class="inventory-row-actions">
-                                            <button type="button" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" class="h-8 w-8 flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition inventory-action-trigger">
-                                                <svg aria-hidden="true" class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="12" cy="19" r="1.75"/></svg>
+                                        <?php if ($canStockOut): ?>
+                                            <button type="button" class="inventory-stock-out-button quick-out-btn" data-item-id="<?= (int)$it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float)$it['current_stock'] ?>" aria-label="Stock Out <?= pi_h($it['name']) ?>" <?= (float)$it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>
+                                                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M15.5 4.5 5 15m0 0h8m-8 0V7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                                <span>Out</span>
                                             </button>
-                                            <div class="hidden absolute right-0 mt-1.5 w-36 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-30 inventory-row-action-menu" role="menu" aria-label="Inventory item actions">
-                                                <?php if ($canDeleteInventory): ?>
-                                                    <button type="button" role="menuitem" data-inventory-menu-action="delete" data-item-id="<?= (int)$it['id'] ?>" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-red-600 hover:bg-red-50">Delete</button>
-                                                <?php endif; ?>
-                                                <?php if ($canStockOut): ?>
-                                                    <button type="button" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-amber-700 hover:bg-amber-50 open-shift-modal-btn quick-out-btn" data-item-id="<?= (int)$it['id'] ?>" data-item-name="<?= pi_h($it['name']) ?>" data-unit="<?= pi_h($it['unit']) ?>" data-stock="<?= (float)$it['current_stock'] ?>" aria-label="Stock Out for <?= pi_h($it['name']) ?>" <?= (float)$it['current_stock'] <= 0.0001 ? 'disabled aria-disabled="true" title="No stock available to issue"' : '' ?>>Stock Out</button>
-                                                <?php endif; ?>
-                                                <button type="button" role="menuitem" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-slate-700 hover:bg-slate-50 open-shift-modal-btn view-history-btn" data-item-id="<?= (int)$it['id'] ?>" aria-label="View transaction history for <?= pi_h($it['name']) ?>" title="View transaction history">View</button>
-                                                <?php if ($canEditInventory): ?>
-                                                    <button type="button" role="menuitem" data-inventory-menu-action="edit" data-item-id="<?= (int)$it['id'] ?>" class="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition text-slate-700 hover:bg-slate-50">Edit</button>
-                                                <?php endif; ?>
-                                            </div>
-                                        </div>
+                                        <?php endif; ?>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -1953,7 +1961,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
             <div class="modal-body">
                 <div class="filter-field" style="margin-bottom: 12px; position: relative;">
                     <label for="newProdName">Product Name &amp; Specification *</label>
-                    <input type="text" id="newProdName" name="name" placeholder="e.g. Sprite Bottle 1.5 L, Pork standard cut, Fresh Tiger Prawns Grade A" required autocomplete="off">
+                    <input type="text" id="newProdName" name="name" placeholder="e.g. Sprite Bottle 1.5 L, Pork standard cut, Fresh Tiger Prawns Grade A" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="addDuplicateWarning" aria-expanded="false">
                     <div id="addDuplicateWarning" class="catalog-match-list" role="listbox" style="display: none;"></div>
                 </div>
 
@@ -1985,7 +1993,7 @@ Chlorine&#9;&#9;Maintenance &amp; Cleaning&#9;Kilogram&#9;&#9;</pre>
                         <input type="number" step="0.001" min="0" id="newProdInitQty" name="initial_quantity" value="0">
                         <?php else: ?>
                         <input type="hidden" name="initial_quantity" value="0">
-                        <p class="form-help">Opening stock can be entered by users with stock-in permission.</p>
+                        <p class="form-help">Opening stock can be entered by users with Inventory edit permission.</p>
                         <?php endif; ?>
                     </div>
                     <div class="filter-field">

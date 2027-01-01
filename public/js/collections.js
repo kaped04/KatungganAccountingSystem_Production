@@ -1,93 +1,4 @@
 document.addEventListener("DOMContentLoaded", function () {
-  // One delegated Shift Reports menu controller covers server-rendered rows,
-  // filtering, pagination, and any later row refresh without per-row listeners.
-  let openShiftReportMenu = null;
-  function closeShiftReportMenu(restoreFocus) {
-    if (!openShiftReportMenu) return;
-    const state = openShiftReportMenu;
-    state.menu.hidden = true;
-    state.menu.classList.remove("is-portaled");
-    state.menu.style.removeProperty("left");
-    state.menu.style.removeProperty("top");
-    if (state.home && state.menu.parentNode !== state.home) {
-      state.home.insertBefore(state.menu, state.nextSibling?.parentNode === state.home ? state.nextSibling : null);
-    }
-    state.trigger.setAttribute("aria-expanded", "false");
-    openShiftReportMenu = null;
-    if (restoreFocus) state.trigger.focus();
-  }
-
-  function openShiftReportOverflow(trigger) {
-    const wrapper = trigger.closest(".shift-report-overflow");
-    const menu = wrapper?.querySelector(".shift-report-overflow-menu");
-    if (!wrapper || !menu) return;
-    const home = menu.parentNode;
-    const nextSibling = menu.nextSibling;
-    document.body.appendChild(menu);
-    menu.hidden = false;
-    menu.classList.add("is-portaled");
-    const triggerRect = trigger.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(window.innerWidth - menuRect.width - 8, triggerRect.right - menuRect.width));
-    const below = window.innerHeight - triggerRect.bottom;
-    const top = below >= menuRect.height + 8 || triggerRect.top < menuRect.height
-      ? Math.min(window.innerHeight - menuRect.height - 8, triggerRect.bottom + 6)
-      : Math.max(8, triggerRect.top - menuRect.height - 6);
-    menu.style.left = left + "px";
-    menu.style.top = top + "px";
-    trigger.setAttribute("aria-expanded", "true");
-    openShiftReportMenu = { trigger, menu, home, nextSibling };
-    menu.querySelector(".shift-report-menu-item")?.focus({ preventScroll: true });
-  }
-
-  document.addEventListener("click", function (event) {
-    const target = event.target instanceof Element ? event.target : null;
-    if (!target) return;
-    const trigger = target.closest(".shift-report-overflow-trigger");
-    if (trigger) {
-      event.preventDefault();
-      if (openShiftReportMenu?.trigger === trigger) closeShiftReportMenu(false);
-      else {
-        closeShiftReportMenu(false);
-        openShiftReportOverflow(trigger);
-      }
-      return;
-    }
-    if (openShiftReportMenu && !openShiftReportMenu.menu.contains(target)) {
-      closeShiftReportMenu(false);
-    } else if (openShiftReportMenu && target.closest(".shift-report-menu-item")) {
-      closeShiftReportMenu(false);
-    }
-  });
-
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && openShiftReportMenu) {
-      event.preventDefault();
-      closeShiftReportMenu(true);
-      return;
-    }
-    const trigger = event.target instanceof Element
-      ? event.target.closest(".shift-report-overflow-trigger")
-      : null;
-    if (trigger && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      event.preventDefault();
-      if (openShiftReportMenu?.trigger !== trigger) {
-        closeShiftReportMenu(false);
-        openShiftReportOverflow(trigger);
-      }
-      const items = Array.from(openShiftReportMenu?.menu.querySelectorAll(".shift-report-menu-item") || [])
-        .filter(function (item) { return !item.disabled; });
-      (event.key === "ArrowUp" ? items[items.length - 1] : items[0])?.focus();
-    }
-  });
-
-  window.addEventListener("resize", function () {
-    if (openShiftReportMenu) closeShiftReportMenu(false);
-  });
-  window.addEventListener("scroll", function () {
-    if (openShiftReportMenu) closeShiftReportMenu(false);
-  }, true);
-
   const addModal = document.getElementById("addCollectionModal");
   const reportsModal = document.getElementById("reportsModal");
   const addModalButton = document.getElementById("openAddCollectionModal");
@@ -1808,10 +1719,7 @@ document.addEventListener("DOMContentLoaded", function () {
       amount.textContent = item.value;
       amount.className = "numeric";
       if (
-        [
-          "Total Revenue",
-          "Outstanding Balance",
-        ].includes(item.label)
+        ["Total Revenue"].includes(item.label)
       ) {
         row.className = "daily-register-summary-key";
       }

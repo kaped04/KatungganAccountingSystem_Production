@@ -7,6 +7,7 @@ require_once __DIR__ . '/../app/general_ledger.php';
 
 $user = auth_require_login($pdo);
 auth_require_permission($pdo, 'Chart of Accounts', 'view');
+$isItSuperAdmin = auth_is_it_super_admin($pdo, $user);
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $params = $_GET;
@@ -17,8 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 $csrf = auth_csrf_token();
 $message = '';
 $error = '';
-$canAdd = auth_user_can($pdo, 'Chart of Accounts', 'add');
-$canEdit = auth_user_can($pdo, 'Chart of Accounts', 'edit');
+$canAdd = $isItSuperAdmin || auth_user_can($pdo, 'Chart of Accounts', 'add');
+$canEdit = $isItSuperAdmin || auth_user_can($pdo, 'Chart of Accounts', 'edit');
 $canExport = auth_user_can($pdo, 'Chart of Accounts', 'export');
 $types = ['Asset','Liability','Equity','Revenue','Expense'];
 $groups = ['Balance Sheet','Revenue','COS','OPEX','Equity'];
@@ -31,7 +32,7 @@ try {
         auth_verify_csrf();
         $action = (string)($_POST['action'] ?? '');
         if ($action === 'add_account') {
-            auth_require_permission($pdo, 'Chart of Accounts', 'add');
+            if (!$isItSuperAdmin) auth_require_permission($pdo, 'Chart of Accounts', 'add');
             $code = trim((string)($_POST['account_code'] ?? ''));
             $name = trim((string)($_POST['account_name'] ?? ''));
             $type = (string)($_POST['account_type'] ?? '');
@@ -50,7 +51,7 @@ try {
             $pdo->commit();
             $message='Account added.';
         } elseif ($action === 'edit_account') {
-            auth_require_permission($pdo, 'Chart of Accounts', 'edit');
+            if (!$isItSuperAdmin) auth_require_permission($pdo, 'Chart of Accounts', 'edit');
             $id=filter_var($_POST['account_id']??null,FILTER_VALIDATE_INT);
             if(!$id) throw new RuntimeException('Choose a valid account.');
             $pdo->beginTransaction();

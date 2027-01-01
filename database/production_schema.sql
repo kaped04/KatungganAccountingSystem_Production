@@ -55,7 +55,7 @@ CREATE TABLE `app_roles` (
 CREATE TABLE `app_role_permissions` (
   `role_id` int(10) unsigned NOT NULL,
   `module_name` varchar(80) NOT NULL,
-  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_in','stock_out','receive_delivery','manage_users','manage_permissions','manage_accounts','manage_mappings','post','reverse','record_payment','void','adjust_stock','manage_catalog','view_audit_log','approve_excess_delivery','reset_liza_password','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
+  `permission_name` enum('view','add','edit','delete','export','submit','check','return','stock_out','manage_users','manage_permissions','manage_mappings','reverse','record_payment','void','view_audit_log','reset_password','deactivate','save_and_quit','manage_maintenance','manage_security_pin_recovery','manage_backup_retention','manage_backup_storage','view_system_diagnostics','view_error_logs') NOT NULL,
   PRIMARY KEY (`role_id`,`module_name`,`permission_name`),
   CONSTRAINT `fk_app_permissions_role` FOREIGN KEY (`role_id`) REFERENCES `app_roles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -186,6 +186,7 @@ CREATE TABLE `chart_of_accounts` (
   `description` varchar(255) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT 1,
   `is_system` tinyint(1) NOT NULL DEFAULT 0,
+  `visibility_scope` enum('all','it_super_admin_only') NOT NULL DEFAULT 'all',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
@@ -741,5 +742,22 @@ CREATE TABLE `supplier_invoice_items` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+-- Keep the designated IT Super Admin's User Accounts role grants aligned with
+-- the current ordinary-account management interface. Protected account checks
+-- remain enforced by the application.
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT it_role.`id`, 'User Accounts', permission_set.`permission_name`
+FROM `app_roles` AS it_role
+CROSS JOIN (
+  SELECT 'add' AS `permission_name`
+  UNION ALL SELECT 'edit'
+  UNION ALL SELECT 'delete'
+  UNION ALL SELECT 'export'
+  UNION ALL SELECT 'manage_users'
+  UNION ALL SELECT 'reset_password'
+  UNION ALL SELECT 'deactivate'
+) AS permission_set
+WHERE it_role.`name` = 'IT Super Admin';
 
 

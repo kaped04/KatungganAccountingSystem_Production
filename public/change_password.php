@@ -28,8 +28,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
     if ($currentPassword === '' || $newPassword === '' || $confirmPassword === '') {
         $error = 'Please fill in all password fields.';
-    } elseif (strlen($newPassword) < 8) {
-        $error = 'New password must contain at least 8 characters.';
+    } elseif (($passwordPolicyError = auth_password_policy_error($newPassword)) !== null) {
+        $error = 'New ' . strtolower($passwordPolicyError);
     } elseif ($newPassword !== $confirmPassword) {
         $error = 'New password and confirmation do not match.';
     } else {
@@ -44,20 +44,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $error = 'New password cannot be the same as your temporary password. Please choose a different password.';
             } else {
                 $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-                $pdo->prepare('UPDATE app_users SET password_hash = ?, password_changed_at = NOW(), must_change_password = 0, failed_login_attempts = 0 WHERE id = ?')->execute([$newHash, $userId]);
-
-                $_SESSION['must_change_password'] = false;
-                $_SESSION['auth_pwd_token'] = substr(hash('sha256', $newHash), 0, 16);
-
+                $pdo->beginTransaction();
+                $update = $pdo->prepare('UPDATE app_users SET password_hash = ?, password_changed_at = NOW(), must_change_password = 0, failed_login_attempts = 0 WHERE id = ? AND status = \'Active\'');
+                $update->execute([$newHash, $userId]);
+                if ($update->rowCount() !== 1) {
+                    throw new RuntimeException('The password could not be updated. Please sign in and try again.');
+                }
                 pi_audit($pdo, 'Temporary Password Updated', 'app_users', $userId, [
                     'username' => $row['username'],
                 ], $authUser['name'] . ' [' . $authUser['role'] . ']');
+                $pdo->commit();
+
+                $_SESSION['must_change_password'] = false;
+                $_SESSION['auth_pwd_token'] = substr(hash('sha256', $newHash), 0, 16);
 
                 $_SESSION['flash_notice'] = 'Password updated successfully. Welcome to ' . app_general_setting($pdo, 'system_name') . '.';
                 header('Location: ' . (auth_default_landing_page($pdo) ?? 'settings.php#section-profile'));
                 exit;
             }
         } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
             error_log('Change password failed: ' . $e->getMessage());
             $error = 'An error occurred while updating your password. Please try again.';
         }
@@ -255,7 +261,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 <div class="form-field">
                     <label for="newPassword">New Password <span style="color: #dc2626;">*</span></label>
                     <div class="password-field-wrapper">
-                        <input type="password" name="new_password" id="newPassword" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters">
+                        <input type="password" name="new_password" id="newPassword" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="At least <?= AUTH_PASSWORD_MIN_LENGTH ?> characters">
                         <button type="button" class="password-toggle-btn js-toggle-pwd" aria-label="Show password" title="Show password">
                             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                             <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
@@ -266,7 +272,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 <div class="form-field">
                     <label for="confirmPassword">Confirm New Password <span style="color: #dc2626;">*</span></label>
                     <div class="password-field-wrapper">
-                        <input type="password" name="confirm_password" id="confirmPassword" required minlength="8" autocomplete="new-password" placeholder="Confirm your new password">
+                        <input type="password" name="confirm_password" id="confirmPassword" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="Confirm your new password">
                         <button type="button" class="password-toggle-btn js-toggle-pwd" aria-label="Show password" title="Show password">
                             <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                             <svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>

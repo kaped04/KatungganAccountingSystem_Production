@@ -30,9 +30,29 @@
 .catalog-match-option {
   display: flex;
   flex-direction: column;
+  width: 100%;
   gap: 3px;
   padding: 9px 12px;
+  border: 0;
   border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #1e293b;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#addItemModal .catalog-match-list {
+  position: static;
+  max-height: 132px;
+  margin-top: 5px;
+  overflow-y: auto;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+}
+
+#addItemModal .catalog-match-option:hover,
+#addItemModal .catalog-match-option.is-active {
+  background: #f1f5f9;
 }
 
 .catalog-match-option:last-child {
@@ -167,9 +187,9 @@ input[type="number"] {
 /* Keep column widths and padding locked regardless of selection state */
 #inventoryTable.inventory-catalog-table .inventory-select-column {
   display: table-cell !important;
-  width: 34px !important;
-  min-width: 34px !important;
-  max-width: 34px !important;
+  width: 40px !important;
+  min-width: 40px !important;
+  max-width: 40px !important;
   padding-left: 0 !important;
   padding-right: 0 !important;
   text-align: center !important;
@@ -220,14 +240,14 @@ input[type="number"] {
   position: relative;
   display: inline-grid;
   place-content: center;
-  width: 12px;
-  height: 12px;
-  min-width: 12px;
-  min-height: 12px;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
   padding: 0;
   margin: 0 auto;
-  border: 1.25px solid #cbd5e1;
-  border-radius: 3px;
+  border: 1.5px solid #94a3b8;
+  border-radius: 4px;
   background: #ffffff;
   accent-color: transparent;
   vertical-align: middle;
@@ -249,10 +269,10 @@ input[type="number"] {
   .inventory-select-column
   input[type="checkbox"]::before {
   content: "";
-  width: 5.5px;
-  height: 3px;
-  border-left: 1.5px solid #ffffff;
-  border-bottom: 1.5px solid #ffffff;
+  width: 7px;
+  height: 4px;
+  border-left: 1.75px solid #ffffff;
+  border-bottom: 1.75px solid #ffffff;
   transform: rotate(-45deg) translate(0.3px, -0.3px) scale(0);
   transform-origin: center;
   transition: transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -736,6 +756,107 @@ td.table-actions {
   border-top: 1px solid #e2e8f0;
 }
 
+/* Wide Edit Inventory Item form with fields constrained to their grid tracks. */
+#editItemModal .modal-dialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 790px);
+  max-width: 790px;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+}
+
+#editItemModal #editItemForm {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#editItemModal .modal-header,
+#editItemModal .modal-footer {
+  flex: 0 0 auto;
+  padding-right: 28px;
+  padding-left: 28px;
+}
+
+#editItemModal .modal-header {
+  justify-content: space-between;
+  gap: 16px;
+}
+
+#editItemModal .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px 28px;
+  overflow-y: auto;
+}
+
+#editItemModal .modal-footer {
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+#editItemModal .form-grid-2,
+#editItemModal .form-grid-3 {
+  display: grid;
+  min-width: 0;
+  column-gap: 16px;
+  row-gap: 16px;
+}
+
+#editItemModal .form-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#editItemModal .form-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+#editItemModal .form-grid-2 > .filter-field,
+#editItemModal .form-grid-3 > .filter-field,
+#editItemModal .filter-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#editItemModal .filter-field label {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+#editItemModal input,
+#editItemModal select {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#editItemModal #editCustomUnitWrap {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  #editItemModal .modal-header,
+  #editItemModal .modal-body,
+  #editItemModal .modal-footer {
+    padding-right: 18px;
+    padding-left: 18px;
+  }
+
+  #editItemModal .form-grid-2,
+  #editItemModal .form-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 #importPreviewModal .modal-dialog {
   display: flex;
   width: min(1100px, calc(100vw - 32px));
@@ -1111,6 +1232,59 @@ td.table-actions {
   margin: 0 auto !important;
 }
 
+#inventoryTable.inventory-catalog-table tbody tr.inventory-item-row {
+  cursor: pointer;
+}
+
+#inventoryTable.inventory-catalog-table tbody tr.inventory-item-row:focus-visible {
+  outline: 2px solid #08306b;
+  outline-offset: -2px;
+}
+
+#inventoryTable.inventory-catalog-table .col-actions {
+  width: 13% !important;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-stock-out-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 56px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid #dc2626;
+  border-radius: 6px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-stock-out-button svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-stock-out-button:not(:disabled):hover {
+  border-color: #b91c1c;
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+#inventoryTable.inventory-catalog-table .inventory-stock-out-button:disabled {
+  border-color: #e2e8f0;
+  background: #f1f5f9;
+  color: #94a3b8;
+  opacity: 0.8;
+  cursor: not-allowed;
+}
+
 .inventory-table-toolbar[hidden] {
   display: none !important;
 }
@@ -1419,6 +1593,49 @@ td.table-actions {
 
 #stockOutModal .stock-movement-row {
   grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 10px;
+}
+
+#stockOutModal .stock-movement-dialog {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 24px)) !important;
+  max-height: calc(100dvh - 24px);
+  padding: 0 !important;
+}
+
+#stockOutModal .modal-header {
+  padding: 14px 18px;
+}
+
+#stockOutModal .modal-body {
+  padding: 16px 18px;
+}
+
+#stockOutModal .modal-footer {
+  padding: 12px 18px;
+}
+
+#stockOutModal .stock-item-summary-card {
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+#stockOutModal .stock-warning-alert {
+  margin-bottom: 10px;
+}
+
+#stockOutModal .stock-movement-row .filter-field {
+  gap: 5px;
+}
+
+#stockOutModal .stock-movement-row .filter-field input,
+#stockOutModal > .stock-movement-dialog > form > .modal-body > .filter-field input {
+  min-height: 38px;
+  padding: 7px 10px;
+}
+
+#stockOutModal > .stock-movement-dialog > form > .modal-body > .filter-field {
+  margin-top: 9px !important;
 }
 
 .stock-movement-row .filter-field {

@@ -102,6 +102,10 @@ enforces check-number uniqueness for each bank, including historical voided
 records, without including the optional bank-account field in the uniqueness
 scope. Review existing duplicate bank/check pairs before applying it; it
 preserves all rows and will fail safely if historical duplicates need review.
+[`migrations/048_rename_tour_revenue_category.sql`](./migrations/048_rename_tour_revenue_category.sql)
+renames the existing Tour Collection mapping and historical category labels to
+Transpo and Tour, and aligns the Café mapping label with existing collection
+records, preserving mapped accounts and transaction identities.
 [`migrations/20261231_account_security_metadata.sql`](./migrations/20261231_account_security_metadata.sql)
 adds a nullable password-change timestamp for future account password changes
 and resets. Existing timestamps remain NULL unless the Account section can
@@ -114,6 +118,23 @@ a NULL read timestamp because their actual read time cannot be inferred safely.
 creates the inventory category lookup when it is missing, adds missing standard
 categories without overwriting existing mappings, and preserves historical item
 categories as inactive lookup rows. It is repeat-safe and does not modify items.
+[`migrations/050_receptionist_shift_report_permissions.sql`](./migrations/050_receptionist_shift_report_permissions.sql)
+restores the Receptionist role's Shift Reports `view`, `add`, and `edit` grants
+after the role-scope migration. It does not grant `submit`, `check`, or `return`.
+[`migrations/051_it_super_admin_dashboard_view_permissions.sql`](./migrations/051_it_super_admin_dashboard_view_permissions.sql)
+grants the existing IT Super Admin role only the read permissions required by
+the Admin dashboard's current data sections; it does not copy action grants.
+[`migrations/052_chart_account_visibility_scope.sql`](./migrations/052_chart_account_visibility_scope.sql)
+adds a database-backed Chart of Accounts visibility scope and marks liability
+accounts through their existing Guest Deposit and GRNI mapping relationships.
+It preserves account rows, balances, mappings, and journal history while making
+those accounts visible only to the designated IT Super Admin in the account
+catalog. The fresh-install schema and seed include the same scope.
+[`migrations/054_retire_obsolete_role_permissions.sql`](./migrations/054_retire_obsolete_role_permissions.sql)
+removes only retired role-permission assignments and narrows the existing
+permission enum to supported keys. It does not delete roles, users, audit rows,
+accounting mappings, or operational history. Apply it only after a verified
+backup; it has not been executed as part of this source update.
 
 One-off legacy migration and account-seeding files are not part of the current
 fresh-install or production deployment workflow. Do not run archived seeders

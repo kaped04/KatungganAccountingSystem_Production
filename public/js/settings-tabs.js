@@ -60,10 +60,11 @@ document.addEventListener('DOMContentLoaded', function () {
             '#account': 'section-profile',
             '#tab-profile': 'section-profile',
 
-            '#section-security': 'section-security',
-            '#security': 'section-security',
-            '#admin-pin-section': 'section-security',
-            '#tab-security': 'section-security',
+            '#section-security': 'section-profile',
+            '#security': 'section-profile',
+            '#admin-pin-section': 'section-profile',
+            '#account-security-pin': 'section-profile',
+            '#tab-security': 'section-profile',
 
             '#section-users': 'section-users',
             '#user-accounts': 'section-users',
@@ -106,65 +107,50 @@ document.addEventListener('DOMContentLoaded', function () {
     window.addEventListener('hashchange', syncSectionFromUrl);
     syncSectionFromUrl();
 
-    // Dropdown menu handler for User Accounts Options
-    document.addEventListener('click', function (e) {
-        const trigger = e.target.closest('.user-action-trigger');
-        const allDropdowns = document.querySelectorAll('.user-action-dropdown');
+});
 
-        if (trigger) {
-            e.preventDefault();
-            e.stopPropagation();
-            const parent = trigger.closest('.user-action-dropdown');
-            const menu = parent ? parent.querySelector('.user-action-menu') : null;
-            const isOpen = parent && parent.classList.contains('open');
-
-            allDropdowns.forEach(function (d) {
-                d.classList.remove('open', 'dropup');
-                const m = d.querySelector('.user-action-menu');
-                if (m) m.hidden = true;
-                const t = d.querySelector('.user-action-trigger');
-                if (t) t.setAttribute('aria-expanded', 'false');
-            });
-
-            if (!isOpen && parent && menu) {
-                // If near bottom of viewport or content area, open upward (dropup)
-                const triggerRect = trigger.getBoundingClientRect();
-                const viewportHeight = window.innerHeight;
-                const menuHeight = 175;
-
-                if (viewportHeight - triggerRect.bottom < menuHeight && triggerRect.top > menuHeight) {
-                    parent.classList.add('dropup');
-                } else {
-                    parent.classList.remove('dropup');
-                }
-
-                parent.classList.add('open');
-                menu.hidden = false;
-                trigger.setAttribute('aria-expanded', 'true');
-            }
-            return;
-        }
-
-        // If clicked on an action item inside menu, close dropdown
-        if (e.target.closest('.user-action-item')) {
-            allDropdowns.forEach(function (d) {
-                d.classList.remove('open', 'dropup');
-                const m = d.querySelector('.user-action-menu');
-                if (m) m.hidden = true;
-                const t = d.querySelector('.user-action-trigger');
-                if (t) t.setAttribute('aria-expanded', 'false');
-            });
-            return;
-        }
-
-        // Click outside closes all dropdowns
-        allDropdowns.forEach(function (d) {
-            d.classList.remove('open', 'dropup');
-            const m = d.querySelector('.user-action-menu');
-            if (m) m.hidden = true;
-            const t = d.querySelector('.user-action-trigger');
-            if (t) t.setAttribute('aria-expanded', 'false');
+// Keep account menus independent from Settings tab navigation initialization.
+// Some account-only Settings views have no role navigation, and must still bind.
+document.addEventListener('DOMContentLoaded', function () {
+    const closeDropdowns = () => {
+        document.querySelectorAll('.user-action-dropdown').forEach(function (dropdown) {
+            dropdown.classList.remove('open', 'dropup');
+            const menu = dropdown.querySelector('.user-action-menu');
+            if (menu) menu.hidden = true;
+            dropdown.querySelector('.user-action-trigger')?.setAttribute('aria-expanded', 'false');
         });
+    };
+
+    document.addEventListener('click', function (event) {
+        if (!(event.target instanceof Element)) return;
+        const trigger = event.target.closest('.user-action-trigger');
+        const action = event.target.closest('.user-action-item');
+        if (action) {
+            closeDropdowns();
+            return;
+        }
+        if (!trigger) {
+            closeDropdowns();
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        const parent = trigger.closest('.user-action-dropdown');
+        const menu = parent?.querySelector('.user-action-menu');
+        const wasOpen = parent?.classList.contains('open') === true;
+        closeDropdowns();
+        if (!parent || !menu || wasOpen) return;
+
+        const triggerRect = trigger.getBoundingClientRect();
+        const menuHeight = 175;
+        parent.classList.toggle('dropup', window.innerHeight - triggerRect.bottom < menuHeight && triggerRect.top > menuHeight);
+        parent.classList.add('open');
+        menu.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
     });
 
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') closeDropdowns();
+    });
 });

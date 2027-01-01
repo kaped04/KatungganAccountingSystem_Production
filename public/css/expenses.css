@@ -139,12 +139,17 @@
   z-index: 1100;
 }
 
-#confirmExpenseModal .modal-dialog {
-  width: min(100%, 560px);
-  max-height: calc(100vh - 36px);
+#confirmExpenseModal .modal-dialog:not(.modal-wide):not(.modal-paper):not(.modal-lg) {
+  width: min(100%, 520px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+#confirmExpenseModal .modal-header {
+  padding: 15px 20px;
 }
 
 #confirmExpenseModal .modal-header h2 {
@@ -158,14 +163,14 @@
 #confirmExpenseModal .modal-header p {
   margin: 5px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.5;
 }
 
 #confirmExpenseModal .modal-body {
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 17px 22px;
 }
 
 .expense-confirmation-grid {
@@ -177,14 +182,14 @@
 
 .expense-confirmation-grid > div {
   min-width: 0;
-  padding-bottom: 9px;
+  padding-bottom: 7px;
   border-bottom: 1px solid #e8edf3;
 }
 
 .expense-confirmation-grid dt {
   margin-bottom: 3px;
   color: #64748b;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
 }
@@ -192,19 +197,20 @@
 .expense-confirmation-grid dd {
   margin: 0;
   color: #0f172a;
-  font-size: 13px;
+  font-size: 15px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .expense-confirmation-warning {
-  margin: 18px 0 0;
-  padding: 11px 12px;
+  margin: 12px 0 0;
+  padding: 9px 11px;
   border: 1px solid #fde68a;
   border-radius: 8px;
   background: #fffbeb;
   color: #854d0e;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -212,7 +218,7 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 14px 24px;
+  padding: 11px 20px 14px;
 }
 
 @media (max-width: 520px) {
@@ -885,36 +891,42 @@
 }
 
 .expenses-table-panel .expenses-register-table th:nth-child(1),
-.expenses-table-panel .expenses-register-table td:nth-child(1) { width: 9%; }
+.expenses-table-panel .expenses-register-table td:nth-child(1) { width: 10%; }
 .expenses-table-panel .expenses-register-table th:nth-child(2),
-.expenses-table-panel .expenses-register-table td:nth-child(2) { width: 15%; }
+.expenses-table-panel .expenses-register-table td:nth-child(2) { width: 12%; }
+.expenses-table-panel .expenses-register-table th:nth-child(2) { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
 .expenses-table-panel .expenses-register-table th:nth-child(3),
-.expenses-table-panel .expenses-register-table td:nth-child(3) { width: 12%; }
+.expenses-table-panel .expenses-register-table td:nth-child(3) { width: 11%; }
 .expenses-table-panel .expenses-register-table th:nth-child(4),
-.expenses-table-panel .expenses-register-table td:nth-child(4) { width: 22%; }
+.expenses-table-panel .expenses-register-table td:nth-child(4) { width: 14%; }
 .expenses-table-panel .expenses-register-table th:nth-child(5),
-.expenses-table-panel .expenses-register-table td:nth-child(5) { width: 10%; }
+.expenses-table-panel .expenses-register-table td:nth-child(5) { width: 17%; }
 .expenses-table-panel .expenses-register-table th:nth-child(6),
-.expenses-table-panel .expenses-register-table td:nth-child(6) { width: 10%; }
+.expenses-table-panel .expenses-register-table td:nth-child(6) { width: 9%; }
 .expenses-table-panel .expenses-register-table th:nth-child(7),
-.expenses-table-panel .expenses-register-table td:nth-child(7) { width: 10%; }
+.expenses-table-panel .expenses-register-table td:nth-child(7) { width: 9%; }
 .expenses-table-panel .expenses-register-table th:nth-child(8),
-.expenses-table-panel .expenses-register-table td:nth-child(8) { width: 12%; }
+.expenses-table-panel .expenses-register-table td:nth-child(8) { width: 7%; }
+.expenses-table-panel .expenses-register-table th:nth-child(9),
+.expenses-table-panel .expenses-register-table td:nth-child(9) { width: 11%; }
 .expenses-table-panel .expenses-register-table th.action-column,
 .expenses-table-panel .expenses-register-table td.action-column {
   min-width: 104px;
   white-space: nowrap;
 }
 
-.expenses-table-panel .expenses-register-table th:nth-child(6),
-.expenses-table-panel .expenses-register-table th:nth-child(7),
 .expenses-table-panel .expenses-register-table th:nth-child(8),
-.expenses-table-panel .expenses-register-table td:nth-child(7),
-.expenses-table-panel .expenses-register-table td:nth-child(8) {
+.expenses-table-panel .expenses-register-table th:nth-child(9),
+.expenses-table-panel .expenses-register-table td:nth-child(8),
+.expenses-table-panel .expenses-register-table td:nth-child(9) {
   text-align: center !important;
 }
 
-.expenses-table-panel .expenses-register-table td:nth-child(6),
+.expenses-table-panel .expenses-register-table th:nth-child(7),
+.expenses-table-panel .expenses-register-table td:nth-child(7) {
+  text-align: right !important;
+}
+
 #expenseReportsModal .expenses-report-preview td:nth-child(8) {
   text-align: left !important;
 }
@@ -924,6 +936,53 @@
   overflow-wrap: anywhere;
   text-overflow: clip;
   white-space: normal;
+}
+
+.expenses-table-panel .expense-register-reference {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.expenses-table-panel .expense-register-reference > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.expenses-table-panel .expense-register-payee {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.expenses-table-panel .expense-register-category {
+  vertical-align: top !important;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.expenses-table-panel .expense-register-category-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.expenses-table-panel .expense-record-row {
+  cursor: pointer;
+}
+
+.expenses-table-panel .expense-record-row:hover > td {
+  background: #f8fafc;
+}
+
+.expenses-table-panel .expense-record-row:focus-visible > td {
+  outline: 2px solid #08306b;
+  outline-offset: -2px;
 }
 
 .expenses-table-panel .expense-row-action {
@@ -951,12 +1010,28 @@
 }
 
 .expenses-table-panel .expense-row-action-void {
-  color: #b91c1c;
+  border-color: #ef4444;
+  background: #dc2626;
+  color: #fff;
+  font-weight: 700;
 }
 
 .expenses-table-panel .expense-row-action-void:hover {
-  background: #fef2f2;
-  border-color: #fecaca;
+  background: #b91c1c;
+  border-color: #991b1b;
+  color: #fff;
+}
+
+.expenses-table-panel .status-reversal {
+  border-color: #fca5a5;
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+#expenseDetailsModal .expense-details-status.status-reversal {
+  border-color: #fca5a5;
+  background: #fee2e2;
+  color: #b91c1c;
 }
 
 /* ========================================================================= */
@@ -1388,6 +1463,14 @@
     white-space: normal;
   }
 
+  .expenses-table-panel .expenses-register-table tbody td.expense-register-reference,
+  .expenses-table-panel .expenses-register-table tbody td.expense-register-reference > span {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
   .expenses-table-panel .expenses-register-table tbody td::before {
     display: block;
     margin-bottom: 2px;
@@ -1398,15 +1481,15 @@
     text-transform: uppercase;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(4) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(5) {
     grid-column: 1 / -1;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(6) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(7) {
     text-align: left !important;
   }
 
-  .expenses-table-panel .expenses-register-table tbody td:nth-child(8) {
+  .expenses-table-panel .expenses-register-table tbody td:nth-child(9) {
     white-space: nowrap;
   }
 
@@ -1441,3 +1524,28 @@
 .expense-field-indicator.is-optional { color: #64748b; font-weight: 400; }
 .expense-inline-validation[hidden],
 .expense-amount-validation[hidden] { display: none !important; }
+
+/* Keep the destructive confirmation compact without changing its workflow. */
+#voidExpenseModal .modal-dialog:not(.modal-wide):not(.modal-paper):not(.modal-lg) {
+  width: min(100%, 460px);
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: hidden;
+}
+
+#voidExpenseModal form {
+  flex: 0 1 auto;
+}
+
+#voidExpenseModal .modal-header {
+  padding: 16px 20px;
+}
+
+#voidExpenseModal .modal-body {
+  flex: 0 1 auto;
+  padding: 16px 20px;
+}
+
+#voidExpenseModal .modal-footer {
+  padding: 12px 20px 16px;
+}

@@ -6,6 +6,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const modal = document.getElementById('generalSettingsConfirmModal');
     if (!form || !modal) return;
 
+    const editButton = document.getElementById('editGeneralSettingsBtn');
+    const cancelEditButton = document.getElementById('cancelGeneralSettingsEditBtn');
+    const saveButton = document.getElementById('openGeneralSettingsConfirmationBtn');
+    const editableFields = Array.from(form.querySelectorAll('[data-general-editable]'));
     const changeList = document.getElementById('generalSettingsChangeList');
     const passwordInput = document.getElementById('generalSettingsCurrentPassword');
     const confirmationInput = document.getElementById('confirmGeneralSettingsInput');
@@ -16,17 +20,26 @@ document.addEventListener('DOMContentLoaded', function () {
     const savingNote = document.getElementById('generalSettingsSavingNote');
     const confirmError = document.getElementById('generalSettingsConfirmError');
     const settingLabels = {
-        system_name: 'System Name',
-        business_name: 'Business / Resort Name',
         business_address: 'Business Address',
         business_contact: 'Contact Number',
         business_email: 'Email Address',
-        currency_code: 'Currency',
-        date_format: 'Date Format',
-        time_zone: 'Time Zone',
-        default_landing_page: 'Default Landing Page',
     };
     let isSaving = false;
+
+    function setEditing(editing) {
+        form.dataset.editing = editing ? '1' : '0';
+        editableFields.forEach((field) => { field.readOnly = !editing; });
+        if (editButton) editButton.hidden = editing;
+        if (cancelEditButton) cancelEditButton.hidden = !editing;
+        if (saveButton) saveButton.hidden = !editing;
+    }
+
+    editButton?.addEventListener('click', () => setEditing(true));
+    cancelEditButton?.addEventListener('click', () => {
+        editableFields.forEach((field) => { field.value = field.dataset.original ?? ''; });
+        setEditing(false);
+    });
+    setEditing(form.dataset.editing === '1');
 
     function changedSettings() {
         return Object.entries(settingLabels).flatMap(([name, label]) => {

@@ -589,6 +589,42 @@ input[type="number"] {
 /* ==========================================================================
    Clean, Compact Modal Typography & Sizing (Strictly Scoped to Purchases Page)
    ========================================================================== */
+#unsavedCloseConfirmModal .modal-dialog {
+  box-sizing: border-box;
+  width: min(420px, calc(100vw - 32px)) !important;
+  max-width: 420px !important;
+  padding: 0 !important;
+}
+
+#unsavedCloseConfirmModal .modal-header {
+  padding: 14px 18px !important;
+}
+
+#unsavedCloseConfirmModal .modal-header h2 {
+  margin: 0 !important;
+  font-size: 17px !important;
+}
+
+#unsavedCloseConfirmModal .modal-body {
+  padding: 12px 18px !important;
+}
+
+#unsavedCloseConfirmModal .modal-body p {
+  margin: 0 !important;
+  line-height: 1.45;
+}
+
+#unsavedCloseConfirmModal .modal-footer {
+  gap: 8px;
+  padding: 12px 18px !important;
+}
+
+#unsavedCloseConfirmModal .modal-footer .btn {
+  min-height: 36px !important;
+  padding: 7px 12px !important;
+  font-size: 12px !important;
+}
+
 body.purchases-page .modal-dialog,
 #createPoModal .modal-dialog,
 #receiveItemsModal .modal-dialog,
@@ -1067,13 +1103,12 @@ body.purchases-page .modal-footer .btn,
   color: #0f172a !important;
 }
 
-/* Purchase Order row Receive + Cancel overflow layout. */
+/* Uniform Purchase Order actions overflow layout. */
 #poTable td.col-actions > .table-actions {
   justify-content: flex-end !important;
   gap: 6px !important;
 }
 
-#poTable .po-row-primary,
 #poTable .po-row-overflow-trigger {
   height: 32px;
   min-height: 32px;
@@ -1081,27 +1116,6 @@ body.purchases-page .modal-footer .btn,
   border-radius: 6px;
   transition: background-color 0.16s ease, color 0.16s ease;
   cursor: pointer;
-}
-
-#poTable .po-row-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 14px;
-  color: #fff;
-  background: #172554;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 12%);
-  font: 500 12px/1 Inter, "Segoe UI", Arial, sans-serif;
-  white-space: nowrap;
-}
-
-#poTable .po-row-primary:hover:not(:disabled) {
-  background: #1e3a8a;
-}
-
-#poTable .po-row-primary:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
 }
 
 #poTable .po-row-overflow {
@@ -1162,7 +1176,7 @@ body.purchases-page .modal-footer .btn,
   gap: 8px;
   padding: 8px 12px;
   border: 0;
-  color: #dc2626;
+  color: #334155;
   background: transparent;
   font: 500 12px/1.25 Inter, "Segoe UI", Arial, sans-serif;
   text-align: left;
@@ -1172,6 +1186,20 @@ body.purchases-page .modal-footer .btn,
 
 .po-row-overflow-menu .po-row-menu-item:hover,
 .po-row-overflow-menu .po-row-menu-item:focus-visible {
+  color: #0f172a;
+  background: #f8fafc;
+}
+
+.po-row-overflow-menu .po-row-menu-receive {
+  color: #172554;
+}
+
+.po-row-overflow-menu .po-row-menu-cancel {
+  color: #dc2626;
+}
+
+.po-row-overflow-menu .po-row-menu-cancel:hover,
+.po-row-overflow-menu .po-row-menu-cancel:focus-visible {
   color: #dc2626;
   background: #fef2f2;
 }
@@ -1481,13 +1509,14 @@ body.purchases-page .summary-card .summary-note {
 #cancelPoModal .modal-dialog {
   width: min(420px, 100%) !important;
   max-width: 420px !important;
+  padding: 0 !important;
   border: none !important;
   border-radius: 10px !important;
   box-shadow: 0 12px 35px rgba(0, 0, 0, 0.12) !important;
 }
 
 #cancelPoModal .modal-header {
-  padding: 22px 22px 8px !important;
+  padding: 16px 18px 6px !important;
   border-bottom: none !important;
 }
 
@@ -1498,11 +1527,11 @@ body.purchases-page .summary-card .summary-note {
 }
 
 #cancelPoModal .modal-body {
-  padding: 10px 22px 18px !important;
+  padding: 8px 18px 12px !important;
 }
 
 #cancelPoModal .modal-body > p {
-  margin: 0 0 14px;
+  margin: 0 0 10px;
   color: var(--text);
   font-size: 13px;
   line-height: 1.6;
@@ -1510,7 +1539,7 @@ body.purchases-page .summary-card .summary-note {
 
 #cancelPoModal .modal-footer {
   justify-content: flex-end;
-  padding: 0 22px 20px !important;
+  padding: 0 18px 14px !important;
   border-top: none !important;
   gap: 8px !important;
 }
@@ -1771,26 +1800,10 @@ body.purchases-page .summary-card .summary-note {
   #receiveItemsModal .rcv-group-required-meta { grid-template-columns: minmax(0, 1fr); }
 }
 
-.po-receiving-progress {
-  margin: 14px 0 16px;
-  padding: 13px 15px;
-  border: 1px solid #dbe5f1;
-  border-radius: 9px;
-  background: #f8fafc;
+.po-details-pending-items-table th:first-child,
+.po-details-pending-items-table td:first-child {
+  text-align: left !important;
 }
-
-.po-receiving-progress-heading {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  color: #0f172a;
-  font-size: 13px;
-}
-
-.po-receiving-progress-heading span { color: #0a2e6e; font-weight: 700; }
-.po-receiving-progress-track { height: 9px; margin-top: 9px; overflow: hidden; border-radius: 999px; background: #e2e8f0; }
-.po-receiving-progress-track span { display: block; height: 100%; border-radius: inherit; background: #2563eb; transition: width .2s ease; }
-.po-receiving-progress p { margin: 7px 0 0; color: #64748b; font-size: 12px; }
 
 .rcv-group-duplicate-warning {
   margin: 0 0 10px;
@@ -1926,15 +1939,6 @@ body.purchases-page .summary-card .summary-note {
   overflow-wrap: anywhere;
 }
 
-#receiveItemsModal .rcv-ordered-display {
-  color: #1e293b;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  text-align: center;
-  white-space: nowrap;
-}
-
 .rcv-items-table tbody tr:last-child td {
   border-bottom: 0;
 }
@@ -1950,9 +1954,6 @@ body.purchases-page .summary-card .summary-note {
   text-align: center;
   vertical-align: middle;
   white-space: nowrap;
-}
-.rcv-item-action-cell .rcv-cancel-item-btn {
-  min-width: 58px;
 }
 .rcv-item-action-cell .btn {
   display: inline-flex;

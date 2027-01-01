@@ -41,7 +41,7 @@ document.addEventListener('DOMContentLoaded', function () {
         menu.style.top = top + 'px';
         trigger.setAttribute('aria-expanded', 'true');
         openPoRowMenu = { trigger, menu, home, nextSibling };
-        menu.querySelector('.open-cancel-btn')?.focus({ preventScroll: true });
+        menu.querySelector('.po-row-menu-item:not([disabled])')?.focus({ preventScroll: true });
     }
 
     document.addEventListener('click', function (event) {
@@ -58,13 +58,24 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         if (openPoRowMenu && !openPoRowMenu.menu.contains(target)) closePoRowMenu(false);
-        else if (openPoRowMenu && target.closest('.open-cancel-btn')) closePoRowMenu(false);
+        else if (openPoRowMenu && target.closest('.po-row-menu-item')) closePoRowMenu(false);
     });
 
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape' && openPoRowMenu) {
             event.preventDefault();
             closePoRowMenu(true);
+            return;
+        }
+        const menuItem = event.target instanceof Element ? event.target.closest('.po-row-menu-item') : null;
+        if (openPoRowMenu && menuItem && openPoRowMenu.menu.contains(menuItem)
+            && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+            const items = Array.from(openPoRowMenu.menu.querySelectorAll('.po-row-menu-item:not([disabled])'));
+            const currentIndex = items.indexOf(menuItem);
+            if (items.length) {
+                event.preventDefault();
+                items[(currentIndex + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+            }
             return;
         }
         const trigger = event.target instanceof Element ? event.target.closest('.po-row-overflow-trigger') : null;
@@ -74,7 +85,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 closePoRowMenu(false);
                 openPoRowOverflow(trigger);
             }
-            openPoRowMenu?.menu.querySelector('.open-cancel-btn')?.focus();
+            openPoRowMenu?.menu.querySelector('.po-row-menu-item:not([disabled])')?.focus();
         }
     });
 
@@ -973,7 +984,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const table = document.createElement('table');
         table.className = 'rcv-items-table';
         const colgroup = document.createElement('colgroup');
-        ['28%', '13%', '12%', '15%', '16%', '16%'].forEach(function (width) {
+        ['30%', '13%', '12%', '14%', '16%', '15%'].forEach(function (width) {
             const col = document.createElement('col');
             col.style.width = width;
             colgroup.appendChild(col);
@@ -992,8 +1003,12 @@ document.addEventListener('DOMContentLoaded', function () {
         itemHeadingLabel.textContent = 'Item';
         itemHeadingContent.append(selectAll, itemHeadingLabel);
         itemColumnHeading.appendChild(itemHeadingContent);
-        const headings = ['Qty Ordered', 'Status', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
+        const orderedHeading = document.createElement('th');
+        orderedHeading.className = 'numeric';
+        orderedHeading.textContent = 'Qty Ordered';
         headingRow.appendChild(itemColumnHeading);
+        headingRow.appendChild(orderedHeading);
+        const headings = ['Status', 'Qty Received', `Total Cost (${window.KatungganSettings.currencySymbol})`, 'Action'];
         headings.forEach(function (text) {
             const th = document.createElement('th');
             th.textContent = text;
@@ -1024,7 +1039,7 @@ document.addEventListener('DOMContentLoaded', function () {
             itemTitle.append(itemName, unit);
 
             const status = document.createElement('span');
-            status.className = 'status-pill ' + (item.item_status === 'Partially Received' ? 'status-partially-received' : 'status-pending-approval');
+            status.className = 'status-pill ' + (item.item_status === 'Partially Received' ? 'status-partially-received' : (item.item_status === 'Received' || item.item_status === 'Fully Received' ? 'status-fully-received' : 'status-pending-approval'));
             status.textContent = item.item_status || 'Pending';
 
             const orderedCell = document.createElement('div');
@@ -1050,7 +1065,6 @@ document.addEventListener('DOMContentLoaded', function () {
             quantityInput.min = '0.001';
             quantityInput.placeholder = '-';
             quantityInput.dataset.poiId = itemId;
-            quantityInput.max = item.remaining_qty === null || item.remaining_qty === undefined ? '' : String(item.remaining_qty);
             quantityInput.disabled = true;
             quantityInput.setAttribute('aria-label', 'Quantity received for ' + (item.item_name || 'item'));
             const costInput = field('text', key + '_cost_' + itemId, '', '');
@@ -1094,33 +1108,16 @@ document.addEventListener('DOMContentLoaded', function () {
             itemContent.className = 'rcv-item-content';
             itemContent.append(checkbox, itemTitle, orderedCell);
             itemCell.appendChild(itemContent);
-            const orderedDisplayCell = document.createElement('td');
-            orderedDisplayCell.className = 'rcv-ordered-display numeric';
-            orderedDisplayCell.dataset.poiId = itemId;
-            orderedDisplayCell.textContent = formatQty(item.quantity_ordered);
+            const orderedValueCell = document.createElement('td');
+            orderedValueCell.className = 'numeric rcv-ordered-value';
+            orderedValueCell.dataset.poiId = itemId;
+            orderedValueCell.textContent = formatQty(item.quantity_ordered);
             const quantityCell = document.createElement('td');
             quantityCell.appendChild(quantityInput);
             const costCell = document.createElement('td');
             costCell.appendChild(costInput);
             const actionCell = document.createElement('td');
             actionCell.className = 'rcv-item-action-cell';
-            const remainingQuantity = item.remaining_qty === null || item.remaining_qty === undefined
-                ? null
-                : Number(item.remaining_qty);
-            if (canCancelPoItems && Number.isFinite(remainingQuantity) && remainingQuantity > 0.0001) {
-                const cancelButton = document.createElement('button');
-                cancelButton.type = 'button';
-                cancelButton.className = 'btn btn-danger btn-sm rcv-cancel-item-btn';
-                cancelButton.textContent = 'Cancel Item';
-                cancelButton.dataset.cancelPoItem = itemId;
-                cancelButton.dataset.poId = receiptPoId?.value || '';
-                cancelButton.dataset.itemName = item.item_name || 'PO item';
-                cancelButton.dataset.orderedQuantity = item.quantity_ordered ?? '';
-                cancelButton.dataset.receivedQuantity = String(item.quantity_received || 0);
-                cancelButton.dataset.remainingQuantity = String(remainingQuantity);
-                cancelButton.setAttribute('aria-label', 'Cancel remaining quantity for ' + (item.item_name || 'PO item'));
-                actionCell.appendChild(cancelButton);
-            }
             if (canCancelPoItems && item.can_delete === true) {
                 const deleteButton = document.createElement('button');
                 deleteButton.type = 'button';
@@ -1132,7 +1129,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 actionCell.appendChild(deleteButton);
             }
             if (!actionCell.hasChildNodes()) actionCell.textContent = formatQty(null);
-            row.append(itemCell, orderedDisplayCell, statusCell, quantityCell, costCell, actionCell);
+            row.append(itemCell, orderedValueCell, statusCell, quantityCell, costCell, actionCell);
 
             checkbox.addEventListener('change', function () {
                 if (checkbox.checked) {
@@ -1200,27 +1197,18 @@ document.addEventListener('DOMContentLoaded', function () {
                     const result = await response.json();
                     if (!response.ok || !result.success) throw new Error(result.error || 'Unable to save Qty Ordered.');
                     item.quantity_ordered = result.quantity_ordered;
+                    receiptGroupsContainer.querySelectorAll('.rcv-ordered-value[data-poi-id="' + itemId + '"]').forEach(function (cell) {
+                        cell.textContent = formatQty(result.quantity_ordered);
+                    });
                     item.remaining_qty = result.quantity_ordered === null
                         ? null
                         : Math.max(0, Number(result.quantity_ordered) - receivedQty - cancelledQty);
                     item.is_fully_received = result.quantity_ordered !== null && Number(result.quantity_ordered) <= receivedQty + 0.0001;
-                    item.item_status = result.quantity_ordered === null
-                        ? (receivedQty > 0 ? 'Receiving Recorded' : 'Pending')
-                        : (item.is_fully_received ? 'Received' : (receivedQty > 0 ? 'Partially Received' : 'Pending'));
+                    item.item_status = receivedQty > 0.0001 ? 'Received' : 'Pending';
                     item.can_delete = item.can_delete === true;
                     receiptGroupsContainer.querySelectorAll('.rcv-ordered-quantity[data-poi-id="' + itemId + '"]').forEach(function (input) {
                         input.value = result.quantity_ordered ?? '';
                         input.dataset.originalValue = result.quantity_ordered ?? '';
-                    });
-                    receiptGroupsContainer.querySelectorAll('.rcv-ordered-display[data-poi-id="' + itemId + '"]').forEach(function (cell) {
-                        cell.textContent = formatQty(result.quantity_ordered);
-                    });
-                    receiptGroupsContainer.querySelectorAll('.rcv-group-quantity[data-poi-id="' + itemId + '"]').forEach(function (input) {
-                        input.max = item.remaining_qty === null ? '' : String(item.remaining_qty);
-                    });
-                    receiptGroupsContainer.querySelectorAll('.rcv-cancel-item-btn[data-cancel-po-item="' + itemId + '"]').forEach(function (button) {
-                        button.dataset.orderedQuantity = result.quantity_ordered ?? '';
-                        button.dataset.remainingQuantity = String(item.remaining_qty ?? '');
                     });
                     if (item.remaining_qty !== null && item.remaining_qty <= 0.0001) {
                         receiptAssignments.delete(itemId);
@@ -1233,16 +1221,6 @@ document.addEventListener('DOMContentLoaded', function () {
                         syncReceiptAssignmentOptions();
                     }
                     receiptSubmitButton.disabled = receiptItems.length === 0;
-                    const progressValue = Math.min(100, Math.max(0, Number(result.progress_percent) || 0));
-                    const detailsProgress = document.querySelector('#poDetailsBody .po-receiving-progress');
-                    if (detailsProgress) {
-                        const value = detailsProgress.querySelector('.po-receiving-progress-heading span');
-                        const bar = detailsProgress.querySelector('.po-receiving-progress-track');
-                        const fill = bar?.querySelector('span');
-                        if (value) value.textContent = progressValue + '%';
-                        if (bar) bar.setAttribute('aria-valuenow', String(progressValue));
-                        if (fill) fill.style.width = progressValue + '%';
-                    }
                     const poRow = document.querySelector('tr[data-po-id="' + receiptPoId.value + '"]');
                     const statusPill = poRow?.querySelector('.col-status .status-pill');
                     if (statusPill && result.po_status) {
@@ -1364,7 +1342,9 @@ document.addEventListener('DOMContentLoaded', function () {
             receiptGroupCounter = 0;
             receiptOverallTotal.textContent = formatMoney(0);
             const itemCountCell = button.closest('tr')?.querySelector('td.col-items-count');
-            const poItemCount = Number((itemCountCell?.textContent || '').replace(/[^0-9.-]/g, '')) || 0;
+            const poItemCount = Number(button.dataset.items)
+                || Number((itemCountCell?.textContent || '').replace(/[^0-9.-]/g, ''))
+                || 0;
             if (addReceiptGroupButton) addReceiptGroupButton.hidden = poItemCount <= 1;
             receiptSubmitButton.disabled = true;
             receiptSubmitButton.textContent = 'Loading PO Items...';
@@ -1377,7 +1357,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 })
                 .then(function (data) {
                     if (data.error) throw new Error(data.error);
-                    receiptItems = Array.isArray(data.pending_items) ? data.pending_items : [];
+                    const pendingItems = Array.isArray(data.pending_items) ? data.pending_items : [];
+                    receiptItems = pendingItems.filter(function (item) {
+                        if (!item || item.is_pending_receivable === false || item.is_fully_received === true) {
+                            return false;
+                        }
+                        const remaining = item.remaining_qty;
+                        return remaining === null || remaining === undefined || Number(remaining) > 0.0001;
+                    });
                     canCancelPoItems = data.can_cancel_po === true
                         && ['Pending', 'Partially Received', 'Ordered', 'Approved'].includes((data.po || {}).status);
                     canEditPoItemQuantity = data.can_edit_po === true
@@ -1674,22 +1661,6 @@ document.addEventListener('DOMContentLoaded', function () {
                     html += '</div>';
                     html += '</div>';
 
-                    const receivingProgress = Math.min(100, Math.max(0, Number(po.receiving_progress_percent) || 0));
-                    const fixedRequired = Number(po.fixed_quantity_required) || 0;
-                    const fixedReceived = Number(po.fixed_quantity_received) || 0;
-                    const unresolvedOpenQuantity = Number(po.unresolved_open_quantity_items) || 0;
-                    let progressHelp = fixedRequired > 0
-                        ? formatQty(fixedReceived) + ' of ' + formatQty(fixedRequired) + ' fixed-quantity units received.'
-                        : 'No fixed ordered quantities are available for a quantity-based progress calculation.';
-                    if (unresolvedOpenQuantity > 0) {
-                        progressHelp += ' ' + unresolvedOpenQuantity + ' open-quantity item(s) still need a receiving record.';
-                    }
-                    html += '<section class="po-receiving-progress" aria-label="Receiving completion">';
-                    html += '<div class="po-receiving-progress-heading"><strong>Receiving completion</strong><span>' + receivingProgress + '%</span></div>';
-                    html += '<div class="po-receiving-progress-track" role="progressbar" aria-label="Purchase order receiving completion" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + receivingProgress + '"><span style="width:' + receivingProgress + '%"></span></div>';
-                    html += '<p>' + escapeHtml(progressHelp) + '</p>';
-                    html += '</section>';
-
                     if (po.remarks) {
                         html += '<div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;"><strong>Order Notes:</strong> ' + po.remarks + '</div>';
                     }
@@ -1697,7 +1668,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     const pendingItems = Array.isArray(data.pending_items) ? data.pending_items : [];
                     if (pendingItems.length > 0) {
                         html += '<h3 style="font-size: 14.5px; color: var(--primary); margin: 14px 0 8px 0; font-weight: 700;">Pending Items</h3>';
-                        html += '<div class="table-wrap"><table class="data-table"><thead><tr>';
+                        html += '<div class="table-wrap"><table class="data-table po-details-pending-items-table"><thead><tr>';
                         html += '<th>Item Name</th><th class="numeric">Qty Ordered</th><th>Status</th>';
                         html += '</tr></thead><tbody>';
                         pendingItems.forEach(function (it) {
@@ -1707,15 +1678,22 @@ document.addEventListener('DOMContentLoaded', function () {
                             const receivedQty = parseFloat(it.quantity_received || 0);
                             const itemStatus = it.item_status || (it.is_cancelled
                                 ? 'Cancelled'
-                                : (receivedQty > 0.0001 ? 'Partially Received' : 'Pending'));
-                            const itemStatusClass = itemStatus === 'Partially Received'
-                                ? 'status-partially-received'
+                                : (receivedQty > 0.0001 ? 'Received' : 'Pending'));
+                            const remainingQty = it.remaining_qty === null || it.remaining_qty === undefined
+                                ? null
+                                : Math.max(0, parseFloat(it.remaining_qty || 0));
+                            const itemStatusClass = itemStatus === 'Received' || itemStatus === 'Fully Received'
+                                ? 'status-fully-received'
                                 : (itemStatus === 'Cancelled' ? 'status-rejected' : 'status-pending-approval');
 
                             html += '<tr>';
                             html += '<td style="text-align:left"><strong style="font-size: 13px;">' + escapeHtml(it.item_name || 'Item') + '</strong> <span class="muted-text" style="font-size: 12px;">[' + escapeHtml(it.unit || 'unit') + ']</span></td>';
                             html += '<td class="numeric">' + formatQty(orderedQty) + '</td>';
-                            html += '<td><span class="status-pill ' + itemStatusClass + '">' + itemStatus + '</span></td>';
+                            html += '<td><span class="status-pill ' + itemStatusClass + '">' + escapeHtml(itemStatus) + '</span>';
+                            if (itemStatus === 'Received' && remainingQty !== null && remainingQty > 0.0001) {
+                                html += '<div class="description-sub">' + formatQty(remainingQty) + ' outstanding</div>';
+                            }
+                            html += '</td>';
                             html += '</tr>';
                         });
                         html += '</tbody></table></div>';
@@ -1756,7 +1734,6 @@ document.addEventListener('DOMContentLoaded', function () {
                             }
                             html += '</div>';
                             html += '<div><span class="label">Payment Method</span><strong>' + escapeHtml(r.payment_method || '\u2014') + '</strong></div>';
-                            html += '<div><span class="label">Payment Status</span><strong>' + escapeHtml(r.payment_status || 'Unpaid') + '</strong></div>';
                             html += '<div class="receipt-history-total"><span class="label">Receipt Total</span><strong>' + (r.total_receipt_cost !== null ? formatMoney(parseFloat(r.total_receipt_cost || 0)) : '\u2014') + '</strong></div>';
                             html += '</div>';
                             html += '<div class="table-wrap receipt-history-items-wrap"><table class="data-table receipt-history-items"><thead><tr>';

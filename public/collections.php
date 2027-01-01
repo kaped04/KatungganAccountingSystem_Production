@@ -78,32 +78,11 @@ $transactionsByReport = [];
 $unlinkedCollections = [];
 $customCategories = [];
 $openAddModal = false;
-$paperCategories = [
-    'Café',
-    'Beverage',
-    'Pool F&B',
-    'Souvenir',
-    'Room',
-    'Entrance',
-    'Tour',
-    'Event',
-    'Tub',
-    'Others'
-];
+$paperCategories = revenueCategoryNames($pdo);
 $collectionDepartments = ['Kitchen', 'Bar', 'Housekeeping', 'Maintenance', 'Reception', 'Others'];
 $editorRows = [];
 
-$standardCategories = [
-    'Café',
-    'Beverage',
-    'Pool F&B',
-    'Souvenir',
-    'Room',
-    'Entrance',
-    'Tour',
-    'Event',
-    'Tub'
-];
+$standardCategories = $paperCategories;
 
 $paymentColumns = [
     'cash_amount' => 'Cash',
@@ -2517,6 +2496,14 @@ if (($_POST['action'] ?? '') === 'save_report' && is_array($_POST['receipts'] ??
 
 $editorBusinessDate = $_POST['business_date'] ?? ($currentReport['business_date'] ?? $defaultDate);
 $editorShift = $_POST['shift'] ?? ($currentReport['shift'] ?? '');
+$editorReturnReason = '';
+if ($currentReport !== null && (in_array((string)$currentReport['status'], ['Returned', 'Returned for Correction'], true)
+    || strpos((string)($currentReport['remarks'] ?? ''), '[Returned by ') !== false)) {
+    $editorReturnReason = trim((string)($currentReport['remarks'] ?? ''));
+    if (preg_match('/^\[Returned by [^:]+:\s*(.*?)\]$/s', $editorReturnReason, $editorReturnMatch)) {
+        $editorReturnReason = trim($editorReturnMatch[1]);
+    }
+}
 $dailyRegisterChartsMarkup = '';
 if ($canViewCollections) {
     ob_start();
@@ -2663,26 +2650,15 @@ if ($isRevenueChartsPartial) {
                                 $initiallyExpanded = $selectedReportId === $id;
                                 $displayReportStatus = shift_display_status((string)$report['status']);
                                 $isReportOwner = shiftReportIsOwnedByUser($report, $authUser);
-                                $canSubmitOpenShift = $canSubmitShift
-                                    && $isReportOwner
-                                    && empty($shiftAccess['review'])
-                                    && (string)$report['status'] === 'Open';
-                                $canResubmitReturnedShift = $canSubmitShift
-                                    && $isReportOwner
-                                    && in_array((string)$report['status'], ['Returned', 'Returned for Correction'], true);
-                                $canEditShiftReport = (string)$report['status'] === 'Open'
+                                $canEditShiftReport = in_array($displayReportStatus, ['Open', 'Returned'], true)
                                     && $canPrepareShift
                                     && auth_user_can($pdo, 'Collections & Revenue', 'edit')
                                     && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'edit')
-                                    && shiftReportIsOwnedByUser($report, $authUser)
+                                    && $isReportOwner
                                     && $editableCollectionId > 0;
                                 $canQuickVerifyShift = $canCheckShift
-                                    && ((!$isReportOwner && (string)$report['status'] === 'Submitted')
-                                        || ($isReportOwner && !empty($shiftAccess['review']) && (string)$report['status'] === 'Open'));
-                                $canDeleteShiftReport = (string)$report['status'] === 'Open'
-                                    && $isReportOwner
-                                    && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'edit')
-                                    && ($canPrepareShift || !empty($shiftAccess['review']));
+                                    && $displayReportStatus === 'Submitted'
+                                    && (!$isReportOwner || !empty($shiftAccess['self_check']));
                                 $submittedByName = trim((string)($report['submitted_by_name'] ?? ''));
                                 $preparedByUserId = (int)($report['created_by_user_id'] ?? 0);
                                 $submittedByUserId = (int)($report['submitted_by_user_id'] ?? 0);
@@ -2730,63 +2706,10 @@ if ($isRevenueChartsPartial) {
 
                                     <td class="shift-report-view-cell">
                                         <div class="shift-report-actions">
-                                            <?php if ($canQuickVerifyShift): ?>
-                                                <button type="button" class="shift-report-primary open-shift-modal-btn" data-open-shift-modal="<?= $id ?>" title="Review this shift report">Verify</button>
-                                            <?php elseif ($canSubmitOpenShift): ?>
-                                                <form method="post" action="collections.php" class="shift-report-primary-form" data-system-confirm="Submit this shift for independent review?">
-                                                    <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                    <input type="hidden" name="action" value="submit_shift">
-                                                    <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                    <button type="submit" class="shift-report-primary" title="Submit this Open shift report">Submit</button>
-                                                </form>
-                                            <?php elseif ($canResubmitReturnedShift): ?>
-                                                <form method="post" action="collections.php" class="shift-report-primary-form" data-system-confirm="Resubmit this corrected shift for Manager review?">
-                                                    <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                    <input type="hidden" name="action" value="submit_shift">
-                                                    <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                    <button type="submit" class="shift-report-primary" title="Resubmit this returned shift report">Resubmit</button>
-                                                </form>
-                                            <?php endif; ?>
-
-                                            <?php
-                                            $canViewShiftReport = !$canEditShiftReport || $canResubmitReturnedShift;
-                                            $canReturnShiftReport = in_array((string)$report['status'], ['Submitted for Review', 'Submitted'], true)
-                                                && !$isReportOwner && $canReturnShift;
-                                            $canShowDeleteShiftReport = $canDeleteShiftReport;
-                                            $hasShiftReportOverflowActions = $canViewShiftReport || $canEditShiftReport || $canReturnShiftReport || $canShowDeleteShiftReport;
-                                            ?>
-                                            <?php if ($hasShiftReportOverflowActions): ?>
-                                                <div class="shift-report-overflow">
-                                                    <button type="button" class="shift-report-overflow-trigger" aria-label="More actions" aria-haspopup="true" aria-expanded="false">
-                                                        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" focusable="false">
-                                                            <circle cx="12" cy="5" r="1.75" />
-                                                            <circle cx="12" cy="12" r="1.75" />
-                                                            <circle cx="12" cy="19" r="1.75" />
-                                                        </svg>
-                                                    </button>
-                                                    <div class="shift-report-overflow-menu" hidden>
-                                                        <?php if ($canViewShiftReport): ?>
-                                                            <button type="button" class="shift-report-menu-item open-shift-modal-btn" data-open-shift-modal="<?= $id ?>" title="View shift details and transactions">View</button>
-                                                        <?php endif; ?>
-                                                        <?php if ($canEditShiftReport): ?>
-                                                            <a class="shift-report-menu-item open-shift-modal-btn" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= $editableCollectionId ?>&amp;edit=1#reportEditor" title="Edit this open shift report">Edit</a>
-                                                        <?php endif; ?>
-                                                        <?php if ($canReturnShiftReport || $canShowDeleteShiftReport): ?>
-                                                            <div class="shift-report-menu-divider" role="separator"></div>
-                                                        <?php endif; ?>
-                                                        <?php if ($canReturnShiftReport): ?>
-                                                            <button type="button" class="shift-report-menu-item shift-report-menu-return open-shift-modal-btn" data-open-shift-modal="<?= $id ?>" title="Open the report to return it with a reason">Return</button>
-                                                        <?php endif; ?>
-                                                        <?php if ($canShowDeleteShiftReport): ?>
-                                                            <form method="post" action="collections.php" class="shift-report-delete-form" data-system-confirm="Delete the <?= escapeHtml($report['shift']) ?> shift report for <?= escapeHtml(pi_date($report['business_date'])) ?>? Its unposted General Ledger drafts will also be removed. Linked collection records and audit history will be preserved.">
-                                                                <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
-                                                                <input type="hidden" name="action" value="delete_shift">
-                                                                <input type="hidden" name="report_id" value="<?= $id ?>">
-                                                                <button type="submit" class="shift-report-menu-item shift-report-menu-delete" title="Delete this Open shift report">Delete</button>
-                                                            </form>
-                                                        <?php endif; ?>
-                                                    </div>
-                                                </div>
+                                            <?php if ($canEditShiftReport): ?>
+                                                <a class="shift-report-primary" href="collections.php?report_id=<?= $id ?>&amp;collection_id=<?= $editableCollectionId ?>&amp;edit=1#reportEditor" title="Edit this shift report">Edit</a>
+                                            <?php elseif ($canQuickVerifyShift): ?>
+                                                <button type="button" class="shift-report-primary open-shift-modal-btn" data-open-shift-modal="<?= $id ?>" title="Review this submitted shift report">Verify</button>
                                             <?php endif; ?>
                                         </div>
                                     </td>
@@ -2846,6 +2769,10 @@ if ($isRevenueChartsPartial) {
                 );
                 $showCorrection = in_array((string)$report['status'], ['Returned', 'Returned for Correction'], true)
                     || ($report['status'] === 'Open' && $wasReturnedToStaff);
+                $canDeleteShiftReport = (string)$report['status'] === 'Open'
+                    && $isReportOwner
+                    && auth_user_can($pdo, 'Daily Sales / Shift Summary', 'edit')
+                    && ($canPrepareShift || !empty($shiftAccess['review']));
                 $returnRemarks = trim((string)($report['remarks'] ?? ''));
                 if ($showCorrection && preg_match('/^\[Returned by [^:]+:\s*(.*?)\]$/s', $returnRemarks, $returnRemarkMatch)) {
                     $returnRemarks = trim($returnRemarkMatch[1]);
@@ -3056,7 +2983,7 @@ if ($isRevenueChartsPartial) {
                             <!-- Verification and Action Bar (Below Transactions) -->
                             <?php if ($displayReportStatus !== 'Checked'): ?>
                             <div class="shift-footer-actions">
-                                <div class="shift-footer-controls">
+                            <div class="shift-footer-controls<?= in_array($report['status'], ['Submitted for Review', 'Submitted'], true) && !$isReportOwner && $canReturnShift ? ' shift-footer-controls-review' : '' ?>">
                                     <?php if ($canSubmitShift && empty($shiftAccess['review']) && $isReportOwner && in_array($report['status'], ['Open','Returned','Returned for Correction'], true)): ?>
                                         <form method="post" action="collections.php" data-system-confirm="Submit this shift for independent review?">
                                             <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
@@ -3084,6 +3011,15 @@ if ($isRevenueChartsPartial) {
                                             <input type="hidden" name="action" value="check_shift">
                                             <input type="hidden" name="report_id" value="<?= $id ?>">
                                             <button type="submit" class="btn btn-primary btn-sm" style="font-weight: 600; padding: 6px 14px;">Verify</button>
+                                        </form>
+                                    <?php endif; ?>
+
+                                    <?php if ($canDeleteShiftReport): ?>
+                                        <form method="post" action="collections.php" class="shift-report-delete-form" data-system-confirm="Delete the <?= escapeHtml($report['shift']) ?> shift report for <?= escapeHtml(pi_date($report['business_date'])) ?>? Its unposted General Ledger drafts will also be removed. Linked collection records and audit history will be preserved.">
+                                            <input type="hidden" name="_auth_csrf" value="<?= escapeHtml($authCsrf) ?>">
+                                            <input type="hidden" name="action" value="delete_shift">
+                                            <input type="hidden" name="report_id" value="<?= $id ?>">
+                                            <button type="submit" class="btn btn-danger btn-sm">Delete Open Shift</button>
                                         </form>
                                     <?php endif; ?>
 
@@ -3179,7 +3115,6 @@ if ($isRevenueChartsPartial) {
                     <div class="register-summary-card"><span>Cash Received</span><strong><?= formatAmount($registerSummary['cash_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Card Received</span><strong><?= formatAmount($registerSummary['card_total']) ?></strong></div>
                     <div class="register-summary-card"><span>Online Received</span><strong><?= formatAmount($registerSummary['online_total']) ?></strong></div>
-                    <div class="register-summary-card register-summary-outstanding"><span>Outstanding Balance</span><strong><?= formatAmount($registerSummary['balance_total']) ?></strong></div>
                 </div>
                     </div>
                     <?php $dailyRegisterSummaryMarkup = (string)ob_get_clean(); ?>
@@ -3209,15 +3144,13 @@ if ($isRevenueChartsPartial) {
                                 <th>Revenue Breakdown</th>
                                 <th>Shift</th>
                                 <th class="numeric">Revenue Total</th>
-                                <th class="numeric">Total Paid</th>
-                                <th class="numeric">Balance Due</th>
                                 <th>Payment Status</th>
                                 <th>Encoded By</th>
                             </tr>
                         </thead>
                         <tbody>
                             <?php if (!$registerRows): ?>
-                                <tr><td colspan="8" class="empty-state">No receipts found for the selected filters.</td></tr>
+                                <tr><td colspan="6" class="empty-state">No receipts found for the selected filters.</td></tr>
                             <?php else: ?>
                                 <?php foreach ($registerRows as $registerRow): ?>
                                     <?php
@@ -3238,8 +3171,6 @@ if ($isRevenueChartsPartial) {
                                         </td>
                                         <td><?= escapeHtml($registerRow['shift'] ?: '—') ?></td>
                                         <td class="numeric"><?= formatAmount($registerRow['revenue_total']) ?></td>
-                                        <td class="numeric"><?= formatAmount($registerRow['paid_total']) ?></td>
-                                        <td class="numeric"><?= formatAmount($registerRow['balance_due']) ?></td>
                                         <td class="register-payment-status-cell"><span class="status-pill <?= $registerStatusClass ?>"><?= escapeHtml($registerRow['payment_status']) ?></span></td>
                                         <td><?= escapeHtml($registerRow['entered_by'] ?: '—') ?></td>
                                     </tr>
@@ -3290,6 +3221,12 @@ if ($isRevenueChartsPartial) {
             </div>
 
             <div class="modal-body">
+                <?php if ($editingCollectionId !== null && $editorReturnReason !== ''): ?>
+                    <div class="shift-return-note" role="note">
+                        <strong>Return remarks:</strong>
+                        <span><?= escapeHtml($editorReturnReason) ?></span>
+                    </div>
+                <?php endif; ?>
                 <section class="receipt-info-section" aria-label="Receipt information">
                 <div class="paper-report-meta">
                     <div class="form-field">

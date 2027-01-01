@@ -63,19 +63,31 @@ $summaryFirstYear = min($summaryYears);
 $summaryLastYear = max($summaryYears);
 $summaryYearOptions = range($summaryFirstYear, $summaryLastYear);
 $shiftAccess = auth_shift_access($pdo, $authUser);
-$showMyShifts = $shiftAccess['prepare'];
+$isDesignatedItSuperAdmin = auth_is_it_super_admin($pdo, $authUser);
+$showMyShifts = $shiftAccess['prepare'] || $isDesignatedItSuperAdmin;
 $canViewExpenseDashboard = $canViewFinancial && auth_user_can($pdo, 'Expenses', 'view');
-// Personal shift summaries are queried only for roles permitted to see them.
+// Preparers use their existing report scope; the designated IT Super Admin
+// sees only summaries created by that account on this dashboard.
 $myShiftReports = [];
 
 if ($showMyShifts) {
-    $myShiftsStmt = $pdo->prepare(
-        "SELECT r.business_date, r.shift, r.status
-         FROM daily_sales_reports r
-         WHERE {$shiftAccess['scope']}
-         ORDER BY r.business_date DESC, r.id DESC LIMIT 5"
-    );
-    $myShiftsStmt->execute();
+    if ($isDesignatedItSuperAdmin && !$shiftAccess['prepare']) {
+        $myShiftsStmt = $pdo->prepare(
+            'SELECT r.business_date, r.shift, r.status
+             FROM daily_sales_reports r
+             WHERE r.created_by_user_id = ?
+             ORDER BY r.business_date DESC, r.id DESC LIMIT 5'
+        );
+        $myShiftsStmt->execute([(int)$authUser['id']]);
+    } else {
+        $myShiftsStmt = $pdo->prepare(
+            "SELECT r.business_date, r.shift, r.status
+             FROM daily_sales_reports r
+             WHERE {$shiftAccess['scope']}
+             ORDER BY r.business_date DESC, r.id DESC LIMIT 5"
+        );
+        $myShiftsStmt->execute();
+    }
     $myShiftReports = $myShiftsStmt->fetchAll(PDO::FETCH_ASSOC);
 }
 
@@ -174,11 +186,10 @@ if (!function_exists('get_dashboard_category_color')) {
             'Pool Towel' => '#059669',         // Sea Green
             'Souvenir' => '#D97706',           // Amber
             'Café' => '#9333EA',               // Violet
-            'Cafe' => '#9333EA',               // Violet
             'Entrance' => '#0284C7',           // Sky Blue
             'Transportation' => '#EA580C',     // Vivid Orange
             'Transpo' => '#EA580C',            // Vivid Orange
-            'Tour' => '#0F766E',               // Deep Teal
+            'Transpo and Tour' => '#0F766E',   // Deep Teal
             'Day Tour' => '#B45309',           // Warm Ochre
             'Cottage' => '#854D0E',            // Golden Bronze
             'Kayak' => '#0369A1',              // Ocean Blue

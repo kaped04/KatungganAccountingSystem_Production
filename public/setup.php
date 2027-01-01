@@ -98,12 +98,12 @@ if (!$adminExists && $tablesReady && $isSetupAuthorized && ($_SERVER['REQUEST_ME
             $error = 'Please enter a valid administrator full name (max 160 characters).';
         } elseif ($username === '' || !preg_match('/^[a-zA-Z0-9_.-]{3,50}$/', $username)) {
             $error = 'Username must be between 3 and 50 characters (letters, numbers, underscores, dashes, dots).';
-        } elseif (mb_strlen($password) < 8) {
-            $error = 'Password must be at least 8 characters long.';
+        } elseif (($passwordPolicyError = auth_password_policy_error($password)) !== null) {
+            $error = $passwordPolicyError;
         } elseif ($password !== $passwordConfirm) {
             $error = 'Passwords do not match. Please verify both password fields.';
-        } elseif (!preg_match('/\A[0-9]{8}\z/', $pin)) {
-            $error = 'Admin Security PIN must contain exactly 8 digits.';
+        } elseif (!auth_security_pin_is_valid($pin)) {
+            $error = 'Admin Security PIN must contain exactly 4 digits.';
         } elseif ($pin !== $pinConfirm) {
             $error = 'Security PINs do not match. Please verify both PIN fields.';
         } else {
@@ -333,9 +333,9 @@ endif;
                             </div>
 
                             <div class="form-field">
-                                <label for="password">Password (min 8 characters)</label>
+                                <label for="password">Password (min <?= AUTH_PASSWORD_MIN_LENGTH ?> characters)</label>
                                 <div class="password-field-wrapper">
-                                    <input id="password" name="password" type="password" required autocomplete="new-password" placeholder="Create a strong password">
+                                    <input id="password" name="password" type="password" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="Create a strong password">
                                     <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -352,7 +352,7 @@ endif;
                             <div class="form-field">
                                 <label for="password_confirm">Confirm Password</label>
                                 <div class="password-field-wrapper">
-                                    <input id="password_confirm" name="password_confirm" type="password" required autocomplete="new-password" placeholder="Re-enter your password">
+                                    <input id="password_confirm" name="password_confirm" type="password" required minlength="<?= AUTH_PASSWORD_MIN_LENGTH ?>" autocomplete="new-password" placeholder="Re-enter your password">
                                     <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -367,9 +367,9 @@ endif;
                             </div>
 
                             <div class="form-field">
-                                <label for="pin">Admin Security PIN (8 digits)</label>
+                                <label for="pin">Admin Security PIN (4 digits)</label>
                                 <div class="password-field-wrapper">
-                                    <input id="pin" name="pin" type="password" inputmode="numeric" required pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" placeholder="Enter an 8-digit PIN (used for security authorization)">
+                                    <input id="pin" name="pin" type="password" inputmode="numeric" required pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" placeholder="Enter a 4-digit PIN (used for security authorization)">
                                     <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -386,7 +386,7 @@ endif;
                             <div class="form-field">
                                 <label for="pin_confirm">Confirm Security PIN</label>
                                 <div class="password-field-wrapper">
-                                    <input id="pin_confirm" name="pin_confirm" type="password" inputmode="numeric" required pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" placeholder="Re-enter your 8-digit PIN">
+                                    <input id="pin_confirm" name="pin_confirm" type="password" inputmode="numeric" required pattern="[0-9]{4}" minlength="4" maxlength="4" autocomplete="off" placeholder="Re-enter your 4-digit PIN">
                                     <button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN">
                                         <svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
@@ -432,6 +432,7 @@ endif;
     </div>
 
     <script>
+        const passwordMinimumLength = <?= AUTH_PASSWORD_MIN_LENGTH ?>;
         document.addEventListener('DOMContentLoaded', function () {
             // Eye icon show/hide toggle for password and PIN fields
             document.querySelectorAll('.password-toggle-btn').forEach(function (btn) {
@@ -535,9 +536,9 @@ endif;
                     const pin = document.getElementById('pin').value;
                     const pinConf = document.getElementById('pin_confirm').value;
 
-                    if (pass.length < 8) {
+                    if (pass.length < passwordMinimumLength) {
                         e.preventDefault();
-                        showModal('Password Error', 'Password must be at least 8 characters long.', 'password', 'Change Password');
+                        showModal('Password Error', `Password must be at least ${passwordMinimumLength} characters long.`, 'password', 'Change Password');
                         return;
                     }
                     if (pass !== passConf) {
@@ -545,9 +546,9 @@ endif;
                         showModal('Password Error', 'Passwords do not match. Please verify both password fields.', 'password_confirm', 'Change Password');
                         return;
                     }
-                    if (!/^[0-9]{8}$/.test(pin)) {
+                    if (!/^[0-9]{4}$/.test(pin)) {
                         e.preventDefault();
-                        showModal('Security PIN Invalid', 'Admin Security PIN must contain exactly 8 digits.', 'pin', 'Change PIN');
+                        showModal('Security PIN Invalid', 'Admin Security PIN must contain exactly 4 digits.', 'pin', 'Change PIN');
                         return;
                     }
                     if (pin !== pinConf) {

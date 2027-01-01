@@ -293,46 +293,33 @@ $menuItems = [
 <?php if ($sidebarCanSaveAndQuit): ?>
 <!-- Save & Quit / Logout Confirmation Modal -->
 <div class="modal" id="saveQuitModal" role="dialog" aria-modal="true" aria-labelledby="saveQuitTitle" style="display:none;">
-    <div class="modal-dialog" style="max-width: 520px;">
+    <div class="modal-dialog sq-modal-dialog">
         <div class="modal-header">
             <div>
                 <h2 id="saveQuitTitle">Save &amp; Quit</h2>
-                <p>Save your records before exiting</p>
             </div>
             <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
         </div>
         <div class="modal-body" id="saveQuitBody">
             <input type="hidden" id="saveQuitCsrf" value="<?= htmlspecialchars(pi_csrf_token(), ENT_QUOTES, 'UTF-8') ?>">
             <div id="sqOptionsPanel">
-                <p style="margin:0 0 16px; font-size:13.5px; color:#475569;">
-                    Choose how you would like to exit the system:
-                </p>
-                <div style="display:flex; flex-direction:column; gap:10px;">
+                <div class="sq-choice-list">
                     <?php if ($sidebarCanSaveAndQuit): ?>
-                    <button type="button" class="btn btn-primary" id="sqBackupQuit" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
+                    <button type="button" class="sq-choice sq-choice-primary" id="sqBackupQuit">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                        <div style="text-align:left;">
-                            <strong>Backup &amp; Quit</strong>
-                            <div style="font-size:12px; opacity:.8; font-weight:400;">Create a database backup, then safely end your session.</div>
-                        </div>
+                        <span>Backup &amp; Quit</span>
                     </button>
-                    <button type="button" class="btn btn-secondary" id="sqBackupOnly" style="justify-content:flex-start; gap:10px; padding:12px 18px;">
+                    <button type="button" class="sq-choice sq-choice-secondary" id="sqBackupOnly">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        <div style="text-align:left;">
-                            <strong>Backup Only</strong>
-                            <div style="font-size:12px; opacity:.8; font-weight:400;">Create a backup without logging out.</div>
-                        </div>
+                        <span>Backup Only</span>
                     </button>
                     <?php endif; ?>
-                    <button type="button" class="btn btn-secondary" id="sqQuitNoBackup" style="justify-content:flex-start; gap:10px; padding:12px 18px; color:#dc2626;">
+                    <button type="button" class="sq-choice sq-choice-danger" id="sqQuitNoBackup">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
-                        <div style="text-align:left;">
-                            <strong>Quit Without Backup</strong>
-                            <div style="font-size:12px; opacity:.8; font-weight:400;">Exit the system without creating a backup.</div>
-                        </div>
+                        <span>Quit Without Backup</span>
                     </button>
-                    <button type="button" class="btn btn-secondary" data-close-modal style="justify-content:center; padding:10px 18px; margin-top:4px;">
-                        Cancel — Return to System
+                    <button type="button" class="sq-cancel" data-close-modal>
+                        Cancel
                     </button>
                 </div>
             </div>
@@ -350,6 +337,24 @@ $menuItems = [
 </div>
 <style>
 @keyframes sqSpin { to { transform: rotate(360deg); } }
+#saveQuitModal { background: rgba(15, 23, 42, .48); backdrop-filter: blur(5px); }
+#saveQuitModal .sq-modal-dialog { width: min(100%, 440px); max-width: 440px; overflow: hidden; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; box-shadow: 0 22px 60px rgba(15, 23, 42, .24); }
+#saveQuitModal .modal-header { align-items: center; padding: 18px 22px 14px; border-bottom: 1px solid #eef2f7; }
+#saveQuitModal .modal-header h2 { margin: 0; color: #0f172a; font-size: 19px; font-weight: 700; }
+#saveQuitModal .modal-body { padding: 18px 22px 16px; }
+#saveQuitModal .sq-choice-list { display: flex; flex-direction: column; gap: 13px; }
+#saveQuitModal .sq-choice { display: flex; width: 100%; min-height: 50px; align-items: center; justify-content: flex-start; gap: 12px; padding: 13px 16px; border: 1px solid transparent; border-radius: 11px; text-align: left; font: 600 14px/1.35 Poppins, 'Segoe UI', sans-serif; cursor: pointer; transition: background .15s ease, border-color .15s ease, transform .15s ease; }
+#saveQuitModal .sq-choice svg { flex: 0 0 18px; }
+#saveQuitModal .sq-choice:hover { transform: translateY(-1px); }
+#saveQuitModal .sq-choice-primary { border-color: #0b2545; background: #0b2545; color: #fff; }
+#saveQuitModal .sq-choice-primary:hover { background: #12365e; }
+#saveQuitModal .sq-choice-secondary { border-color: #e2e8f0; background: #f8fafc; color: #334155; }
+#saveQuitModal .sq-choice-secondary:hover { border-color: #cbd5e1; background: #f1f5f9; }
+#saveQuitModal .sq-choice-danger { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
+#saveQuitModal .sq-choice-danger:hover { background: #fee2e2; }
+#saveQuitModal .sq-cancel { align-self: center; margin-top: 1px; padding: 8px 16px; border: 0; background: transparent; color: #64748b; font: 500 13px Poppins, 'Segoe UI', sans-serif; cursor: pointer; }
+#saveQuitModal .sq-cancel:hover { color: #334155; }
+@media (max-width: 480px) { #saveQuitModal .modal-body { padding: 16px; } #saveQuitModal .modal-header { padding: 16px; } }
 .save-quit-link { background: none; border: none; cursor: pointer; width: 100%; text-align: left; }
 .save-quit-link svg { stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 </style>

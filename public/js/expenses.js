@@ -7,6 +7,7 @@ document.addEventListener('DOMContentLoaded',function(){
  document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('.modal.show').forEach(close)});
  const expenseListFilterForm=document.getElementById('expenseListFilterForm');
  const expenseListDateFilter=document.getElementById('expenseListDateFilter');
+ const expenseListSearch=document.getElementById('expenseListSearch');
  const expenseListSpecificDate=document.getElementById('date');
  const expenseListDateFrom=document.getElementById('expenseDateFrom');
  const expenseListDateTo=document.getElementById('expenseDateTo');
@@ -14,6 +15,7 @@ document.addEventListener('DOMContentLoaded',function(){
  const expenseListDateRangeFields=[expenseListDateFrom?.closest('.filter-field'),expenseListDateTo?.closest('.filter-field')].filter(Boolean);
  const expenseListDateFilterError=document.querySelector('.expense-date-filter-error');
  let expenseListRequestSequence=0;
+ let expenseListSearchTimer=0;
  async function refreshExpenseList(){
   if(!expenseListFilterForm)return;
   const requestId=++expenseListRequestSequence;
@@ -49,6 +51,15 @@ document.addEventListener('DOMContentLoaded',function(){
    if(requestId===expenseListRequestSequence&&panel)panel.removeAttribute('aria-busy');
   }
  }
+ expenseListFilterForm?.addEventListener('submit',function(event){
+  event.preventDefault();
+  window.clearTimeout(expenseListSearchTimer);
+  refreshExpenseList();
+ });
+ expenseListSearch?.addEventListener('input',function(){
+  window.clearTimeout(expenseListSearchTimer);
+  expenseListSearchTimer=window.setTimeout(refreshExpenseList,250);
+ });
  expenseListDateFilter?.addEventListener('change',function(){
   if(!expenseListFilterForm)return;
   const isSpecific=this.value==='specific';
@@ -440,11 +451,10 @@ document.addEventListener('DOMContentLoaded',function(){
  if(category)category.disabled=!classSelect?.value;
  classSelect?.addEventListener('change',()=>{category.replaceChildren(new Option('Choose a category',''));(window.expenseCategories[classSelect.value]||[]).forEach(c=>category.add(new Option(c,c)));category.disabled=!classSelect.value;checkOthersCategory();});
 
- document.addEventListener('click',event=>{
-  const button=event.target.closest('[data-view-expense]');
-  if(!button)return;
+ const openExpenseDetails = row => {
+  if(!row)return;
   let details;
-  try{details=JSON.parse(button.dataset.viewExpense||'{}');}catch(error){return;}
+  try{details=JSON.parse(row.dataset.viewExpense||'{}');}catch(error){return;}
   const detailFields={
    expenseDetailSourceType:details.source_type==='inventory_purchase'?'Inventory Purchase':details.source_type==='journal'?'General Ledger':'Expense',
    expenseDetailHighlightDate:details.expense_date,
@@ -468,13 +478,25 @@ document.addEventListener('DOMContentLoaded',function(){
   const statusField=document.getElementById('expenseDetailStatus');
   const voidSection=document.getElementById('expenseDetailVoidSection');
   const isVoided=String(details.status||'').trim().toLowerCase()==='voided';
+  const isReversal=String(details.status||'').trim().toLowerCase()==='reversal';
   if(statusField){
    statusField.textContent=details.status||'—';
-   statusField.className=`status-pill expense-details-status ${isVoided?'status-cancelled':'status-posted'}`;
+   statusField.className=`status-pill expense-details-status ${isReversal?'status-reversal':(isVoided?'status-cancelled':'status-posted')}`;
    statusField.hidden=!details.status;
   }
   if(voidSection)voidSection.hidden=!isVoided;
   open(document.getElementById('expenseDetailsModal'));
+ };
+ document.addEventListener('click',event=>{
+  const row=event.target.closest('tr.expense-record-row[data-view-expense]');
+  if(!row||event.target.closest('button,a,input,select,textarea,[data-void-expense]'))return;
+  openExpenseDetails(row);
+ });
+ document.addEventListener('keydown',event=>{
+  const row=event.target.closest('tr.expense-record-row[data-view-expense]');
+  if(!row||event.target!==row||!['Enter',' '].includes(event.key))return;
+  event.preventDefault();
+  openExpenseDetails(row);
  });
  document.addEventListener('click',event=>{
   const button=event.target.closest('[data-void-expense]');

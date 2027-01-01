@@ -191,6 +191,7 @@ CREATE TABLE `chart_of_accounts` (
   `description` varchar(255) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT 1,
   `is_system` tinyint(1) NOT NULL DEFAULT 0,
+  `visibility_scope` enum('all','it_super_admin_only') NOT NULL DEFAULT 'all',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),
@@ -762,7 +763,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 --    Chart of Accounts (41), and Accounting Category Mappings (67).
 -- 3. Owner-Approved Revenue Mappings:
 --    - 11 Approved Revenue Categories: Food, Beverage, Pool F&B, Souvenir, Room,
---      Cafe, Entrance, Transpo, Tour, Event, Others
+--      Café, Entrance, Transpo, Transpo and Tour, Event, Others
 --    - Special Mappings:
 --      * Pool Towel -> Pool F&B Revenue (AccID 13, AccCode 4040)
 --      * Corkage -> Beverage Revenue (AccID 12, AccCode 4030)
@@ -1291,6 +1292,26 @@ CROSS JOIN (
 ) AS permission_row
 WHERE role_row.`name` = 'IT Super Admin';
 
+-- The IT Super Admin receives the existing Admin dashboard's read-only data
+-- permissions without gaining its create, edit, posting, or approval actions.
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT it_role.`id`, admin_permission.`module_name`, admin_permission.`permission_name`
+FROM `app_roles` AS admin_role
+JOIN `app_role_permissions` AS admin_permission
+  ON admin_permission.`role_id` = admin_role.`id`
+JOIN `app_roles` AS it_role
+  ON it_role.`name` = 'IT Super Admin'
+WHERE admin_role.`name` = 'Admin'
+  AND admin_permission.`permission_name` = 'view'
+  AND admin_permission.`module_name` IN (
+      'Dashboard',
+      'Collections & Revenue',
+      'Expenses',
+      'Financial Reports',
+      'Inventory',
+      'Purchase & Payables'
+  );
+
 -- -----------------------------------------------------------------------------
 -- SECTION 3: CHART OF ACCOUNTS (41 Verified Production Accounts)
 -- -----------------------------------------------------------------------------
@@ -1309,10 +1330,10 @@ INSERT INTO `chart_of_accounts` (`id`, `account_code`, `account_name`, `account_
 (12, '4030', 'Room Service Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (13, '4040', 'Pool F&B Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (14, '4050', 'Souvenir Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
-(15, '4060', 'Cafe Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
+(15, '4060', 'Café Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (16, '4070', 'Entrance Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (17, '4080', 'Transportation Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
-(18, '4090', 'Tour Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
+(18, '4090', 'Transpo and Tour Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (19, '4100', 'Event Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (20, '4190', 'Other Revenue', 'Revenue', 'Revenue', 'Credit', NULL, '', 1, 1),
 (21, '5000', 'Food Supplies and Ingredients', 'Expense', 'COS', 'Debit', NULL, '', 1, 1),
@@ -1358,7 +1379,7 @@ ON DUPLICATE KEY UPDATE
 -- -----------------------------------------------------------------------------
 INSERT INTO `accounting_category_mappings` (`id`, `module_name`, `transaction_category`, `account_role`, `account_id`, `description`, `is_active`) VALUES
 (2, 'Collections', 'Beverage', 'REVENUE', 10, 'Includes corkage; retain a remark', 1),
-(7, 'Collections', 'Cafe', 'REVENUE', 15, 'Cafe revenue', 1),
+(7, 'Collections', 'Café', 'REVENUE', 15, 'Café revenue', 1),
 (8, 'Collections', 'Entrance', 'REVENUE', 16, 'Includes Pool + Lunch Package', 1),
 (11, 'Collections', 'Event', 'REVENUE', 19, 'Event revenue', 1),
 (1, 'Collections', 'Food', 'REVENUE', 9, 'Food collections', 1),
@@ -1368,7 +1389,7 @@ INSERT INTO `accounting_category_mappings` (`id`, `module_name`, `transaction_ca
 (4, 'Collections', 'Room', 'REVENUE', 11, 'Room revenue', 1),
 (5, 'Collections', 'Room Service', 'REVENUE', 12, 'Includes Pool Bar Rental', 1),
 (6, 'Collections', 'Souvenir', 'REVENUE', 14, 'Souvenir revenue', 1),
-(10, 'Collections', 'Tour', 'REVENUE', 18, 'Tour and activity revenue', 1),
+(10, 'Collections', 'Transpo and Tour', 'REVENUE', 18, 'Transportation and tour revenue', 1),
 (9, 'Collections', 'Transpo', 'REVENUE', 17, 'Transportation revenue', 1),
 (45, 'Collections Payment', 'Card', 'ASSET', 3, 'Default Card Clearing', 1),
 (41, 'Collections Payment', 'Cash', 'ASSET', 1, 'Default Cash on Hand', 1),
@@ -1421,6 +1442,20 @@ INSERT INTO `accounting_category_mappings` (`id`, `module_name`, `transaction_ca
 (59, 'Purchases Payment', 'Check', 'ASSET', 2, 'Bank Account for supplier check payments', 1),
 (60, 'Purchases Payment', 'Online', 'ASSET', 4, 'Online clearing used for paid receipt recording', 1)
 ON DUPLICATE KEY UPDATE `account_id`=VALUES(`account_id`), `description`=VALUES(`description`), `is_active`=VALUES(`is_active`);
+
+-- Keep liability accounts used by guest deposits and GRNI available to the
+-- designated IT Super Admin while excluding them from ordinary Admin/Manager views.
+UPDATE chart_of_accounts AS coa
+JOIN accounting_category_mappings AS mapping
+  ON mapping.account_id = coa.id
+ AND mapping.is_active = 1
+ AND mapping.account_role = 'LIABILITY'
+SET coa.visibility_scope = 'it_super_admin_only'
+WHERE coa.account_type = 'Liability'
+  AND (
+      (mapping.module_name = 'Collections' AND LOWER(TRIM(mapping.transaction_category)) = 'guest deposit')
+      OR (mapping.module_name = 'Purchases' AND LOWER(TRIM(mapping.transaction_category)) IN ('goods receipt grni', 'grni clearing'))
+  );
 
 -- -----------------------------------------------------------------------------
 -- SECTION 5: SECURITY SETTINGS & SYSTEM CONFIGURATION
@@ -1506,7 +1541,41 @@ INSERT IGNORE INTO `inventory_categories` (`category_name`, `expense_category`, 
 SET FOREIGN_KEY_CHECKS = 1;
 
 -- =============================================================================
+-- IT Super Admin may manage eligible user accounts through the normal User
+-- Accounts actions. Application-side protected-account checks remain active.
+INSERT IGNORE INTO `app_role_permissions` (`role_id`, `module_name`, `permission_name`)
+SELECT it_role.`id`, 'User Accounts', permission_set.`permission_name`
+FROM `app_roles` AS it_role
+CROSS JOIN (
+  SELECT 'add' AS `permission_name`
+  UNION ALL SELECT 'edit'
+  UNION ALL SELECT 'delete'
+  UNION ALL SELECT 'export'
+  UNION ALL SELECT 'manage_users'
+  UNION ALL SELECT 'reset_password'
+  UNION ALL SELECT 'deactivate'
+) AS permission_set
+WHERE it_role.`name` = 'IT Super Admin';
+
 -- END OF DOCUMENT 43 BASELINE SEED SQL
 -- =============================================================================
+
+-- Retire legacy permission assignments after all compatible seed statements
+-- have been imported. Then keep the enum aligned with active application keys.
+DELETE FROM app_role_permissions
+WHERE module_name IN ('Guest Deposits', 'Reports', 'Payroll')
+   OR permission_name IN (
+       'stock_in','receive_delivery','manage_accounts','post','adjust_stock',
+       'manage_catalog','approve_excess_delivery','reset_liza_password'
+   );
+
+ALTER TABLE app_role_permissions
+  MODIFY COLUMN permission_name ENUM(
+    'view','add','edit','delete','export','submit','check','return','stock_out',
+    'manage_users','manage_permissions','manage_mappings','reverse','record_payment',
+    'void','view_audit_log','reset_password','deactivate','save_and_quit',
+    'manage_maintenance','manage_security_pin_recovery','manage_backup_retention',
+    'manage_backup_storage','view_system_diagnostics','view_error_logs'
+  ) NOT NULL;
 
 

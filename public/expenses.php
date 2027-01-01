@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../app/database.php';
 require_once __DIR__ . '/../app/auth.php';
+require_once __DIR__ . '/../app/user_security_pins.php';
 require_once __DIR__ . '/../app/permissions.php';
 require_once __DIR__ . '/../app/purchase_inventory.php';
 require_once __DIR__ . '/../app/general_ledger.php';
@@ -29,6 +30,35 @@ foreach ($categoryQuery as $mapping) {
 foreach ($categories as $role=>$choices) {
     $categories[$role] = array_unique(array_merge($choices, ['Others']));
 }
+$onlineProviderOrder = ['GCash', 'Maya'];
+$onlineProviders = [];
+$paymentMethodColumn = $pdo->query("SHOW COLUMNS FROM expenses LIKE 'payment_method'")->fetch(PDO::FETCH_ASSOC) ?: [];
+$storedPaymentMethods = [];
+if (preg_match('/^enum\((.*)\)$/i', (string)($paymentMethodColumn['Type'] ?? ''), $enumMatch)) {
+    preg_match_all("/'([^']*)'/", $enumMatch[1], $enumValues);
+    $storedPaymentMethods = $enumValues[1] ?? [];
+}
+$nonProviderMethods = ['Cash', 'Card', 'Credit Card', 'Online', 'Check', 'Bank Transfer', 'Other'];
+$onlineProviderQuery = $pdo->query("SELECT DISTINCT m.transaction_category
+    FROM accounting_category_mappings m
+    JOIN chart_of_accounts a ON a.id=m.account_id
+    WHERE m.module_name='Expenses Payment' AND m.account_role='ASSET'
+      AND m.is_active=1 AND a.is_active=1 AND a.account_type='Asset'
+    ORDER BY m.transaction_category");
+foreach ($onlineProviderQuery->fetchAll(PDO::FETCH_COLUMN) as $provider) {
+    $provider = (string)$provider;
+    if (in_array($provider, $nonProviderMethods, true)
+        || str_starts_with($provider, 'Check Voucher -')
+        || !in_array($provider, $storedPaymentMethods, true)) {
+        continue;
+    }
+    $onlineProviders[] = $provider;
+}
+usort($onlineProviders, static function (string $left, string $right) use ($onlineProviderOrder): int {
+    $priority = array_flip($onlineProviderOrder);
+    return ($priority[$left] ?? PHP_INT_MAX) <=> ($priority[$right] ?? PHP_INT_MAX)
+        ?: strcasecmp($left, $right);
+});
 $canAdd = auth_user_can($pdo, 'Expenses', 'add');
 $canVoid = auth_user_can($pdo, 'Expenses', 'void');
 $csrf = $_SESSION['expenses_csrf'] ??= bin2hex(random_bytes(32));
@@ -241,11 +271,11 @@ try {
                 }
             }
             if ($selectedPaymentMethod === 'Online') {
-                if ($onlineProvider !== 'Maya') {
-                    throw new RuntimeException('Choose Maya as the Online payment provider.');
+                if (!in_array($onlineProvider, $onlineProviders, true)) {
+                    throw new RuntimeException('Choose an active Online payment provider.');
                 }
-                $method = 'Maya';
-                $bankName = 'Maya';
+                $method = $onlineProvider;
+                $bankName = $onlineProvider === 'Maya' ? 'Maya' : '';
             }
             $isMayaPayment = $method === 'Maya';
             if ($isMayaPayment) {
@@ -281,7 +311,7 @@ try {
             $allowedMethods = match ($voucherType) {
                 'Cash Voucher' => ['Cash'],
                 'Check Voucher' => ['Check', 'Maya'],
-                default => $selectedPaymentMethod === 'Online' ? ['Maya'] : ['Cash', 'Credit Card', 'Online'],
+                default => $selectedPaymentMethod === 'Online' ? $onlineProviders : ['Cash', 'Credit Card', 'Online'],
             };
             if (!in_array($method, $allowedMethods, true)) {
                 throw new RuntimeException('Choose a valid payment method.');
@@ -338,9 +368,8 @@ try {
             $id = filter_var($_POST['expense_id'] ?? null, FILTER_VALIDATE_INT);
             if (!$id || $reason === '') throw new RuntimeException('A valid expense and voiding reason are required.');
             $pinHash = '';
-            try { $q=$pdo->prepare("SELECT setting_value FROM app_security_settings WHERE setting_key='admin_pin_hash'"); $q->execute(); $pinHash=(string)$q->fetchColumn(); } catch (Throwable $ignored) {}
             $enteredAdminPin = (string)($_POST['admin_pin'] ?? '');
-            if ($pinHash === '' || !preg_match('/\A[0-9]{8}\z/', $enteredAdminPin) || !password_verify($enteredAdminPin, $pinHash)) throw new RuntimeException('Admin verification failed. Enter the 8-digit Admin PIN before voiding.');
+            user_security_verify_admin_pin($pdo, $authUser, $enteredAdminPin, 'Expense Void Admin PIN Verification');
             $pdo->beginTransaction();
             $postedEntry = $pdo->prepare("SELECT id FROM journal_entries WHERE source_table='expenses' AND source_id=? AND status='Posted' FOR UPDATE");
             $postedEntry->execute([(int)$id]);
@@ -491,11 +520,17 @@ try {
             SELECT * FROM (
                 SELECT COALESCE(e.id,je.id) record_id,
                     IF(e.id IS NULL OR je.reversal_of_id IS NOT NULL,'journal','expense') source_type,
-                    je.entry_date expense_date,e.voucher_date,a.report_group classification,
-                    a.account_name category,COALESCE(e.payee,je.source_module) payee,
+                    je.entry_date expense_date,COALESCE(e.created_at,je.created_at) created_at,e.voucher_date,a.report_group classification,
+                    a.account_name category,
+                    (SELECT GROUP_CONCAT(DISTINCT category_account.account_name ORDER BY category_account.account_name SEPARATOR ', ')
+                     FROM journal_entry_lines category_line
+                     JOIN chart_of_accounts category_account ON category_account.id=category_line.account_id
+                     WHERE category_line.journal_entry_id=je.id AND category_account.account_type='Expense'
+                       AND category_account.report_group IN ('COS','OPEX')) AS category_display,
+                    COALESCE(e.payee,je.source_module) payee,
                     {$journalProcessorSql} AS processed_by,
                     CONCAT_WS(' · ',je.entry_number,NULLIF(e.bank_name,''),NULLIF(e.check_number,''),
-                        COALESCE(NULLIF(l.line_description,''),NULLIF(e.description,''),IF(e.id IS NULL,je.description,e.voucher_type))) description,
+                        COALESCE(NULLIF(e.description,''),NULLIF(l.line_description,''),IF(e.id IS NULL,je.description,e.voucher_type))) description,
                     COALESCE(NULLIF(e.payment_method,''),payment.accounts,je.source_module) payment_method,
                     COALESCE(NULLIF(e.reference_number,''),NULLIF(e.payment_reference_number,''),je.entry_number) reference_number,
                     e.payment_reference_number,l.debit_amount-l.credit_amount amount,
@@ -503,6 +538,9 @@ try {
                          WHEN e.status='Voided' THEN 'Voided'
                          WHEN rev.id IS NOT NULL THEN 'Reversed'
                          ELSE 'Recorded' END status,
+                    CASE WHEN je.reversal_of_id IS NOT NULL OR rev.id IS NOT NULL THEN 'Reversal'
+                         WHEN je.status='Posted' THEN 'Posted'
+                         ELSE NULL END AS display_status,
                     e.void_reason,NULL po_number,NULL receipt_reference,l.id line_id,je.id journal_id
                 FROM journal_entries je
                 JOIN journal_entry_lines l ON l.journal_entry_id=je.id
@@ -521,10 +559,10 @@ try {
                   AND a.account_type='Expense' AND a.report_group IN ('COS','OPEX')
                   AND l.debit_amount<>l.credit_amount
                 UNION ALL
-                SELECT e.id,'expense',e.expense_date,e.voucher_date,e.classification,e.category,e.payee,
+                SELECT e.id,'expense',e.expense_date,e.created_at,e.voucher_date,e.classification,e.category,e.category,e.payee,
                     {$expenseProcessorSql} AS processed_by,
                     e.description,e.payment_method,e.reference_number,e.payment_reference_number,e.amount,
-                    IF(e.status='Recorded','Pending',e.status),e.void_reason,NULL,NULL,NULL,NULL
+                    IF(e.status='Recorded','Pending',e.status),NULL,e.void_reason,NULL,NULL,NULL,NULL
                 FROM expenses e {$processorUserJoinSql} WHERE NOT EXISTS (
                     SELECT 1 FROM journal_entries j WHERE j.source_table='expenses'
                     AND j.source_id=e.id AND j.status='Posted'
@@ -539,11 +577,12 @@ try {
                 SELECT
                     sr.id AS record_id,
                     DATE(sr.receipt_date) AS expense_date,
+                    sr.created_at,
                     po.po_number,
                     sr.receipt_reference,
                     COALESCE(
-                        NULLIF(receipt_totals.supplier_names, ''),
                         NULLIF(TRIM(sr.supplier_name), ''),
+                        NULLIF(receipt_totals.supplier_names, ''),
                         NULLIF(TRIM(po.supplier_name), ''),
                         NULL
                     ) AS payee,
@@ -556,7 +595,7 @@ try {
                             ELSE COALESCE(sr.amount_paid, 0)
                         END
                     ) AS paid_total,
-                    COALESCE(NULLIF(sr.payment_method, ''), 'Unpaid') AS payment_method,
+                    NULLIF(sr.payment_method, '') AS payment_method,
                     sr.payment_reference AS payment_reference_number
                     ,COALESCE(NULLIF(receipt_expense_totals.category_breakdown,''),NULLIF(mapped_categories.category_breakdown,''),'Expense category pending') AS category_breakdown
                 FROM stock_receipts sr
@@ -613,9 +652,11 @@ try {
                     receipt_rows.record_id,
                     'inventory_purchase' AS source_type,
                     receipt_rows.expense_date,
+                    receipt_rows.created_at,
                     NULL AS voucher_date,
                     'Inventory Purchases' AS classification,
                     receipt_rows.category_breakdown AS category,
+                    receipt_rows.category_breakdown AS category_display,
                     receipt_rows.payee,
                     receipt_rows.processed_by,
                     CONCAT('PO ', receipt_rows.po_number, ' · Receiving ', receipt_rows.receipt_reference, ' · ', receipt_rows.category_breakdown) AS description,
@@ -628,6 +669,7 @@ try {
                         WHEN receipt_rows.paid_total > 0.009 THEN 'Partially Paid'
                         ELSE 'Unpaid'
                     END AS status,
+                    'Posted' AS display_status,
                     NULL AS void_reason,
                     receipt_rows.po_number,
                     receipt_rows.receipt_reference, NULL AS line_id, NULL AS journal_id
@@ -646,7 +688,7 @@ try {
 
         $q = $pdo->prepare("
             SELECT * FROM ({$registerSql}) register_records
-            ORDER BY expense_date DESC, record_id DESC, source_type ASC, line_id ASC
+            ORDER BY expense_date DESC, created_at DESC, record_id DESC, source_type ASC, line_id ASC
             LIMIT {$expensePagination['per_page']} OFFSET {$expensePagination['offset']}
         ");
         $q->execute($registerParams);
@@ -722,26 +764,27 @@ try {
         <div class="filter-field" <?=$dateFilter !== 'range' ? 'hidden' : ''?>><label for="expenseDateTo">Date To</label>
             <input type="date" id="expenseDateTo" name="date_to" value="<?=ex_h($expenseDateToInput)?>">
         </div>
+        <div class="filter-field expense-register-search"><label for="expenseListSearch">Search expenses</label>
+            <input type="search" id="expenseListSearch" name="search" value="<?=ex_h($search)?>" placeholder="Reference, payee, category, or description">
+        </div>
         <p class="notice notice-error expense-date-filter-error" role="alert" <?=$expenseDateFilterError === '' ? 'hidden' : ''?>><?=ex_h($expenseDateFilterError)?></p>
-        <?php foreach (['classification' => $classFilter, 'category' => $categoryFilter, 'status' => $statusFilter, 'search' => $search] as $filterName => $filterValue): ?>
+        <?php foreach (['classification' => $classFilter, 'category' => $categoryFilter, 'status' => $statusFilter] as $filterName => $filterValue): ?>
             <?php if ($filterValue !== '' && $filterValue !== 'All'): ?><input type="hidden" name="<?=ex_h($filterName)?>" value="<?=ex_h($filterValue)?>"><?php endif; ?>
         <?php endforeach; ?>
         <a class="btn btn-clear-filters" href="expenses.php?date_filter=all">Clear Filters</a>
     </form>
     <div class="table-wrap">
         <table class="data-table expenses-register-table">
-            <thead><tr><th>Date</th><th>Payee / Vendor</th><th>Processed By</th><th>Description / Purpose</th><th>Payment</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
+            <thead><tr><th>Date</th><th>Reference / Expense #</th><th>Payee / Vendor</th><th>Category</th><th>Description / Particulars</th><th>Payment Method / Provider</th><th class="numeric">Amount</th><th>Status</th><th class="action-column">Actions</th></tr></thead>
             <tbody>
             <?php if (!$expenses): ?>
-                <tr><td colspan="8" class="empty-state">No records match these filters.</td></tr>
+                <tr><td colspan="9" class="empty-state">No records match these filters.</td></tr>
             <?php else: foreach ($expenses as $expense): ?>
                 <?php
                 $isInventoryPurchase = $expense['source_type'] === 'inventory_purchase';
-                $inventoryStatusClass = match ($expense['status']) {
-                    'Paid' => 'inventory-payment-status-paid',
-                    'Partially Paid' => 'inventory-payment-status-partial',
-                    default => 'inventory-payment-status-unpaid',
-                };
+                $categoryDisplay = trim((string)($expense['category_display'] ?? $expense['category'] ?? ''));
+                $displayStatus = trim((string)($expense['display_status'] ?? ''));
+                $statusClass = $displayStatus === 'Reversal' ? 'status-reversal' : 'status-posted';
                 $displayReferences = array_filter(
                     [$expense['reference_number'] ?? null, !empty($expense['payment_reference_number']) ? $expense['payment_method'] . ' ' . $expense['payment_reference_number'] : null],
                     static fn($value) => $value !== null && $value !== ''
@@ -751,13 +794,13 @@ try {
                     'expense_date' => pi_date($expense['expense_date']),
                     'voucher_date' => !empty($expense['voucher_date']) ? pi_date($expense['voucher_date']) : '—',
                     'classification' => $expense['classification'],
-                    'category' => $expense['category'],
+                    'category' => $categoryDisplay,
                     'payee' => $expense['payee'] ?: '—',
                     'description' => $expense['description'] ?: '—',
                     'payment_method' => $expense['payment_method'] ?: '—',
                     'reference' => implode(' · ', $displayReferences) ?: '—',
                     'amount' => pi_money($expense['amount']),
-                    'status' => $expense['status'],
+                    'status' => $displayStatus,
                     'void_reason' => $expense['void_reason'] ?: '—',
                     'po_number' => $expense['po_number'] ?: '—',
                     'receipt_reference' => $expense['receipt_reference'] ?: '—',
@@ -766,22 +809,22 @@ try {
                     ? 'Inventory · ' . ($expense['po_number'] ?: 'Purchase') . ' · ' . (string)$expense['category']
                     : implode(' · ', array_filter([$expense['category'], $expense['reference_number'], $expense['description']]));
                 ?>
-                <tr data-source-type="<?=ex_h($expense['source_type'])?>">
+                <tr class="expense-record-row" data-source-type="<?=ex_h($expense['source_type'])?>" data-view-expense="<?=ex_h(json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT))?>" tabindex="0" aria-label="Open expense details for <?=ex_h($expense['payee'] ?: ($expense['po_number'] ?: 'expense'))?>">
                     <td data-label="Date"><?=pi_date($expense['expense_date'])?></td>
-                    <td data-label="Payee / Vendor"><?php if ($isInventoryPurchase && str_contains((string)$expense['payee'], ' · ')): ?><small><?=ex_h($expense['payee'])?></small><?php else: ?><?=app_display_value($expense['payee'] ?? null)?><?php endif ?></td>
-                    <td data-label="Processed By"><?=app_display_value($expense['processed_by'] ?? null)?></td>
-                    <td data-label="Description / Purpose" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=ex_h($displayDescription)?></td>
-                    <td data-label="Payment"><?=ex_h($expense['payment_method'])?></td>
+                    <td data-label="Reference / Expense #" class="expense-register-reference" title="<?=ex_h($expense['reference_number'] ?? '')?>"><span><?=app_display_value($expense['reference_number'] ?? null)?></span></td>
+                    <td data-label="Payee / Vendor" class="expense-register-payee"><?php if ($isInventoryPurchase && str_contains((string)$expense['payee'], ' · ')): ?><small><?=ex_h($expense['payee'])?></small><?php else: ?><?=app_display_value($expense['payee'] ?? null)?><?php endif ?></td>
+                    <td data-label="Category" class="expense-register-category" title="<?=ex_h($categoryDisplay)?>"><span class="expense-register-category-text"><?=app_display_value($categoryDisplay ?: null)?></span></td>
+                    <td data-label="Description / Particulars" class="expense-register-description" title="<?=ex_h($displayDescription)?>"><?=app_display_value($expense['description'] ?? null)?></td>
+                    <td data-label="Payment Method / Provider"><?=app_display_value($expense['payment_method'] ?? null)?></td>
                     <td data-label="Amount" class="numeric"><?=pi_money($expense['amount'])?></td>
-                    <td data-label="Status"><span class="status-pill <?=$isInventoryPurchase ? $inventoryStatusClass : ($expense['status'] === 'Voided' ? 'status-cancelled' : 'status-posted')?>"><?=ex_h($expense['status'])?></span></td>
+                    <td data-label="Status"><?=$displayStatus !== '' ? '<span class="status-pill ' . ex_h($statusClass) . '">' . ex_h($displayStatus) . '</span>' : app_display_value(null)?></td>
                     <td data-label="Actions" class="action-column">
-                        <button type="button" class="expense-row-action" data-view-expense="<?=ex_h(json_encode($detailPayload, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT))?>" title="View Details" aria-label="View details for <?=ex_h($expense['payee'] ?: ($expense['po_number'] ?: 'expense'))?>">
-                            View
-                        </button>
                         <?php if ($expense['source_type'] === 'expense' && $canVoid && in_array($expense['status'], ['Recorded', 'Pending'], true)): ?>
                             <button type="button" class="expense-row-action expense-row-action-void" data-void-expense="<?=$expense['record_id']?>" data-expense-label="<?=ex_h(pi_date($expense['expense_date']) . ' - ' . $expense['category'] . ' - ' . pi_money($expense['amount']))?>" title="Void Expense" aria-label="Void expense for <?=ex_h($expense['payee'] ?: 'vendor')?>">
                                 Void
                             </button>
+                        <?php else: ?>
+                            <?=app_display_value(null)?>
                         <?php endif ?>
                     </td>
                 </tr>
@@ -909,7 +952,7 @@ try {
 <label>Amount (<?=htmlspecialchars(app_currency_symbol($pdo), ENT_QUOTES, 'UTF-8')?>)<input name="amount" type="number" min="0.01" max="9999999999.99" step="0.01" required></label>
 <label id="paymentMethodLabel">Payment Method<select name="payment_method" id="paymentMethod" required><option value="">Choose payment method</option><option value="Cash">Cash</option><option value="Credit Card">Card</option><option value="Online">Online</option><option value="Cash Voucher">Cash Voucher</option><option value="Check Voucher">Check Voucher</option></select></label>
 <div id="expensePaymentDetails" class="expenses-payment-details expenses-wide" style="display:none;">
-<label id="onlineProviderLabel" style="display:none;">Online Payment Provider<select name="online_provider" id="onlineProvider"><option value="">Choose provider</option><option value="Maya">Maya</option></select></label>
+<label id="onlineProviderLabel" style="display:none;">Online Payment Provider<select name="online_provider" id="onlineProvider"><option value="">Choose provider</option><?php foreach ($onlineProviders as $provider): ?><option value="<?=ex_h($provider)?>"><?=ex_h($provider)?></option><?php endforeach; ?></select></label>
 <label id="voucherDateLabel" style="display:none;"><span id="voucherDateText">Voucher Date</span><input type="date" name="voucher_date" id="voucherDate"></label>
 <label id="bankNameLabel" style="display:none;">Bank Name<select name="bank_name" id="bankName"><option value="">Choose bank</option><option value="Security Bank">Security Bank</option><option value="Maya">Maya</option></select></label>
 <label id="checkNumberLabel" style="display:none;">Check Number<input name="check_number" id="checkNumber" maxlength="80" placeholder="Enter check number"><small id="checkDuplicateValidationMessage" class="validation-note voucher-reference-message" role="status" aria-live="polite" hidden></small></label>
@@ -931,7 +974,7 @@ try {
         </div>
     </div>
 </div>
-<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" required autocomplete="current-password" placeholder="Enter 8-digit Admin PIN"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
+<?php if($canVoid): ?><div class="modal" id="voidExpenseModal" aria-hidden="true"><div class="modal-dialog"><form method="post" id="voidExpenseForm"><input type="hidden" name="_csrf" value="<?=ex_h($csrf)?>"><input type="hidden" name="action" value="void"><input type="hidden" name="expense_id" id="voidExpenseId"><div class="modal-header"><div><h2>Void Expense</h2><p id="voidExpenseLabel"></p></div><button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button></div><div class="modal-body"><label>Reason for voiding<textarea name="void_reason" required rows="3"></textarea></label><label class="expenses-pin-label">Admin PIN<div class="password-field-wrapper" style="margin-top: 4px;"><input type="password" name="admin_pin" inputmode="numeric" pattern="(?:[0-9]{4}|[0-9]{8})" minlength="4" maxlength="8" required autocomplete="current-password" placeholder="Enter 4 digits (or your complete legacy 8-digit PIN)"><button type="button" class="password-toggle-btn" aria-label="Show PIN" title="Show PIN"><svg class="eye-icon eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg><svg class="eye-icon eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11 8-11 8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg></button></div></label></div><div class="modal-footer"><button type="submit" class="btn btn-primary expenses-confirm-void">Confirm Void</button></div></form></div></div><?php endif ?>
 <div class="modal" id="expenseReportsModal" aria-hidden="true">
     <div class="modal-dialog modal-wide">
         <div class="modal-header">
