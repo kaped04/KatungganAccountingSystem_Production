@@ -404,7 +404,18 @@ body.auth-fullscreen-mode {
 }
 
 /* Password Toggle Wrapper */
+.password-field-wrapper {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+}
+
 .password-field-wrapper input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
     padding-right: 48px;
 }
 
@@ -425,6 +436,8 @@ body.auth-fullscreen-mode {
     border-radius: 8px;
     transition: color 0.15s ease, background-color 0.15s ease;
     z-index: 3;
+    flex: 0 0 auto;
+    line-height: 1;
 }
 
 .password-toggle-btn:hover {
@@ -440,6 +453,11 @@ body.auth-fullscreen-mode {
 .password-toggle-btn svg {
     width: 20px;
     height: 20px;
+    display: block;
+}
+
+.password-toggle-btn svg[hidden] {
+    display: none;
 }
 
 /* Primary Submit Button */

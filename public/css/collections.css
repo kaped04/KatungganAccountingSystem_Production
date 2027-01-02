@@ -900,6 +900,7 @@ textarea {
   width: 100%;
   padding-right: 44px !important;
   box-sizing: border-box;
+  min-width: 0;
 }
 
 .password-toggle-btn {
@@ -921,6 +922,8 @@ textarea {
     color 0.15s ease,
     background-color 0.15s ease;
   z-index: 2;
+  flex: 0 0 auto;
+  line-height: 1;
 }
 
 .password-toggle-btn:hover {
@@ -937,6 +940,10 @@ textarea {
   width: 18px;
   height: 18px;
   display: block;
+}
+
+.password-toggle-btn svg[hidden] {
+  display: none;
 }
 
 .modal-footer {

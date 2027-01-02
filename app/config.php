@@ -53,6 +53,13 @@ if ($backupDatabaseConfig === null) {
     }
 }
 
+// Local backup storage is environment-specific and must remain outside the web root.
+$backupStorageDir = isset($localConfig['backup_storage_dir']) && is_string($localConfig['backup_storage_dir'])
+    ? trim($localConfig['backup_storage_dir']) : '';
+if ($backupStorageDir === '') {
+    $backupStorageDir = trim((string)(getenv('BACKUP_STORAGE_DIR') ?: ''));
+}
+
 // Trusted reverse proxies: Default to empty list [] (never automatically trust localhost)
 $trustedProxies = [];
 if (isset($localConfig['security']['trusted_proxies']) && is_array($localConfig['security']['trusted_proxies'])) {
@@ -78,6 +85,7 @@ if (isset($localConfig['security']['force_https'])) {
 return [
     'database' => $databaseConfig,
     'backup_database' => $backupDatabaseConfig,
+    'backup_storage_dir' => $backupStorageDir,
     'security' => [
         'trusted_proxies' => $trustedProxies,
         'force_https'     => $forceHttps,

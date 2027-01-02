@@ -329,18 +329,26 @@ function user_security_provision_manager_pin(PDO $pdo, array $actor, int $target
     }
 
     $temporaryPin = (string)random_int(1000, 9999);
-    $pdo->prepare("
-        INSERT INTO app_user_security_pins
-            (user_id, pin_hash, must_change, failed_attempts, locked_until, updated_by)
-        VALUES (?, ?, 1, 0, NULL, ?)
-        ON DUPLICATE KEY UPDATE pin_hash = VALUES(pin_hash), must_change = 1,
-            failed_attempts = 0, locked_until = NULL, updated_by = VALUES(updated_by)
-    ")->execute([
-        $targetUserId,
-        password_hash($temporaryPin, PASSWORD_DEFAULT),
-        (int)$actor['id'],
-    ]);
+    $ownsTransaction = !$pdo->inTransaction();
+    if ($ownsTransaction) $pdo->beginTransaction();
+    try {
+        $pdo->prepare("
+            INSERT INTO app_user_security_pins
+                (user_id, pin_hash, must_change, failed_attempts, locked_until, updated_by)
+            VALUES (?, ?, 1, 0, NULL, ?)
+            ON DUPLICATE KEY UPDATE pin_hash = VALUES(pin_hash), must_change = 1,
+                failed_attempts = 0, locked_until = NULL, updated_by = VALUES(updated_by)
+        ")->execute([
+            $targetUserId,
+            password_hash($temporaryPin, PASSWORD_DEFAULT),
+            (int)$actor['id'],
+        ]);
 
-    user_security_pin_audit($pdo, $actor, 'Manager Security PIN Provisioned or Recovered', $targetUserId, 'Success');
-    return $temporaryPin;
+        user_security_pin_audit($pdo, $actor, 'Manager Security PIN Provisioned or Recovered', $targetUserId, 'Success');
+        if ($ownsTransaction) $pdo->commit();
+        return $temporaryPin;
+    } catch (Throwable $error) {
+        if ($ownsTransaction && $pdo->inTransaction()) $pdo->rollBack();
+        throw $error;
+    }
 }

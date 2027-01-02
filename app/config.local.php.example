@@ -46,7 +46,7 @@ return [
         'host'     => 'localhost',
         'port'     => 3306,
         'name'     => 'katunggan_accounting_production', // Must match the production database guard in app/database.php
-        'username' => 'katunggan_app', // Replace with the dedicated account name assigned by the database administrator.
+        'username' => 'REPLACE_WITH_PROVISIONED_APPLICATION_USERNAME',
         'password' => 'REPLACE_WITH_A_UNIQUE_SECRET', // Store the real secret only in this ignored local file or the server environment.
         'charset'  => 'utf8mb4',
     ],
@@ -55,10 +55,13 @@ return [
         'host'     => 'localhost',
         'port'     => 3306,
         'name'     => 'katunggan_accounting_production',
-        'username' => 'katunggan_backup',
+        'username' => 'REPLACE_WITH_PROVISIONED_BACKUP_USERNAME',
         'password' => 'REPLACE_WITH_A_DIFFERENT_UNIQUE_SECRET',
         'charset'  => 'utf8mb4',
     ],
+    // Optional absolute path outside the web root. Leave empty to use the safe environment-derived default.
+    // BACKUP_STORAGE_DIR may be used instead when configuring the server environment.
+    'backup_storage_dir' => '',
     'security' => [
         // List of trusted reverse proxy IP addresses (exact IPs or CIDRs, e.g. ['192.168.1.10', '10.0.0.0/8']).
         // Forwarded HTTPS headers (X-Forwarded-Proto, X-Forwarded-Ssl) will ONLY be honored when received

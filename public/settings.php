@@ -671,6 +671,17 @@ $roleEditGrantIsValid = static function (string $token, int $roleId) use ($authU
         && (int)($grant['role_id'] ?? 0) === $roleId
         && (int)($grant['expires'] ?? 0) > time();
 };
+$roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+$accountAssignableRoles = array_values(array_filter($roles, static function (array $role) use ($isItSuperAdmin, $isPrivilegedRoleName, $roleHasProtectedAccount, $pdo): bool {
+    if ((string)$role['name'] === 'Staff' || $roleHasProtectedAccount($pdo, (int)$role['id'])) {
+        return false;
+    }
+    if ($isItSuperAdmin) {
+        return !in_array((string)$role['name'], ['Admin', 'IT Super Admin'], true);
+    }
+    return !$isPrivilegedRoleName((string)$role['name']);
+}));
+$accountAssignableRoleIds = array_values(array_map(static fn(array $role): int => (int)$role['id'], $accountAssignableRoles));
 $mayResetAccount = static function (int $targetId) use ($pdo, $authUser, $isManager, $isAdmin, $isItSuperAdmin, $isPrivilegedRoleName): array {
     if ((!$isManager && !$isAdmin && !$isItSuperAdmin) || !auth_user_can($pdo, 'User Accounts', 'reset_password')) {
         throw new RuntimeException('You are not authorized to reset user passwords.');
@@ -750,7 +761,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         }
     }
     $requiredPermission = [
-        'recover_admin_pin' => ['Settings', 'manage_security_pin_recovery'],
+        'recover_manager_pin' => ['IT Maintenance & Recovery Center', 'manage_security_pin_recovery'],
+        'recover_admin_pin' => ['IT Maintenance & Recovery Center', 'manage_security_pin_recovery'],
         'save_permissions' => ['User Accounts', 'manage_permissions'],
         'verify_role_permissions_pin' => ['User Accounts', 'manage_permissions'],
         'rename_role' => ['User Accounts', 'manage_permissions'],
@@ -819,7 +831,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         exit('Unsupported settings action.');
     }
 
-    if (!in_array($action, ['change_own_security_pin', 'change_manager_pin', 'recover_manager_pin', 'recover_admin_pin', 'create_backup', 'restore_backup'], true)) {
+    if (!in_array($action, ['change_own_security_pin', 'change_manager_pin', 'create_backup', 'restore_backup'], true)) {
         auth_require_permission($pdo, $requiredPermission[0], $requiredPermission[1]);
     }
     if (in_array($action, ['save_user', 'toggle_status', 'reset_password', 'unlock_user', 'delete_user'], true)) {
@@ -1336,8 +1348,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             if ($roleName === 'Admin') {
                 throw new RuntimeException('Admin accounts can only be assigned through the protected IT account workflow.');
             }
-            if ($roleName === 'Staff' && $id === 0) {
-                throw new RuntimeException('The Staff role is retired and cannot be assigned to new accounts.');
+            if ($id === 0 && !in_array($roleId, $accountAssignableRoleIds, true)) {
+                throw new RuntimeException('Choose a role that is currently available for account assignment.');
             }
             if ($isManager && $isPrivilegedRoleName((string)$roleName)) {
                 throw new RuntimeException('Managers may only assign ordinary employee roles.');
@@ -1349,6 +1361,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $q->execute([$id]);
                 $existing = $q->fetch(PDO::FETCH_ASSOC);
                 if (!$existing) throw new RuntimeException('User account not found.');
+                if ((int)$existing['role_id'] !== $roleId && !in_array($roleId, $accountAssignableRoleIds, true)) {
+                    throw new RuntimeException('Choose a role that is currently available for account assignment. The saved role was not changed.');
+                }
                 if (!$isItSuperAdmin && $isPrivilegedRoleName((string)$existing['role_name'])) {
                     throw new RuntimeException('Privileged system accounts cannot be edited through ordinary User Accounts management.');
                 }
@@ -1358,11 +1373,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 if ($existing['role_name'] === 'Admin' && !$isItSuperAdmin) {
                     throw new RuntimeException('Only the designated IT Super Admin may modify a protected Admin account.');
                 }
-                if ($roleName === 'Staff' && $existing['role_name'] !== 'Staff') {
-                    throw new RuntimeException('The Staff role is retired and cannot be assigned to another account.');
-                }
                 if ($existing['role_name'] === 'Staff' && (int)$existing['role_id'] !== $roleId) {
-                    throw new RuntimeException('This legacy Staff account requires an approved reassignment before its role can change.');
+                    throw new RuntimeException('This account has a saved role that is no longer available for new assignments. Its role was not changed. Confirm the intended replacement role before reassigning it.');
                 }
                 if ($id === (int)$authUser['id'] && (int)$existing['role_id'] !== $roleId) {
                     throw new RuntimeException('You cannot change your own assigned role.');
@@ -1764,22 +1776,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $personalPinState = ($isManager || $isItSuperAdmin) ? user_security_pin_state($pdo, (int)$authUser['id']) : null;
 }
 
-$roles = $pdo->query('SELECT id,name FROM app_roles ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
-$accountAssignableRoles = array_values(array_filter($roles, static function (array $role) use ($isItSuperAdmin, $isPrivilegedRoleName, $roleHasProtectedAccount, $pdo): bool {
-    if ((string)$role['name'] === 'Staff' || $roleHasProtectedAccount($pdo, (int)$role['id'])) {
-        return false;
-    }
-    if ($isItSuperAdmin) {
-        return !in_array((string)$role['name'], ['Admin', 'IT Super Admin'], true);
-    }
-    return !$isPrivilegedRoleName((string)$role['name']);
-}));
 $managerVisibleRoles = array_values(array_filter($roles, static function (array $role) use ($isManager, $isAdmin, $isPrivilegedRoleName, $roleHasProtectedAccount, $pdo): bool {
     if ($isManager) {
         return !$isPrivilegedRoleName((string)$role['name'])
             && !$roleHasProtectedAccount($pdo, (int)$role['id']);
     }
-    if ($isAdmin && strcasecmp((string)$role['name'], 'IT Super Admin') === 0) {
+    if ($isAdmin && in_array(strtolower(trim((string)$role['name'])), ['it super admin', 'accounting'], true)) {
         return false;
     }
     return true;
@@ -2049,11 +2051,44 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         #resetPasswordPinModal .modal-body { padding: 14px 18px 16px; }
         #resetPasswordPinModal .security-pin-digit-group { margin: 8px 0 6px; }
         #resetPasswordPinModal .security-pin-digit-group .pin-digit { height: 40px; min-height: 40px; }
-        #resetPasswordPinModal .security-pin-toggle { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 30px; min-height: 30px; margin: 0 0 0 auto; padding: 5px; border: 0; background: transparent; color: #64748b; }
+        #resetPasswordPinModal .security-pin-toggle { width: 34px; height: 34px; min-height: 34px; margin: 0; padding: 7px; }
         #resetPasswordPinModal .security-pin-toggle:hover { background: #f1f5f9; color: #08306B; }
         #resetPasswordPinModal .security-pin-toggle svg { display: block; width: 18px; height: 18px; }
         #resetPasswordPinModal .security-pin-toggle svg[hidden] { display: none; }
         #resetPasswordPinModal .modal-footer { gap: 8px; padding: 12px 18px 16px; }
+        #restoreBackupModal .modal-dialog { display: flex; flex-direction: column; width: min(620px, calc(100vw - 32px)); max-width: 620px; max-height: min(88vh, 720px); padding: 0; overflow: hidden; }
+        #restoreBackupModal .modal-header { flex: 0 0 auto; padding: 16px 20px; }
+        #restoreBackupModal .modal-header h2 { margin-bottom: 4px; }
+        #restoreBackupModal .modal-header p { font-size: 13px; line-height: 1.45; }
+        #restoreBackupForm { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+        #restoreBackupForm .modal-body { display: grid; flex: 1 1 auto; gap: 12px; min-height: 0; overflow-y: auto; padding: 14px 20px; }
+        #restoreBackupForm .form-field { min-width: 0; margin: 0 !important; }
+        #restoreBackupForm .restore-warning { min-width: 0; padding: 10px 12px; border: 1px solid #fecaca; border-left: 4px solid #dc2626; border-radius: 8px; background: #fef2f2; color: #7f1d1d; }
+        #restoreBackupForm .restore-warning.automatic { border-color: #bfdbfe; border-left-color: #2563eb; background: #eff6ff; color: #1e3a8a; }
+        #restoreBackupForm .restore-warning strong { display: block; margin-bottom: 3px; font-size: 12px; }
+        #restoreBackupForm .restore-warning p { margin: 0; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+        #restoreBackupForm .restore-backup-list { display: grid; gap: 7px; max-height: min(31vh, 250px); min-width: 0; overflow-x: hidden; overflow-y: auto; padding: 2px 4px 2px 2px; }
+        #restoreBackupForm .restore-backup-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; min-width: 0; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; cursor: pointer; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+        #restoreBackupForm .restore-backup-option:hover { border-color: #94a3b8; background: #f8fafc; }
+        #restoreBackupForm .restore-backup-option.is-selected { border-color: #08306B; background: #f1f5f9; box-shadow: 0 0 0 2px rgba(8, 48, 107, .1); }
+        #restoreBackupForm .restore-backup-option input[type="radio"] { grid-column: 2; grid-row: 1; width: 17px; height: 17px; margin: 2px 0 0; accent-color: #08306B; }
+        #restoreBackupForm .restore-backup-option-content { grid-column: 1; grid-row: 1; min-width: 0; }
+        #restoreBackupForm .restore-backup-date { margin-bottom: 3px; color: #0f172a; font-size: 12px; font-weight: 700; }
+        #restoreBackupForm .restore-backup-filename { margin-bottom: 5px; color: #334155; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; word-break: break-word; }
+        #restoreBackupForm .restore-backup-meta { display: flex; flex-wrap: wrap; gap: 3px 12px; color: #64748b; font-size: 11px; line-height: 1.4; }
+        #restoreBackupForm .restore-backup-meta span { min-width: 0; overflow-wrap: anywhere; }
+        #restoreBackupForm .restore-backup-empty { padding: 12px; border: 1px dashed #cbd5e1; border-radius: 8px; color: #64748b; font-size: 12px; }
+        #restoreBackupForm .restore-password-label { display: block; margin-bottom: 5px; color: #334155; font-size: 12px; font-weight: 600; }
+        #restoreBackupForm .restore-authorize-label { display: flex; align-items: flex-start; gap: 8px; min-width: 0; color: #7f1d1d; font-size: 12px; line-height: 1.4; }
+        #restoreBackupForm .restore-authorize-label input { flex: 0 0 auto; margin: 2px 0 0; }
+        #restoreBackupForm .modal-footer { flex: 0 0 auto; gap: 8px; padding: 12px 20px 16px; }
+        @media (max-width: 520px) {
+            #restoreBackupModal .modal-dialog { width: calc(100vw - 20px); max-height: 92vh; }
+            #restoreBackupModal .modal-header { padding: 14px 16px; }
+            #restoreBackupForm .modal-body { padding: 12px 16px; }
+            #restoreBackupForm .modal-footer { flex-wrap: wrap; padding: 10px 16px 14px; }
+            #restoreBackupForm .modal-footer > button { flex: 1 1 140px; }
+        }
         @media (max-width: 480px) {
             #backupDetailsModal .backup-details-meta { grid-template-columns: minmax(0, 1fr) !important; }
         }
@@ -2173,7 +2208,13 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         :is(.pin-verification-dialog, .admin-pin-change, .security-pin-digit-group) .pin-digit:focus { outline: none; border-color: #08306B; box-shadow: 0 0 0 3px rgba(8, 48, 107, 0.15); }
         .security-pin-digit-group { display: flex; justify-content: center; gap: 8px; margin: 12px 0; }
         .security-pin-label { display: block; color: #334155; font-size: 13px; font-weight: 600; }
-        .security-pin-toggle { display: block; margin: 0 auto 10px; }
+        .security-pin-entry { position: relative; display: flex; align-items: center; width: 100%; min-width: 0; }
+        .security-pin-entry .security-pin-digit-group { box-sizing: border-box; width: 100%; min-width: 0; padding-right: 42px; }
+        .security-pin-toggle { position: absolute; top: 50%; right: 2px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; min-width: 34px; padding: 7px; margin: 0; transform: translateY(-50%); border: 0; border-radius: 7px; background: transparent; color: #64748b; cursor: pointer; line-height: 1; touch-action: manipulation; }
+        .security-pin-toggle:hover { background: #f1f5f9; color: #08306B; }
+        .security-pin-toggle:focus-visible { outline: 2px solid #08306B; outline-offset: 1px; }
+        .security-pin-toggle svg { display: block; width: 19px; height: 19px; flex: 0 0 auto; }
+        .security-pin-toggle svg[hidden] { display: none; }
         .pin-verification-dialog .pin-dialog-actions { justify-content: center; }
         .pin-dialog h2 { margin: 0 0 6px; color: #1e293b; font-size: 18px; font-weight: 700; font-family: 'Poppins', 'Segoe UI', sans-serif; }
         .pin-dialog p { color: #64748b; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
@@ -2235,7 +2276,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         #managerPinChangeModal .password-field-wrapper { position: relative; display: flex; align-items: center; width: 100%; min-width: 0; }
         #managerPinChangeModal .password-field-wrapper input { width: 100%; min-width: 0; height: 46px; box-sizing: border-box; padding: 10px 46px 10px 13px; border: 1px solid #cbd5e1; border-radius: 9px; color: #0f172a; font: inherit; font-size: 14px; }
         #managerPinChangeModal .password-field-wrapper input:focus { outline: none; border-color: #0b2545; box-shadow: 0 0 0 3px rgba(11, 37, 69, .12); }
-        #managerPinChangeModal .password-toggle-btn { position: absolute; z-index: 2; right: 8px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: #64748b; cursor: pointer; touch-action: manipulation; }
+        #managerPinChangeModal .password-toggle-btn { position: absolute; z-index: 2; top: 50%; right: 8px; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 5px; border: 0; border-radius: 6px; background: transparent; color: #64748b; cursor: pointer; touch-action: manipulation; }
         #managerPinChangeModal .password-toggle-btn:hover { background: #f1f5f9; color: #0b2545; }
         #managerPinChangeModal .password-toggle-btn svg { display: block; width: 19px; height: 19px; }
         #managerPinChangeModal .modal-footer { display: flex; justify-content: flex-end; align-items: center; gap: 12px; padding: 16px 28px 20px; border-top: 1px solid #e2e8f0; }
@@ -2757,11 +2798,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                         <p id="rolePermissionPinDescription">Enter your personal Security PIN to edit permissions for this role.</p>
                         <div class="form-field" style="margin-top: 14px;">
                             <span class="security-pin-label" id="rolePermissionPinLabel">Security PIN</span>
-                            <div class="pin-digit-row security-pin-digit-group" id="rolePermissionPinDigits" role="group" aria-labelledby="rolePermissionPinLabel">
-                                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+                            <div class="security-pin-entry">
+                                <div class="pin-digit-row security-pin-digit-group" id="rolePermissionPinDigits" role="group" aria-labelledby="rolePermissionPinLabel">
+                                    <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+                                </div>
+                                <button type="button" class="security-pin-toggle" data-pin-toggle="rolePermissionPinDigits" aria-label="Show Security PIN" title="Show Security PIN" aria-pressed="false">
+                                    <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                                    <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+                                </button>
                             </div>
                             <input type="hidden" id="rolePermissionPinInput" value="">
-                            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="rolePermissionPinDigits" aria-pressed="false">Show</button>
                             <div id="rolePermissionPinError" class="validation-note" role="alert" hidden></div>
                         </div>
                         <div class="general-settings-confirm-actions">
@@ -3164,7 +3210,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                                 <option value="<?= (int)$role['id'] ?>"><?= settings_h($role['name']) ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <span id="editLegacyStaffRole" class="settings-small" hidden>Existing Staff assignment is retained pending an approved reassignment.</span>
+                        <span id="editLegacyStaffRole" class="settings-small" hidden>This saved role is not available for new assignments. Saving other account details will preserve the current role.</span>
                         <input type="hidden" id="editLegacyStaffRoleId" value="" disabled>
                     </div>
 
@@ -3194,11 +3240,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <p id="managerRolePinDescription">Enter your personal 4-digit Security PIN to authorize this role or permission change.</p>
         <div class="form-field" style="margin-top: 14px;">
             <span class="security-pin-label" id="managerRolePinLabel">Security PIN</span>
-            <div class="pin-digit-row security-pin-digit-group" id="managerRolePinDigits" role="group" aria-labelledby="managerRolePinLabel">
-                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+            <div class="security-pin-entry">
+                <div class="pin-digit-row security-pin-digit-group" id="managerRolePinDigits" role="group" aria-labelledby="managerRolePinLabel">
+                    <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+                </div>
+                <button type="button" class="security-pin-toggle" data-pin-toggle="managerRolePinDigits" aria-label="Show Security PIN" title="Show Security PIN" aria-pressed="false">
+                    <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+                </button>
             </div>
             <input type="hidden" id="managerRolePinInput" value="">
-            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="managerRolePinDigits" aria-pressed="false">Show</button>
             <div id="managerRolePinError" class="validation-note" role="alert" hidden></div>
         </div>
         <div class="general-settings-confirm-actions">
@@ -3219,14 +3270,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <div class="modal-body">
             <input type="hidden" id="resetPinTargetId" value="">
             <span class="security-pin-label" id="resetPasswordPinLabel">Security PIN</span>
-            <div class="pin-digit-row security-pin-digit-group" id="resetPasswordPinDigits" role="group" aria-labelledby="resetPasswordPinLabel">
-                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+            <div class="security-pin-entry">
+                <div class="pin-digit-row security-pin-digit-group" id="resetPasswordPinDigits" role="group" aria-labelledby="resetPasswordPinLabel">
+                    <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?><input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="one-time-code" aria-label="Security PIN digit <?= $pinDigit ?> of 4"><?php endfor; ?>
+                </div>
+                <button type="button" class="security-pin-toggle" data-pin-toggle="resetPasswordPinDigits" aria-label="Show Security PIN" title="Show Security PIN" aria-pressed="false">
+                    <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+                </button>
             </div>
             <input type="hidden" id="resetPasswordSecurityPin" value="">
-            <button type="button" class="btn btn-secondary btn-sm security-pin-toggle" data-pin-toggle="resetPasswordPinDigits" aria-label="Show PIN" title="Show PIN" aria-pressed="false">
-                <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
-            </button>
             <div id="resetPasswordPinError" class="validation-note" role="alert" hidden></div>
         </div>
         <div class="modal-footer">
@@ -3388,10 +3441,16 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
         <?php else: ?>
             <label style="display: block; margin-bottom: 8px; font-weight: 600; font-size: 13px; color: var(--text);">
                 Enter your 4-digit Admin PIN
-                <div class="pin-digit-row" id="verificationPinDigits" role="group" aria-label="Admin PIN, exactly 4 digits">
-                    <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?>
-                        <input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" minlength="1" maxlength="1" autocomplete="one-time-code" aria-label="Admin PIN digit <?= $pinDigit ?> of 4">
-                    <?php endfor; ?>
+                        <div class="security-pin-entry">
+                            <div class="pin-digit-row security-pin-digit-group" id="verificationPinDigits" role="group" aria-label="Admin PIN, exactly 4 digits">
+                                <?php for ($pinDigit = 1; $pinDigit <= 4; $pinDigit++): ?>
+                                    <input class="pin-digit" type="password" inputmode="numeric" pattern="[0-9]" minlength="1" maxlength="1" autocomplete="one-time-code" aria-label="Admin PIN digit <?= $pinDigit ?> of 4">
+                                <?php endfor; ?>
+                            </div>
+                            <button type="button" class="security-pin-toggle" data-pin-toggle="verificationPinDigits" aria-label="Show Security PIN" title="Show Security PIN" aria-pressed="false">
+                                <svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                                <svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+                            </button>
                 </div>
                 <input id="verification-pin" type="hidden" value="">
             </label>
@@ -3479,7 +3538,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 <?php if ($canAccessBackups): ?>
 <!-- Modal: Restore Database Backup -->
 <div class="modal" id="restoreBackupModal" role="dialog" aria-modal="true" aria-labelledby="restoreBackupTitle">
-    <div class="modal-dialog" style="max-width: 580px;">
+    <div class="modal-dialog">
         <div class="modal-header">
             <div>
                 <h2 id="restoreBackupTitle" style="color: #dc2626;">Restore Database Backup</h2>
@@ -3493,30 +3552,40 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             <input type="hidden" name="action" value="restore_backup">
 
             <div class="modal-body">
-                <div class="settings-notice settings-error" style="border-left: 4px solid #dc2626; padding: 14px 18px; margin-bottom: 16px; line-height: 1.5;">
-                    <strong style="display: block; font-size: 14px; margin-bottom: 4px;">CRITICAL SYSTEM WARNING:</strong>
-                    Restoring a database backup replaces existing accounting, inventory, and sales records with the contents of the selected archive.
-                    <br><br>
-                    <strong>Automatic Protection:</strong> A pre-restore safety snapshot of the live database will be created automatically before restoration begins.
+                <div class="restore-warning">
+                    <strong>Critical System Warning</strong>
+                    <p>Restoring a database backup replaces the current database contents with the contents of the selected backup. Changes made after that backup may be lost.</p>
+                </div>
+                <div class="restore-warning automatic">
+                    <strong>Automatic Protection</strong>
+                    <p>A pre-restore safety snapshot of the current database will be created automatically before restoration begins.</p>
                 </div>
 
-                <div class="form-field full-width" id="existingBackupSelectWrap" style="margin-bottom: 14px;">
-                    <label for="existingBackupSelect">Production Backups Created After IT Protection</label>
-                    <select name="existing_backup_id" id="existingBackupSelect" required style="width: 100%; min-height: 38px;">
+                <div class="form-field full-width" id="existingBackupSelectWrap">
+                    <span class="restore-password-label">Select a verified production backup</span>
+                    <div class="restore-backup-list" id="restoreBackupList" role="radiogroup" aria-label="Available verified backups">
                         <?php if (empty($availableSuccessfulBackups)): ?>
-                            <option value="">No verified backups found on server</option>
+                            <div class="restore-backup-empty" role="status">No verified backups found on the server.</div>
                         <?php else: ?>
                             <?php foreach ($availableSuccessfulBackups as $ab): ?>
-                                <option value="<?= (int)$ab['id'] ?>">
-                                    <?= pi_datetime($ab['created_at']) ?> &mdash; <?= settings_h($ab['file_name']) ?> [<?= settings_h($ab['database_name']) ?>] (<?= backup_format_size((int)$ab['file_size']) ?>)
-                                </option>
+                                <label class="restore-backup-option">
+                                    <span class="restore-backup-option-content">
+                                        <span class="restore-backup-date"><?= settings_h(pi_datetime($ab['created_at'])) ?></span>
+                                        <span class="restore-backup-filename"><?= settings_h($ab['file_name']) ?></span>
+                                        <span class="restore-backup-meta">
+                                            <span>Database: <?= settings_h($ab['database_name']) ?></span>
+                                            <span>Size: <?= settings_h(backup_format_size((int)$ab['file_size'])) ?></span>
+                                        </span>
+                                    </span>
+                                    <input type="radio" name="existing_backup_id" value="<?= (int)$ab['id'] ?>" required aria-label="Select backup <?= settings_h($ab['file_name']) ?>">
+                                </label>
                             <?php endforeach; ?>
                         <?php endif; ?>
-                    </select>
+                    </div>
                 </div>
 
-                <div class="form-field full-width" style="margin-bottom: 14px;">
-                    <label for="adminRestorePassword">Confirm Your Current Login Password <span style="color: var(--danger);">*</span></label>
+                <div class="form-field full-width">
+                    <label class="restore-password-label" for="adminRestorePassword">Confirm Your Current Login Password <span style="color: var(--danger);">*</span></label>
                     <div class="password-field-wrapper">
                         <input type="password" name="admin_password" id="adminRestorePassword" required autocomplete="current-password" placeholder="Enter your current login password">
                         <button type="button" class="password-toggle-btn" aria-label="Show password" title="Show password">
@@ -3527,18 +3596,24 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
                 </div>
 
                 <?php if ($isManager): ?>
-                    <div class="form-field full-width" style="margin-bottom: 14px;">
-                        <label for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
-                        <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
+                    <div class="form-field full-width">
+                        <label class="restore-password-label" for="managerRestorePin">Your Security PIN <span style="color: var(--danger);">*</span></label>
+                        <div class="password-field-wrapper">
+                            <input type="password" name="security_pin" id="managerRestorePin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="current-password" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
+                            <button type="button" class="password-toggle-btn" aria-label="Show Security PIN" title="Show Security PIN" <?= $managerPinState === null || !empty($managerPinState['must_change']) ? 'disabled' : '' ?>>
+                                <svg class="eye-show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                                <svg class="eye-hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>
+                            </button>
+                        </div>
                         <?php if ($managerPinState === null || !empty($managerPinState['must_change'])): ?>
                             <small class="settings-notice settings-error validation-note">Set your provisioned one-time PIN to a personal PIN before restoring backups.</small>
                         <?php endif; ?>
                     </div>
                 <?php endif; ?>
 
-                <div class="form-field full-width" style="margin-bottom: 8px;">
-                    <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; color: #dc2626; font-size: 13px; font-weight: 500;">
-                        <input type="checkbox" name="confirm_restore" value="1" required id="confirmRestoreCheck" style="margin-top: 2px;">
+                <div class="form-field full-width">
+                    <label class="restore-authorize-label">
+                        <input type="checkbox" name="confirm_restore" value="1" required id="confirmRestoreCheck">
                         <span>I understand that this action replaces current database records and authorize live restoration.</span>
                     </label>
                 </div>
@@ -3546,7 +3621,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-close-modal>Cancel</button>
-                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;" <?= $isManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'disabled' : '' ?>>
+                <button type="submit" class="btn btn-danger" id="confirmRestoreSubmitBtn" style="background: #dc2626; border-color: #b91c1c;" disabled <?= $isManager && ($managerPinState === null || !empty($managerPinState['must_change'])) ? 'data-pin-blocked="true"' : '' ?>>
                     ⚠️ Confirm &amp; Restore Live Database
                 </button>
             </div>
@@ -3609,6 +3684,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     const resetAdminPinEntry = () => {
         pinDigitInputs.forEach((input) => { input.value = ''; });
         if (pinInput) pinInput.value = '';
+        resetAdminPromptPinVisibility();
     };
     const focusAdminPinEntry = () => {
         const nextInput = pinDigitInputs.find((input) => !input.value) || pinDigitInputs[0];
@@ -3654,51 +3730,47 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             });
         });
     }
+    function bindPinVisibility(toggle, inputs) {
+        if (!toggle || !inputs.length) return () => {};
+        const showEye = toggle.querySelector('[data-pin-eye="show"]');
+        const hideEye = toggle.querySelector('[data-pin-eye="hide"]');
+        const setVisible = visible => {
+            inputs.forEach(input => { input.type = visible ? 'text' : 'password'; });
+            if (showEye) showEye.hidden = visible;
+            if (hideEye) hideEye.hidden = !visible;
+            const label = visible ? 'Hide Security PIN' : 'Show Security PIN';
+            toggle.setAttribute('aria-label', label);
+            toggle.setAttribute('title', label);
+            toggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
+        };
+        toggle.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            setVisible(inputs[0]?.type === 'password');
+        });
+        setVisible(false);
+        return () => setVisible(false);
+    }
     function createSecurityPinWidget(rowId, hiddenId, confirmButtonId) {
         const row = document.getElementById(rowId);
         const hidden = document.getElementById(hiddenId);
         const inputs = Array.from(row?.querySelectorAll('.pin-digit') || []);
         const confirmButton = document.getElementById(confirmButtonId);
         const toggle = document.querySelector(`[data-pin-toggle="${rowId}"]`);
-        const showEye = toggle?.querySelector('[data-pin-eye="show"]');
-        const hideEye = toggle?.querySelector('[data-pin-eye="hide"]');
+        const resetVisibility = bindPinVisibility(toggle, inputs);
         const sync = () => {
             const pin = inputs.map(input => input.value).join('');
             if (hidden) hidden.value = pin;
             if (confirmButton) confirmButton.disabled = !/^[0-9]{4}$/.test(pin);
         };
         bindDigits(inputs, sync, () => confirmButton?.click());
-        toggle?.addEventListener('click', () => {
-            const reveal = inputs[0]?.type === 'password';
-            inputs.forEach(input => { input.type = reveal ? 'text' : 'password'; });
-            const label = reveal ? 'Hide' : 'Show';
-            if (showEye && hideEye) {
-                showEye.hidden = reveal;
-                hideEye.hidden = !reveal;
-            } else {
-                toggle.textContent = label;
-            }
-            toggle.setAttribute('aria-label', `${label} PIN`);
-            toggle.setAttribute('title', `${label} PIN`);
-            toggle.setAttribute('aria-pressed', reveal ? 'true' : 'false');
-        });
         sync();
         return {
             get value() { return hidden?.value || ''; },
             clear() {
                 inputs.forEach(input => { input.value = ''; input.type = 'password'; });
                 if (hidden) hidden.value = '';
-                if (toggle) {
-                    if (showEye && hideEye) {
-                        showEye.hidden = false;
-                        hideEye.hidden = true;
-                    } else {
-                        toggle.textContent = 'Show';
-                    }
-                    toggle.setAttribute('aria-label', 'Show PIN');
-                    toggle.setAttribute('title', 'Show PIN');
-                    toggle.setAttribute('aria-pressed', 'false');
-                }
+                resetVisibility();
                 sync();
             },
             focus() { (inputs.find(input => !input.value) || inputs[0])?.focus(); }
@@ -3706,6 +3778,8 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     }
     window.KCRPinWidgetFactory = createSecurityPinWidget;
     bindDigits(pinDigitInputs, syncAdminPinEntry, () => document.getElementById('pin-verify')?.click());
+    const adminPromptPinToggle = document.querySelector('[data-pin-toggle="verificationPinDigits"]');
+    const resetAdminPromptPinVisibility = bindPinVisibility(adminPromptPinToggle, pinDigitInputs);
 
     // Preserve the existing field names while presenting each Security PIN as four digits.
     document.querySelectorAll('.admin-pin-change input[type=password]').forEach(field => {
@@ -3729,7 +3803,19 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             row.append(box);
             return box;
         });
+        const pinEntry = document.createElement('div');
+        pinEntry.className = 'security-pin-entry';
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'security-pin-toggle';
+        toggle.setAttribute('aria-label', 'Show Security PIN');
+        toggle.setAttribute('title', 'Show Security PIN');
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.innerHTML = '<svg data-pin-eye="show" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><svg data-pin-eye="hide" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a15.8 15.8 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4-.8"/></svg>';
         field.replaceWith(row);
+        row.replaceWith(pinEntry);
+        pinEntry.append(row, toggle);
+        bindPinVisibility(toggle, boxes);
         bindDigits(boxes, () => {
             if (field.minLength === field.maxLength) return;
             const last = boxes.map(box => box.value !== '').lastIndexOf(true);
@@ -3870,6 +3956,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             const legacyRoleId = document.getElementById('editLegacyStaffRoleId');
             const isLegacyStaff = btn.dataset.roleName === 'Staff';
             roleSelect.disabled = isLegacyStaff;
+            roleSelect.hidden = isLegacyStaff;
             roleSelect.dataset.initialRoleId = btn.dataset.roleId || '';
             if (isLegacyStaff) {
                 roleSelect.removeAttribute('name');
@@ -4314,7 +4401,7 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
             input.setAttribute('type', isPass ? 'text' : 'password');
 
             const isPin = (input.id && input.id.includes('pin')) || (input.name && input.name.includes('pin'));
-            const term = isPin ? 'PIN' : 'password';
+            const term = isPin ? 'Security PIN' : 'password';
             const label = isPass ? `Hide ${term}` : `Show ${term}`;
             btn.setAttribute('aria-label', label);
             btn.setAttribute('title', label);
@@ -4356,6 +4443,22 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
     }
 
     // Backup Modals Handlers
+    document.querySelectorAll('form').forEach((form) => {
+        if (form.querySelector('input[name="action"][value="create_backup"]')) {
+            form.addEventListener('submit', () => {
+                if (form.dataset.backupSubmitting === 'true') return;
+                form.dataset.backupSubmitting = 'true';
+                const submit = form.querySelector('button[type="submit"]');
+                if (submit) {
+                    submit.disabled = true;
+                    submit.setAttribute('aria-busy', 'true');
+                    submit.textContent = form.querySelector('input[name="download_now"]')
+                        ? 'Preparing download…' : 'Creating backup…';
+                }
+            });
+        }
+    });
+
     const openConfigureBackupBtn = document.getElementById('openConfigureBackupBtn');
     const configureBackupModal = document.getElementById('configureBackupModal');
     if (openConfigureBackupBtn && configureBackupModal) {
@@ -4374,12 +4477,46 @@ if (isset($_GET['tab']) && in_array($_GET['tab'], ['general', 'profile', 'securi
 
     const restoreBackupForm = document.getElementById('restoreBackupForm');
     if (restoreBackupForm) {
+        const restoreSubmitButton = document.getElementById('confirmRestoreSubmitBtn');
+        const restoreConfirmCheckbox = document.getElementById('confirmRestoreCheck');
+        const restorePasswordInput = document.getElementById('adminRestorePassword');
+        const restorePinInput = document.getElementById('managerRestorePin');
+        const restoreBackupRadios = Array.from(restoreBackupForm.querySelectorAll('input[name="existing_backup_id"]'));
+
+        const syncRestoreBackupState = () => {
+            const selectedBackup = restoreBackupRadios.some((radio) => radio.checked && radio.value !== '');
+            const authorized = Boolean(restoreConfirmCheckbox?.checked);
+            const hasPassword = Boolean(restorePasswordInput?.value.trim());
+            const pinReady = !restorePinInput || (!restorePinInput.disabled && /^\d{4}$/.test(restorePinInput.value));
+            const pinBlocked = restoreSubmitButton?.dataset.pinBlocked === 'true';
+
+            restoreBackupRadios.forEach((radio) => {
+                radio.closest('.restore-backup-option')?.classList.toggle('is-selected', radio.checked);
+            });
+
+            if (restoreSubmitButton && restoreBackupForm.dataset.submitting !== 'true') {
+                restoreSubmitButton.disabled = pinBlocked || !selectedBackup || !authorized || !hasPassword || !pinReady;
+            }
+        };
+
+        restoreBackupForm.addEventListener('input', syncRestoreBackupState);
+        restoreBackupForm.addEventListener('change', syncRestoreBackupState);
+        syncRestoreBackupState();
+
         restoreBackupForm.addEventListener('submit', function (e) {
             if (restoreBackupForm.dataset.systemConfirmApproved === 'true') {
                 delete restoreBackupForm.dataset.systemConfirmApproved;
+                restoreBackupForm.dataset.submitting = 'true';
+                if (restoreSubmitButton) {
+                    restoreSubmitButton.disabled = true;
+                    restoreSubmitButton.setAttribute('aria-busy', 'true');
+                    restoreSubmitButton.textContent = 'Restoring database…';
+                }
                 return;
             }
             e.preventDefault();
+            syncRestoreBackupState();
+            if (!restoreBackupForm.reportValidity() || restoreSubmitButton?.disabled) return;
             window.KatungganMessage.confirm('CONFIRM DATABASE RESTORATION:\n\nAre you sure you want to restore the database?\n\nThis will replace all current accounting records, inventory transactions, and sales data with the contents of the selected backup archive.\n\nA safety pre-restore backup snapshot will be created automatically before proceeding.').then((confirmed) => {
                 if (!confirmed) return;
                 restoreBackupForm.dataset.systemConfirmApproved = 'true';

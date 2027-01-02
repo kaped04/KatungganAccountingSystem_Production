@@ -505,7 +505,7 @@ document.addEventListener('DOMContentLoaded',function(){
   document.getElementById('voidExpenseLabel').textContent=button.dataset.expenseLabel;
   open(document.getElementById('voidExpenseModal'));
  });
- document.querySelectorAll('.password-toggle-btn').forEach(btn=>{btn.addEventListener('click',function(){const wrap=this.closest('.password-field-wrapper');if(!wrap)return;const inp=wrap.querySelector('input');if(!inp)return;const isPass=inp.type==='password';inp.type=isPass?'text':'password';const show=this.querySelector('.eye-show'),hide=this.querySelector('.eye-hide');if(show&&hide){show.style.display=isPass?'none':'block';hide.style.display=isPass?'block':'none';}});});
+ document.querySelectorAll('.password-toggle-btn').forEach(btn=>{btn.addEventListener('click',function(event){event.preventDefault();const wrap=this.closest('.password-field-wrapper');if(!wrap)return;const inp=wrap.querySelector('input');if(!inp)return;const isPass=inp.type==='password';inp.type=isPass?'text':'password';const label=isPass?'Hide Security PIN':'Show Security PIN';this.setAttribute('aria-label',label);this.setAttribute('title',label);const show=this.querySelector('.eye-show'),hide=this.querySelector('.eye-hide');if(show&&hide){show.style.display=isPass?'none':'block';hide.style.display=isPass?'block':'none';}});});
  ['recordExpenseForm','voidExpenseForm'].forEach(id=>document.getElementById(id)?.addEventListener('submit',function(e){if(e.defaultPrevented)return;const btn=this.querySelector('button[type=submit]');if(btn){btn.disabled=true;btn.textContent='Saving…'}}));
 
  // -------------------------------------------------------------

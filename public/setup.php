@@ -446,7 +446,7 @@ endif;
                     input.setAttribute('type', isPassword ? 'text' : 'password');
 
                     const isPin = (input.id && input.id.includes('pin')) || (input.name && input.name.includes('pin'));
-                    const term = isPin ? 'PIN' : 'password';
+                    const term = isPin ? 'Security PIN' : 'password';
                     const label = isPassword ? ('Hide ' + term) : ('Show ' + term);
                     this.setAttribute('aria-label', label);
                     this.setAttribute('title', label);

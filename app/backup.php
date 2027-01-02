@@ -22,10 +22,8 @@ require_once __DIR__ . '/purchase_inventory.php';
  * Get or create the secure backup storage directory.
  * Includes .htaccess and index.html protection against direct web access.
  *
- * Location logic:
- * - Windows / Local XAMPP: C:\KatungganSecureBackups (outside htdocs)
- * - Linux / Hostinger: ../katunggan_secure_backups (outside public_html)
- * - Safe fallback: storage/backups within project
+ * An explicit path can be provided in app/config.local.php or BACKUP_STORAGE_DIR.
+ * Without one, storage is derived from the project and document-root locations.
  */
 function backup_get_storage_dir(): string
 {
@@ -35,29 +33,29 @@ function backup_get_storage_dir(): string
     }
 
     $candidates = [];
+    $config = $GLOBALS['config'] ?? [];
+    $configuredDir = is_array($config) ? trim((string)($config['backup_storage_dir'] ?? '')) : '';
 
-    // Optional environment or config constant override
+    // Backward-compatible constant override, followed by centralized local/environment configuration.
     if (defined('BACKUP_STORAGE_DIR') && is_string(BACKUP_STORAGE_DIR) && BACKUP_STORAGE_DIR !== '') {
         $candidates[] = BACKUP_STORAGE_DIR;
+    } elseif ($configuredDir !== '') {
+        $candidates[] = $configuredDir;
     }
 
-    if (PHP_OS_FAMILY === 'Windows') {
-        // Preferred local Windows XAMPP storage outside htdocs web root
-        $candidates[] = 'C:\\KatungganSecureBackups';
-    } else {
-        // Preferred Linux / Hostinger storage outside public_html web root
-        $projectRoot = dirname(__DIR__);
-        $parentDir = dirname($projectRoot);
-        if (basename($projectRoot) === 'public_html' || str_contains($projectRoot, 'public_html')) {
-            $candidates[] = $parentDir . DIRECTORY_SEPARATOR . 'katunggan_secure_backups';
+    // Derive defaults from this installation instead of embedding a machine-specific path.
+    if (empty($candidates)) {
+        $projectRootPath = realpath(dirname(__DIR__)) ?: dirname(__DIR__);
+        $candidates[] = dirname($projectRootPath) . DIRECTORY_SEPARATOR . 'katunggan_secure_backups';
+        if (isset($_SERVER['DOCUMENT_ROOT']) && trim((string)$_SERVER['DOCUMENT_ROOT']) !== '') {
+            $candidates[] = dirname((string)$_SERVER['DOCUMENT_ROOT']) . DIRECTORY_SEPARATOR . 'katunggan_secure_backups';
         }
-        $candidates[] = dirname($parentDir) . DIRECTORY_SEPARATOR . 'katunggan_secure_backups';
     }
 
     $documentRoot = isset($_SERVER['DOCUMENT_ROOT']) ? realpath((string)$_SERVER['DOCUMENT_ROOT']) : false;
     $projectRoot = realpath(dirname(__DIR__));
 
-    foreach ($candidates as $dir) {
+    foreach (array_values(array_unique($candidates)) as $dir) {
         $candidatePath = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $dir);
         $resolvedCandidate = realpath($candidatePath);
         $normalizedCandidate = strtolower(rtrim($resolvedCandidate !== false ? $resolvedCandidate : $candidatePath, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR);
@@ -76,14 +74,17 @@ function backup_get_storage_dir(): string
         if (!is_dir($dir)) {
             @mkdir($dir, 0750, true);
         }
-        if (is_dir($dir) && is_writable($dir)) {
+        $freeSpace = is_dir($dir) ? @disk_free_space($dir) : false;
+        if (is_dir($dir) && is_writable($dir) && $freeSpace !== false && $freeSpace > 0) {
             $resolvedDir = $dir;
             break;
         }
     }
 
     if ($resolvedDir === null) {
-        throw new RuntimeException('No writable backup directory outside the web root is available. Configure BACKUP_STORAGE_DIR to an external path.');
+        throw new RuntimeException($configuredDir !== '' || defined('BACKUP_STORAGE_DIR')
+            ? 'The configured backup directory is unavailable, inside the web root, or not writable. Check its path, permissions, and free space.'
+            : 'No writable backup directory outside the web root is available. Configure backup_storage_dir in app/config.local.php or BACKUP_STORAGE_DIR in the server environment.');
     }
 
     // Ensure .htaccess protection exists
@@ -155,14 +156,6 @@ function backup_find_file(string $recordedPath, string $fileName): ?string
     $inLegacy = $legacyDir . DIRECTORY_SEPARATOR . $safeName;
     if (is_file($inLegacy)) {
         return $inLegacy;
-    }
-
-    // 4. Check Windows default external directory if running on Windows
-    if (PHP_OS_FAMILY === 'Windows') {
-        $inWin = 'C:\\KatungganSecureBackups\\' . $safeName;
-        if (is_file($inWin)) {
-            return $inWin;
-        }
     }
 
     return null;
@@ -249,15 +242,22 @@ function backup_update_settings(PDO $pdo, array $newSettings, string $actor, ?in
     ], $actor);
 }
 
-/** Open the separately provisioned account used only for database backup and restore. */
-function backup_privileged_connection(): PDO
+/** Open the separately provisioned account; an application PDO may be used for export only. */
+function backup_privileged_connection(?PDO $exportFallback = null): PDO
 {
-    static $connection = null;
-    if ($connection instanceof PDO) return $connection;
-
     $config = $GLOBALS['config'] ?? [];
     $database = is_array($config) && isset($config['backup_database']) && is_array($config['backup_database'])
         ? $config['backup_database'] : null;
+    if ($database === null && $exportFallback instanceof PDO) {
+        if ((string)$exportFallback->query('SELECT DATABASE()')->fetchColumn() !== 'katunggan_accounting_production') {
+            throw new RuntimeException('Database exports are restricted to katunggan_accounting_production.');
+        }
+        return $exportFallback;
+    }
+
+    static $connection = null;
+    if ($connection instanceof PDO) return $connection;
+
     $username = trim((string)($database['username'] ?? ''));
     $password = (string)($database['password'] ?? '');
     $name = (string)($database['name'] ?? '');
@@ -291,6 +291,19 @@ function backup_privileged_connection(): PDO
  * Generate a complete, verified SQL backup of the active accounting database.
  * Uses cursor-based streaming to minimize memory usage and prevent timeouts.
  */
+function backup_write_all($fileHandle, string $contents): void
+{
+    $offset = 0;
+    $length = strlen($contents);
+    while ($offset < $length) {
+        $written = @fwrite($fileHandle, substr($contents, $offset));
+        if ($written === false || $written === 0) {
+            throw new RuntimeException('The backup file could not be written completely. Check backup-directory permissions and available disk space.');
+        }
+        $offset += $written;
+    }
+}
+
 function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor = 'Admin', ?int $userId = null): array
 {
     // Avoid execution timeout during export
@@ -298,7 +311,9 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
         @set_time_limit(300);
     }
 
-    $backupPdo = backup_privileged_connection();
+    // The configured application connection can export data using its existing SELECT access.
+    // It is never used as the restore executor, which still requires the dedicated account.
+    $backupPdo = backup_privileged_connection($pdo);
     $storageDir = backup_get_storage_dir();
     $timestamp = date('Y-m-d_His');
     $dbName = (string)$backupPdo->query('SELECT DATABASE()')->fetchColumn();
@@ -306,18 +321,25 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
         throw new RuntimeException('Backups are restricted to katunggan_accounting_production.');
     }
 
+    $databaseSlug = preg_replace('/[^A-Za-z0-9_-]+/', '_', $dbName) ?: 'database';
     $prefixMap = [
-        'Manual'      => 'katunggan_accounting_production_backup_',
-        'Automatic'   => 'katunggan_accounting_production_auto_',
-        'Pre-Restore' => 'katunggan_accounting_production_pre_restore_',
+        'Manual'      => $databaseSlug . '_backup_',
+        'Automatic'   => $databaseSlug . '_auto_',
+        'Pre-Restore' => $databaseSlug . '_pre_restore_',
     ];
-    $prefix = $prefixMap[$type] ?? 'katunggan_accounting_production_backup_';
+    $prefix = $prefixMap[$type] ?? ($databaseSlug . '_backup_');
     $fileName = sprintf('%s%s.sql', $prefix, $timestamp);
     $filePath = $storageDir . DIRECTORY_SEPARATOR . $fileName;
 
-    $fileHandle = fopen($filePath, 'wb');
+    // Use exclusive creation and a random suffix on collision so existing archives are never overwritten.
+    $fileHandle = @fopen($filePath, 'xb');
     if (!$fileHandle) {
-        throw new RuntimeException('Unable to open target backup file for writing: ' . $filePath);
+        $fileName = sprintf('%s%s_%s.sql', $prefix, $timestamp, bin2hex(random_bytes(4)));
+        $filePath = $storageDir . DIRECTORY_SEPARATOR . $fileName;
+        $fileHandle = @fopen($filePath, 'xb');
+    }
+    if (!$fileHandle) {
+        throw new RuntimeException('Unable to create a new backup file in the configured backup directory. Check its permissions and available disk space.');
     }
 
     $tablesCount = 0;
@@ -340,7 +362,7 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
             . "SET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\n"
             . "SET time_zone = \"+08:00\";\n"
             . "SET NAMES utf8mb4;\n\n";
-        fwrite($fileHandle, $header);
+        backup_write_all($fileHandle, $header);
 
         // Fetch all base tables in the active accounting database
         $tablesStmt = $backupPdo->query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
@@ -361,14 +383,14 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
                 . "-- ---------------------------------------------------------------------\n"
                 . "DROP TABLE IF EXISTS `{$table}`;\n"
                 . $createTableSql . ";\n\n";
-            fwrite($fileHandle, $tableSection);
+            backup_write_all($fileHandle, $tableSection);
 
             // 2. Table records (chunked streaming to conserve memory)
             $countStmt = $backupPdo->query("SELECT COUNT(*) FROM `{$table}`");
             $tableRecordCount = (int)$countStmt->fetchColumn();
 
             if ($tableRecordCount > 0) {
-                fwrite($fileHandle, "-- Dumping data for table `{$table}` ({$tableRecordCount} records)\n");
+                backup_write_all($fileHandle, "-- Dumping data for table `{$table}` ({$tableRecordCount} records)\n");
 
                 $selectStmt = $backupPdo->query("SELECT * FROM `{$table}`");
                 $buffer = [];
@@ -405,17 +427,17 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
                     // Flush batch every 50 records
                     if (count($buffer) >= 50) {
                         $insertSql = "INSERT INTO `{$table}` ({$columnListStr}) VALUES\n" . implode(",\n", $buffer) . ";\n";
-                        fwrite($fileHandle, $insertSql);
+                        backup_write_all($fileHandle, $insertSql);
                         $buffer = [];
                     }
                 }
 
                 if (!empty($buffer)) {
                     $insertSql = "INSERT INTO `{$table}` ({$columnListStr}) VALUES\n" . implode(",\n", $buffer) . ";\n";
-                    fwrite($fileHandle, $insertSql);
+                    backup_write_all($fileHandle, $insertSql);
                     $buffer = [];
                 }
-                fwrite($fileHandle, "\n");
+                backup_write_all($fileHandle, "\n");
             }
         }
 
@@ -427,7 +449,7 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
             $cvStmt = $backupPdo->query("SHOW CREATE VIEW `{$viewName}`");
             $cvRow = $cvStmt->fetch(PDO::FETCH_ASSOC);
             if (!empty($cvRow['Create View'])) {
-                fwrite($fileHandle, "-- View structure for `{$viewName}`\nDROP VIEW IF EXISTS `{$viewName}`;\n" . $cvRow['Create View'] . ";\n\n");
+                backup_write_all($fileHandle, "-- View structure for `{$viewName}`\nDROP VIEW IF EXISTS `{$viewName}`;\n" . $cvRow['Create View'] . ";\n\n");
             }
         }
 
@@ -439,7 +461,7 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
             $ctStmt = $backupPdo->query("SHOW CREATE TRIGGER `{$tName}`");
             $ctRow = $ctStmt->fetch(PDO::FETCH_ASSOC);
             if (!empty($ctRow['SQL Original Statement'])) {
-                fwrite($fileHandle, "-- Trigger `{$tName}`\n" . $ctRow['SQL Original Statement'] . ";\n\n");
+                backup_write_all($fileHandle, "-- Trigger `{$tName}`\n" . $ctRow['SQL Original Statement'] . ";\n\n");
             }
         }
 
@@ -449,8 +471,10 @@ function backup_create_sql_dump(PDO $pdo, string $type = 'Manual', string $actor
             . "-- KATUNGGAN_BACKUP_COMPLETED_SUCCESSFULLY: tables={$tablesCount}, records={$totalRecords}\n"
             . "-- Timestamp: " . date('Y-m-d H:i:s') . "\n"
             . "-- =====================================================================\n";
-        fwrite($fileHandle, $footer);
-        fflush($fileHandle);
+        backup_write_all($fileHandle, $footer);
+        if (!fflush($fileHandle)) {
+            throw new RuntimeException('The backup file could not be flushed to disk. Check available disk space and storage health.');
+        }
         fclose($fileHandle);
         $fileHandle = null;
 
